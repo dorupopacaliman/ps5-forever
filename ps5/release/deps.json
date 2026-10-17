@@ -16,6 +16,13 @@
       "path": "ps5-proton/ps5-wine"
     },
     {
+      "name": "AddonForge",
+      "url": "https://github.com/heydoru/AddonForge.git",
+      "commit": "c9c0768793be68a3c11955fddcca599a30e18cd1",
+      "content_sha256": "239b807a97b4aff31ffb971a637dd90e4bbeacba42c3df07502bc19cddbff295",
+      "path": "AddonForge"
+    },
+    {
       "name": "PS5_Vulkan",
       "url": "https://github.com/bizkut/ps5-forever-vulkan.git",
       "commit": "2cf759774168c9f99e9af1b1d87934fb98d8229e",
