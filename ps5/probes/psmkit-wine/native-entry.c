@@ -2010,8 +2010,11 @@ int forever_title_menu_load(struct forever_menu_values *values)
         &values->invert_scroll, &values->voice);
     int language = forever_menu_read_voice_language(
         FOREVER_DRIVE_C "/wineps5-voice.txt", &values->voice_english);
+    /* On unless the file says touchpad_mouse=off, as the game parent reads it. */
+    int touchpad = forever_menu_read_switch(
+        FOREVER_DRIVE_C "/wineps5-mouse.txt", "touchpad_mouse", 1, &values->touchpad_mouse);
     struct stat model;
-    if (error || language) return error ? error : language;
+    if (error || language || touchpad) return error ? error : language ? language : touchpad;
     /* On, but still served by the previous pin: offer the new model. */
     if (values->voice && (stat(FOREVER_VOICE_MODEL_PATH, &model) ||
                           (uint64_t)model.st_size != FOREVER_VOICE_MODEL_BYTES))
@@ -2932,6 +2935,14 @@ int forever_title_menu_action(enum forever_menu_command command, int enabled)
     case FOREVER_MENU_COMMAND_SET_INVERT_SCROLL:
         result = forever_menu_rewrite_switch(
             FOREVER_DRIVE_C "/wineps5-mouse.txt", "invert_scroll", enabled);
+        permission_message = forever_setting_permission_message(result);
+        if (permission_message) forever_say(permission_message);
+        return result;
+    case FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE:
+        /* Only the game parent reads it, when WoW starts: Battle.net keeps
+         * the touchpad as its mouse whatever this says. */
+        result = forever_menu_rewrite_switch(
+            FOREVER_DRIVE_C "/wineps5-mouse.txt", "touchpad_mouse", enabled);
         permission_message = forever_setting_permission_message(result);
         if (permission_message) forever_say(permission_message);
         return result;

@@ -221,6 +221,15 @@ static uint64_t osk_chord_drop_at;
 static int touch_active;
 static uint8_t touch_id;
 static uint16_t touch_x, touch_y;
+/* Menu "Touchpad mouse in WoW". Off leaves the touchpad to add-ons: no
+ * motion or clicks; a press holds the numpad key of the quarter the finger
+ * is in (7 9 / 1 3), as Steam Input's touchpad-corner layouts send it,
+ * since XInput carries neither the touchpad nor its finger. */
+static int touchpad_mouse = 1;
+#define TOUCHPAD_MID_X 960 /* DualSense touchpad: 1920 x 1080 */
+#define TOUCHPAD_MID_Y 540
+static unsigned corner_key; /* HID usage held for this press, or 0 */
+static uint16_t corner_x = TOUCHPAD_MID_X, corner_y = TOUCHPAD_MID_Y;
 
 _Static_assert(sizeof(struct wine_ps5_gamepad_state) == 16, "XInput state ABI");
 int scePadSetVibration(int handle, const void *motors);
@@ -675,20 +684,28 @@ static int voice_setting_rc = -1, voice_setting_logged;
 static void tap_key(unsigned usage);
 static void route_ime(const struct ime_edit *edit);
 
-/* On unless the file says exactly invert_scroll=off, as the menu reads it. */
-static int mouse_invert_scroll_enabled(void)
+/* Each switch is on unless the file says exactly key=off, as the menu reads it. */
+static int mouse_switch_enabled(const char *text, size_t size, const char *key)
+{
+    size_t begin = 0, end = 0;
+    if (forever_menu_switch_span(text, size, key, &begin, &end) != 1) return 1;
+    return !(end - begin == 3 && !memcmp(text + begin, "off", 3));
+}
+
+static void mouse_settings(int *invert_scroll, int *touchpad)
 {
     char text[FOREVER_MENU_FILE_BYTES];
     FILE *file = fopen("/data/forever/prefix/drive_c/wineps5-mouse.txt", "r");
-    size_t size, begin = 0, end = 0;
-    if (!file) return 1;
+    size_t size;
+    *invert_scroll = *touchpad = 1;
+    if (!file) return;
     size = fread(text, 1, sizeof(text), file);
     int too_large = size == sizeof(text) && fgetc(file) != EOF;
     int failed = ferror(file);
     fclose(file);
-    if (too_large || failed ||
-        forever_menu_switch_span(text, size, "invert_scroll", &begin, &end) != 1) return 1;
-    return !(end - begin == 3 && !memcmp(text + begin, "off", 3));
+    if (too_large || failed) return;
+    *invert_scroll = mouse_switch_enabled(text, size, "invert_scroll");
+    *touchpad = mouse_switch_enabled(text, size, "touchpad_mouse");
 }
 
 static int voice_enabled(int *setting_rc)
@@ -852,6 +869,31 @@ vibration:
     voice_vibration(now);
 }
 
+/* Keypad 7, 9, 1, 3 (HID usages): top left, top right, bottom left, bottom right. */
+static unsigned corner_usage(void)
+{
+    int top = corner_y < TOUCHPAD_MID_Y, left = corner_x < TOUCHPAD_MID_X;
+    return top ? (left ? 0x5f : 0x61) : (left ? 0x59 : 0x5b);
+}
+
+static void corner_key_send(unsigned usage, int down)
+{
+    struct ps5_desktop_key key = {{PS5_DESKTOP_KEY, sizeof(key)}, usage, !!down, 0};
+    if (down) io_log("title touchpad corner key=%#x x=%u y=%u", usage, corner_x, corner_y);
+    enqueue(&key);
+}
+
+/* Touchpad mouse off: the press holds its corner's key until released. */
+static void corner_keys(int pressed)
+{
+    if (pressed && !corner_key) corner_key_send(corner_key = corner_usage(), 1);
+    else if (!pressed && corner_key)
+    {
+        corner_key_send(corner_key, 0);
+        corner_key = 0;
+    }
+}
+
 static void route_pad(const struct input_event *event, uint64_t now, void *context)
 {
     struct input_event pointer = *event, state = *event;
@@ -919,6 +961,11 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
         atomic_store_explicit(&voice_overlay_recording, 0, memory_order_relaxed);
         pw_voice_finish();
     }
+    if (!touchpad_mouse && event->connected && event->touches)
+    {
+        corner_x = event->touch_x;
+        corner_y = event->touch_y;
+    }
     if (chord_released && voice.ended != VOICE_RECORDING)
     {
         io_log("title pad chord action=osk");
@@ -937,6 +984,8 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
         buttons = 0;
     }
     gamepad_update(&state, buttons);
+    if (!touchpad_mouse)
+        corner_keys(event->connected && (event->code & PAD_TOUCHPAD) && !ime_is_open());
     /* The thumb chord is handled above for the OSK. L2's maintenance-desktop
      * Escape mapping is also excluded here: WoW receives L2 only as a game
      * trigger. Filtering a complete sample releases previously held pointer
@@ -947,7 +996,12 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
         pointer.code = event->code & PAD_TOUCHPAD;
         pointer.lx = pointer.ly = pointer.rx = pointer.ry = 128;
     }
-    touchpad_gesture(event, now);
+    if (touchpad_mouse) touchpad_gesture(event, now);
+    else
+    {
+        pointer.code &= ~PAD_TOUCHPAD;
+        touch_active = 0;
+    }
     /* GPU touchpad motion is handled above, not the product's absolute
      * trackpad/two-finger path. Zero touches makes every pad press a left
      * click; retaining PAD_TOUCHPAD also keeps that movie-skip escape hatch
@@ -1144,7 +1198,10 @@ int pw_title_input_start(void)
     io_log("input user=%d status=%#x %s", user, status, input_describe());
     pointer_init(PS5_DESKTOP_WIDTH, PS5_DESKTOP_HEIGHT);
     pointer_options_escape(1);
-    pointer_set_invert_scroll(mouse_invert_scroll_enabled());
+    int invert_scroll;
+    mouse_settings(&invert_scroll, &touchpad_mouse);
+    pointer_set_invert_scroll(invert_scroll);
+    io_log("title touchpad mouse=%s", touchpad_mouse ? "on" : "off");
     if ((status = cursor_allocate())) return status;
     status = pthread_create(&thread, NULL, poll_devices, NULL);
     if (!status) pthread_detach(thread);
