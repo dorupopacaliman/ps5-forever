@@ -640,7 +640,7 @@ static void test_download_redirects(void)
 static void test_mouse_scroll_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 0};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 0, 1};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
     forever_menu_init(&menu);
@@ -651,7 +651,8 @@ static void test_mouse_scroll_menu(void)
     const char *voice = strstr(text, "Voice-to-Text\tOff");
     assert(hud && mouse && voice && hud < mouse && mouse < voice);
     assert(FOREVER_MENU_LINE_INVERT_SCROLL == FOREVER_MENU_LINE_HUD + 1);
-    assert(FOREVER_MENU_LINE_VOICE == FOREVER_MENU_LINE_INVERT_SCROLL + 1);
+    assert(FOREVER_MENU_LINE_TOUCHPAD_MOUSE == FOREVER_MENU_LINE_INVERT_SCROLL + 1);
+    assert(FOREVER_MENU_LINE_VOICE == FOREVER_MENU_LINE_TOUCHPAD_MOUSE + 1);
     result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_INVERT_SCROLL);
     assert(result.command == FOREVER_MENU_COMMAND_SET_INVERT_SCROLL && result.enabled);
     assert(!menu.values.invert_scroll); /* commit only after a successful save */
@@ -671,13 +672,50 @@ static void test_mouse_scroll_menu(void)
     forever_menu_move(&menu, 1);
     assert(menu.selected == FOREVER_MENU_INVERT_SCROLL);
     forever_menu_move(&menu, 1);
+    assert(menu.selected == FOREVER_MENU_TOUCHPAD_MOUSE);
+    forever_menu_move(&menu, 1);
     assert(menu.selected == FOREVER_MENU_VOICE);
+}
+
+static void test_touchpad_mouse_menu(void)
+{
+    static struct forever_menu_state menu;
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 1};
+    struct forever_menu_result result;
+    char text[FOREVER_MENU_TEXT_BYTES];
+    forever_menu_init(&menu);
+    forever_menu_open(&menu, &values);
+    forever_menu_render(&menu, text, sizeof(text));
+    const char *scroll = strstr(text, "Invert mouse scroll\tOn");
+    const char *touchpad = strstr(text, "Touchpad mouse in WoW\tOn");
+    const char *voice = strstr(text, "Voice-to-Text\tOff");
+    assert(scroll && touchpad && voice && scroll < touchpad && touchpad < voice);
+    /* Rendered rows: title 0, rule 1, then one row per line constant. */
+    unsigned line = 0;
+    for (const char *at = text; at < touchpad; at++) line += *at == '\n';
+    assert(line == FOREVER_MENU_LINE_TOUCHPAD_MOUSE);
+    line = 0;
+    for (const char *at = text; at < strstr(text, "Exit Battle.net"); at++) line += *at == '\n';
+    assert(line == FOREVER_MENU_LINE_EXIT);
+    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_TOUCHPAD_MOUSE);
+    assert(menu.selected == FOREVER_MENU_TOUCHPAD_MOUSE);
+    assert(result.command == FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE && !result.enabled);
+    assert(menu.values.touchpad_mouse); /* commit only after a successful save */
+    forever_menu_commit(&menu, result.command, result.enabled);
+    forever_menu_render(&menu, text, sizeof(text));
+    assert(!menu.values.touchpad_mouse && strstr(text, "Touchpad mouse in WoW\tOff"));
+    assert(menu.values.invert_scroll); /* the two mouse switches never alias */
+    result = forever_menu_select(&menu);
+    assert(result.command == FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE && result.enabled);
+    forever_menu_commit(&menu, result.command, result.enabled);
+    assert(menu.values.touchpad_mouse);
+    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_ADDONS).command == FOREVER_MENU_COMMAND_ADDONS_OPEN);
 }
 
 static void test_voice_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 0};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 0, 1};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
     forever_menu_init(&menu);
@@ -760,6 +798,23 @@ static void test_key_rewrite(void)
     assert(!invert_scroll);
     assert(!forever_menu_rewrite_switch(mouse, "invert_scroll", 1));
     assert(text_is("switches/drive_c/wineps5-mouse.txt", "invert_scroll=on other=keep\n"));
+    {
+        int touchpad = -1;
+        /* Absent: on. Both switches share the file without touching each other. */
+        assert(!forever_menu_read_switch(mouse, "touchpad_mouse", 1, &touchpad) && touchpad);
+        assert(!forever_menu_rewrite_switch(mouse, "touchpad_mouse", 0));
+        assert(text_is("switches/drive_c/wineps5-mouse.txt",
+                       "invert_scroll=on other=keep\ntouchpad_mouse=off\n"));
+        assert(!forever_menu_read_switch(mouse, "touchpad_mouse", 1, &touchpad) && !touchpad);
+        assert(!forever_menu_read_switch(mouse, "invert_scroll", 0, &invert_scroll) && invert_scroll);
+        assert(!forever_menu_rewrite_switch(mouse, "invert_scroll", 0));
+        assert(text_is("switches/drive_c/wineps5-mouse.txt",
+                       "invert_scroll=off other=keep\ntouchpad_mouse=off\n"));
+        assert(!forever_menu_rewrite_switch(mouse, "touchpad_mouse", 1));
+        assert(text_is("switches/drive_c/wineps5-mouse.txt",
+                       "invert_scroll=off other=keep\ntouchpad_mouse=on\n"));
+        put("switches/drive_c/wineps5-mouse.txt", "invert_scroll=on other=keep\n");
+    }
     put("switches/drive_c/independent-fg.txt", "fg=invalid\n");
     put("switches/drive_c/independent-hdr.txt", "hdr=off\n");
     put("switches/drive_c/independent-hud.txt", "hud=on\n");
@@ -872,7 +927,7 @@ static void test_deletion_scope(void)
 
 static void open_find(struct forever_menu_state *menu, struct forever_addon_snapshot *snapshot)
 {
-    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0};
+    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 1};
     forever_menu_init(menu);
     forever_menu_open(menu, &values);
     menu->page = FOREVER_MENU_ADDON_PAGE;
@@ -1021,7 +1076,7 @@ static void test_find_search_and_github(void)
 static void test_exit_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 1};
     char text[FOREVER_MENU_TEXT_BYTES];
     const char *close_row, *exit_row;
 
@@ -1082,7 +1137,7 @@ static void test_exit_menu(void)
 static void test_state_machine(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0};
+    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 1};
     static struct forever_addon_snapshot snapshot = {.tab = FOREVER_ADDON_FIND};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
@@ -1099,6 +1154,8 @@ static void test_state_machine(void)
     forever_menu_move(&menu, 1);
     forever_menu_move(&menu, 1);
     assert(menu.selected == FOREVER_MENU_INVERT_SCROLL);
+    forever_menu_move(&menu, 1);
+    assert(menu.selected == FOREVER_MENU_TOUCHPAD_MOUSE);
     forever_menu_move(&menu, 1);
     assert(menu.selected == FOREVER_MENU_VOICE);
     forever_menu_move(&menu, 1);
@@ -1321,6 +1378,7 @@ int main(void)
     test_voice_resume();
     test_download_redirects();
     test_mouse_scroll_menu();
+    test_touchpad_mouse_menu();
     test_voice_menu();
     test_hdr_config();
     test_deletion_scope();

@@ -2000,7 +2000,7 @@ void title_desktop_menu_status(const char *, int);
 
 int forever_title_menu_load(struct forever_menu_values *values)
 {
-    return forever_menu_read_settings(
+    int error = forever_menu_read_settings(
         FOREVER_DRIVE_C "/wineps5-fg.txt",
         FOREVER_DRIVE_C "/wineps5-hdr-output.txt",
         FOREVER_DRIVE_C "/wineps5-hud.txt",
@@ -2008,6 +2008,10 @@ int forever_title_menu_load(struct forever_menu_values *values)
         FOREVER_DRIVE_C "/wineps5-voice.txt",
         &values->frame_generation, &values->hdr, &values->hud,
         &values->invert_scroll, &values->voice);
+    /* On unless the file says touchpad_mouse=off, as the game parent reads it. */
+    int touchpad = forever_menu_read_switch(
+        FOREVER_DRIVE_C "/wineps5-mouse.txt", "touchpad_mouse", 1, &values->touchpad_mouse);
+    return error ? error : touchpad;
 }
 
 void title_desktop_voice_status(const char *, int, int);
@@ -2917,6 +2921,14 @@ int forever_title_menu_action(enum forever_menu_command command, int enabled)
     case FOREVER_MENU_COMMAND_SET_INVERT_SCROLL:
         result = forever_menu_rewrite_switch(
             FOREVER_DRIVE_C "/wineps5-mouse.txt", "invert_scroll", enabled);
+        permission_message = forever_setting_permission_message(result);
+        if (permission_message) forever_say(permission_message);
+        return result;
+    case FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE:
+        /* Only the game parent reads it, when WoW starts: Battle.net keeps
+         * the touchpad as its mouse whatever this says. */
+        result = forever_menu_rewrite_switch(
+            FOREVER_DRIVE_C "/wineps5-mouse.txt", "touchpad_mouse", enabled);
         permission_message = forever_setting_permission_message(result);
         if (permission_message) forever_say(permission_message);
         return result;
