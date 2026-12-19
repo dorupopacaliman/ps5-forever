@@ -1564,20 +1564,13 @@ void __attribute__((noreturn)) pw_native_exit(int status)
     }
 #endif
 #if defined(PW_RUNTIME_B1) && defined(PW_PARENT_ROLE) && PW_RUNTIME_GPU
-    io_log("b1 game exit status=%d; returning to Forever Launcher", status);
+    io_log("b1 game exit status=%d; closing the app", status);
     /* Native title libc exit/_exit triggers SIGSYS in libkernel on fw 5.50.
-     * Wine/server persistence, children, audio and stdout are already closed.
-     * The game ran in its own LoadExec image: load the launcher (eboot.bin)
-     * back into this app, as main's invalid-argv fallback does, instead of
-     * closing it. A direct-game flag was consumed when this game started, so
-     * the launcher opens Battle.net rather than starting the game again. */
-    io_log("b1 game shutdown complete; LoadExec path=/app0/eboot.bin status=%d", status);
+     * Wine/server persistence, children, audio and stdout are already closed;
+     * ask the shell to end the app instead, and never fall back to libc exit. */
+    io_log("b1 game shutdown complete; LoadExec path=exit status=%d", status);
     fflush(NULL);
-    int result = sceSystemServiceLoadExec("/app0/eboot.bin", NULL);
-    /* Never fall back to libc exit: ask the shell to end the app instead. */
-    io_log("b1 game exit LoadExec eboot.bin returned result=%d; LoadExec path=exit", result);
-    fflush(NULL);
-    result = sceSystemServiceLoadExec("exit", NULL);
+    int result = sceSystemServiceLoadExec("exit", NULL);
     io_log("b1 game exit LoadExec returned result=%d; waiting for app close", result);
     for (;;) usleep(100000);
 #endif
