@@ -172,6 +172,11 @@ close, or click with a mouse. The menu can:
 
 - turn frame generation, HDR and the performance overlay on or off;
 - turn **Invert mouse scroll** on or off (USB mouse wheel only; on by default);
+- turn **Touchpad mouse in WoW** on or off (on by default). Off stops the
+  touchpad from moving or clicking the mouse in WoW, for add-ons that use the
+  touchpad themselves: WoW sees its press as the controller's Guide button.
+  Battle.net keeps the touchpad as a mouse either way. The change applies the
+  next time WoW starts;
 - turn **Voice-to-Text** On/Off (first use downloads a **190 MB speech model**);
 - browse, install, update and remove add-ons for the selected WoW version;
 - install a curated starter pack;
