@@ -221,10 +221,15 @@ static uint64_t osk_chord_drop_at;
 static int touch_active;
 static uint8_t touch_id;
 static uint16_t touch_x, touch_y;
-/* Menu "Touchpad mouse in WoW". Off leaves the touchpad to the game: no
- * motion, no clicks, and its press reaches XInput as the Guide button. */
+/* Menu "Touchpad mouse in WoW". Off leaves the touchpad to add-ons: no
+ * motion or clicks; a press holds the numpad key of the quarter the finger
+ * is in (7 9 / 1 3), as Steam Input's touchpad-corner layouts send it,
+ * since XInput carries neither the touchpad nor its finger. */
 static int touchpad_mouse = 1;
-#define XINPUT_GUIDE 0x400
+#define TOUCHPAD_MID_X 960 /* DualSense touchpad: 1920 x 1080 */
+#define TOUCHPAD_MID_Y 540
+static unsigned corner_key; /* HID usage held for this press, or 0 */
+static uint16_t corner_x = TOUCHPAD_MID_X, corner_y = TOUCHPAD_MID_Y;
 
 _Static_assert(sizeof(struct wine_ps5_gamepad_state) == 16, "XInput state ABI");
 int scePadSetVibration(int handle, const void *motors);
@@ -255,9 +260,9 @@ static int16_t gamepad_axis(unsigned value, int invert)
 static void gamepad_update(const struct input_event *sample, unsigned buttons)
 {
     static const uint32_t native[] = {PAD_UP, PAD_DOWN, PAD_LEFT, PAD_RIGHT, PAD_OPTIONS, PAD_CREATE,
-        PAD_L3, PAD_R3, PAD_L1, PAD_R1, PAD_TOUCHPAD, PAD_CROSS, PAD_CIRCLE, PAD_SQUARE, PAD_TRIANGLE};
+        PAD_L3, PAD_R3, PAD_L1, PAD_R1, PAD_CROSS, PAD_CIRCLE, PAD_SQUARE, PAD_TRIANGLE};
     static const uint16_t xbox[] = {1, 2, 4, 8, 0x10, 0x20, 0x40, 0x80, 0x100, 0x200,
-        XINPUT_GUIDE, 0x1000, 0x2000, 0x4000, 0x8000};
+        0x1000, 0x2000, 0x4000, 0x8000};
     struct wine_ps5_gamepad next = {0};
     pthread_mutex_lock(&gamepad_lock);
     if (sample->connected && gamepad_enabled)
@@ -768,6 +773,31 @@ vibration:
     voice_vibration(now);
 }
 
+/* Keypad 7, 9, 1, 3 (HID usages): top left, top right, bottom left, bottom right. */
+static unsigned corner_usage(void)
+{
+    int top = corner_y < TOUCHPAD_MID_Y, left = corner_x < TOUCHPAD_MID_X;
+    return top ? (left ? 0x5f : 0x61) : (left ? 0x59 : 0x5b);
+}
+
+static void corner_key_send(unsigned usage, int down)
+{
+    struct ps5_desktop_key key = {{PS5_DESKTOP_KEY, sizeof(key)}, usage, !!down, 0};
+    if (down) io_log("title touchpad corner key=%#x x=%u y=%u", usage, corner_x, corner_y);
+    enqueue(&key);
+}
+
+/* Touchpad mouse off: the press holds its corner's key until released. */
+static void corner_keys(int pressed)
+{
+    if (pressed && !corner_key) corner_key_send(corner_key = corner_usage(), 1);
+    else if (!pressed && corner_key)
+    {
+        corner_key_send(corner_key, 0);
+        corner_key = 0;
+    }
+}
+
 static void route_pad(const struct input_event *event, uint64_t now, void *context)
 {
     struct input_event pointer = *event, state = *event;
@@ -831,6 +861,17 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
         atomic_store_explicit(&voice_overlay_recording, 0, memory_order_relaxed);
         pw_voice_finish();
     }
+    if (!touchpad_mouse && event->connected && event->touches)
+    {
+        corner_x = event->touch_x;
+        corner_y = event->touch_y;
+    }
+    /* A short tap held back by a Voice-to-Text hold: its corner's key. */
+    if ((voice.actions & VOICE_CLICK) && !touchpad_mouse && !ime_is_open())
+    {
+        corner_key_send(corner_usage(), 1);
+        corner_key_send(corner_usage(), 0);
+    }
     if ((voice.actions & VOICE_CLICK) && touchpad_mouse)
     {
         struct pointer_event click = {.kind = POINTER_BUTTON, .code = MOUSE_LEFT, .down = 1};
@@ -857,8 +898,10 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
         state.lx = state.ly = state.rx = state.ry = 128;
         buttons = 0;
     }
-    /* Off: the press is the game's own button, unless a voice hold owns it. */
-    gamepad_update(&state, touchpad_mouse || voice.suppress_touch ? buttons & ~PAD_TOUCHPAD : buttons);
+    gamepad_update(&state, buttons);
+    if (!touchpad_mouse)
+        corner_keys(event->connected && (event->code & PAD_TOUCHPAD) && !voice.suppress_touch &&
+                    !ime_is_open());
     /* The thumb chord is handled above for the OSK. L2's maintenance-desktop
      * Escape mapping is also excluded here: WoW receives L2 only as a game
      * trigger. Filtering a complete sample releases previously held pointer
