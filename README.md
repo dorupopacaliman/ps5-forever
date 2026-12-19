@@ -173,10 +173,15 @@ close, or click with a mouse. The menu can:
 - turn frame generation, HDR and the performance overlay on or off;
 - turn **Invert mouse scroll** on or off (USB mouse wheel only; on by default);
 - turn **Touchpad mouse in WoW** on or off (on by default). Off stops the
-  touchpad from moving or clicking the mouse in WoW, for add-ons that use the
-  touchpad themselves: WoW sees its press as the controller's Guide button.
-  Battle.net keeps the touchpad as a mouse either way. The change applies the
-  next time WoW starts;
+  touchpad from moving or clicking the mouse in WoW, for add-ons with their own
+  touchpad actions. WoW sees the controller as an Xbox pad, which has no
+  touchpad, so instead a touchpad press holds the numpad key of the quarter the
+  finger is in: **7** top left, **9** top right, **1** bottom left, **3**
+  bottom right (Home, Page Up, End, Page Down with NumLock off). These are the
+  keys Steam Input touchpad-corner layouts send, so add-ons that support them
+  work: in Improved Forever, type `/if cornerkeys on` once. Battle.net keeps
+  the touchpad as a mouse either way. The change applies the next time WoW
+  starts;
 - turn **Voice-to-Text** On/Off (first use downloads a **190 MB speech model**);
 - browse, install, update and remove add-ons for the selected WoW version;
 - install a curated starter pack;

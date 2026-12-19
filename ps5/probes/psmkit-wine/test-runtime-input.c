@@ -666,8 +666,15 @@ static unsigned pad_buttons(void)
     return state.pad.buttons;
 }
 
+static void expect_corner_key(unsigned usage, int down)
+{
+    union ps5_title_input event;
+    assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
+    assert(event.header.type == PS5_DESKTOP_KEY && event.key.usage == usage && event.key.down == (unsigned)down);
+}
+
 /* Menu "Touchpad mouse in WoW" off: the touchpad never moves or clicks the
- * mouse, in or out of XInput mode, and its press is XInput's Guide button. */
+ * mouse, in or out of XInput mode; a press holds its corner's numpad key. */
 static void test_touchpad_mouse_off(void)
 {
     struct input_event pad = {.kind = INPUT_PAD, .connected = 1,
@@ -694,13 +701,48 @@ static void test_touchpad_mouse_off(void)
         pad.code = PAD_TOUCHPAD;
         route_pad(&pad, now + 2000, NULL);
         pad.touches = 2; pad.touch_x += 30; /* two fingers neither */
+        expect_corner_key(0x5f, 1); /* top left: keypad 7, down while held */
         route_pad(&pad, now + 3000, NULL);
-        assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)); /* no click */
-        assert(pad_buttons() == XINPUT_GUIDE);
+        assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)); /* no click, no repeat */
+        assert(!pad_buttons()); /* XInput has no touchpad bit */
         pad.code = 0; pad.touches = 0;
         route_pad(&pad, now + 4000, NULL);
+        expect_corner_key(0x5f, 0);
         assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
-        assert(!pad_buttons());
+    }
+    {
+        /* Each quarter, split at the middle; the finger's place at the press wins. */
+        static const struct { uint16_t x, y; unsigned usage; } corners[] = {
+            {959, 539, 0x5f}, {960, 539, 0x61}, {959, 540, 0x59}, {1919, 1079, 0x5b}, {0, 1079, 0x59},
+        };
+        for (unsigned i = 0; i < sizeof(corners) / sizeof(corners[0]); i++, now += 10000)
+        {
+            pad.touches = 1; pad.touch_x = corners[i].x; pad.touch_y = corners[i].y;
+            pad.code = PAD_TOUCHPAD;
+            route_pad(&pad, now, NULL);
+            expect_corner_key(corners[i].usage, 1);
+            assert(strstr(logged_line, "title touchpad corner key="));
+            pad.touch_x = 1919 - pad.touch_x; pad.touch_y = 1079 - pad.touch_y; /* slides away */
+            route_pad(&pad, now + 1000, NULL);
+            assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
+            pad.code = 0;
+            route_pad(&pad, now + 2000, NULL);
+            expect_corner_key(corners[i].usage, 0);
+            pad.touches = 0;
+            route_pad(&pad, now + 3000, NULL);
+        }
+        /* A disconnect mid-press releases the key. */
+        pad.touches = 1; pad.touch_x = 1500; pad.touch_y = 100; pad.code = PAD_TOUCHPAD;
+        route_pad(&pad, now, NULL);
+        expect_corner_key(0x61, 1);
+        pad.connected = 0; pad.code = 0; pad.touches = 0;
+        route_pad(&pad, now + 1000, NULL);
+        expect_corner_key(0x61, 0);
+        assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
+        pad.connected = 1;
+        route_pad(&pad, now + 2000, NULL);
+        while (pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)) {}
+        now += 10000;
     }
     /* The other pad buttons still drive the mouse outside XInput mode. */
     pad.code = PAD_CROSS;
@@ -710,16 +752,19 @@ static void test_touchpad_mouse_off(void)
     pad.code = 0;
     route_pad(&pad, now + 1000, NULL);
     assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0) && !event.mouse.down);
-    /* A voice hold still owns its press: no Guide while held, and a short
-     * tap does not turn into the mouse click it is with the setting on. */
+    /* A voice hold still owns its press; a short tap is the corner's key,
+     * not the mouse click it is with the setting on. */
     voice_test_setting = "voice=on";
     pad.touches = 1; pad.touch_x = pad.touch_y = 300; pad.code = PAD_TOUCHPAD;
     route_pad(&pad, now + 2000, NULL);
-    assert(voice_hold.phase == VOICE_DEFERRED && !pad_buttons());
+    assert(voice_hold.phase == VOICE_DEFERRED);
+    assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)); /* held back */
     pad.code = 0; pad.touches = 0;
     route_pad(&pad, now + 3000, NULL);
-    assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0) && !pad_buttons());
-    /* On (the default) is unchanged: a press is a left click, never Guide. */
+    expect_corner_key(0x5f, 1); /* released quickly: the corner's key, tapped */
+    expect_corner_key(0x5f, 0);
+    assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
+    /* On (the default) is unchanged: a press is a left click, never a key. */
     voice_test_setting = "voice=off";
     touchpad_mouse = 1;
     pad.touches = 1; pad.code = PAD_TOUCHPAD;
