@@ -788,13 +788,16 @@ static void test_mouse_scroll(void)
 
 static void test_mouse_scroll_startup(void)
 {
-    static const struct { const char *text; int enabled; } cases[] = {
-        {NULL, 1}, {"speed=2\n", 1}, {"invert_scroll=off\n", 0},
-        {"speed=2\tinvert_scroll=on\nother=keep\n", 1},
-        {"speed=2\tinvert_scroll=off\nother=keep\n", 0},
-        {"invert_scroll=invalid\n", 1}, {"invert_scroll=OFF\n", 1},
-        {"invert_scroll=on invert_scroll=off\n", 1},
-        {"other_invert_scroll=off\n", 1}, {"invert_scroll=off-extra\n", 1},
+    static const struct { const char *text; int enabled, touchpad; } cases[] = {
+        {NULL, 1, 1}, {"speed=2\n", 1, 1}, {"invert_scroll=off\n", 0, 1},
+        {"speed=2\tinvert_scroll=on\nother=keep\n", 1, 1},
+        {"speed=2\tinvert_scroll=off\nother=keep\n", 0, 1},
+        {"invert_scroll=invalid\n", 1, 1}, {"invert_scroll=OFF\n", 1, 1},
+        {"invert_scroll=on invert_scroll=off\n", 1, 1},
+        {"other_invert_scroll=off\n", 1, 1}, {"invert_scroll=off-extra\n", 1, 1},
+        {"touchpad_mouse=off\n", 1, 0}, {"invert_scroll=off\ntouchpad_mouse=off\n", 0, 0},
+        {"touchpad_mouse=on invert_scroll=off\n", 0, 1}, {"touchpad_mouse=OFF\n", 1, 1},
+        {"touchpad_mouse=off touchpad_mouse=off\n", 1, 1}, {"my_touchpad_mouse=off\n", 1, 1},
     };
     struct input_event wheel = {.kind = INPUT_MOUSE_WHEEL, .dx = 1, .dy = 1};
     union ps5_title_input event;
@@ -806,6 +809,8 @@ static void test_mouse_scroll_startup(void)
         unsigned starts_before = input_start_calls;
         assert(pw_title_input_start() == EAGAIN);
         assert(mouse_setting_reads == reads_before + 1 && input_start_calls == starts_before + 1);
+        assert(touchpad_mouse == cases[i].touchpad);
+        assert(!strcmp(logged_line, cases[i].touchpad ? "title touchpad mouse=on" : "title touchpad mouse=off"));
         mouse_test_setting = "invert_scroll=invalid\n"; /* no per-event reread */
         on_input(&wheel, NULL);
         assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
@@ -817,8 +822,115 @@ static void test_mouse_scroll_startup(void)
         assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
     }
     mouse_test_setting = NULL;
+    touchpad_mouse = 1;
     pointer_set_invert_scroll(0);
     pointer_cancel();
+}
+
+static unsigned pad_buttons(void)
+{
+    struct wine_ps5_gamepad_state state;
+    assert(!pw_title_get_gamepad(0, &state, 0));
+    return state.pad.buttons;
+}
+
+static void expect_corner_key(unsigned usage, int down)
+{
+    union ps5_title_input event;
+    assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
+    assert(event.header.type == PS5_DESKTOP_KEY && event.key.usage == usage && event.key.down == (unsigned)down);
+}
+
+/* Menu "Touchpad mouse in WoW" off: the touchpad never moves or clicks the
+ * mouse, in or out of XInput mode; a press holds its corner's numpad key. */
+static void test_touchpad_mouse_off(void)
+{
+    struct input_event pad = {.kind = INPUT_PAD, .connected = 1,
+        .lx = 128, .ly = 128, .rx = 128, .ry = 128};
+    union ps5_title_input event;
+    uint64_t now = input_now_us() + 800000000;
+    while (pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)) {}
+    pointer_init(PS5_DESKTOP_WIDTH, PS5_DESKTOP_HEIGHT);
+    voice_hold = (struct voice_hold){0};
+    voice_pending = (struct voice_pending){0};
+    chord_previous = chord_pending = chord_swallowed = chord_taps = 0;
+    touch_session = (struct touch_session){0};
+    voice_test_setting = "voice=off";
+    touchpad_mouse = 0;
+    for (int lease = 0; lease <= 1; lease++, now += 2000000)
+    {
+        if (lease) atomic_store(&gamepad_poll_us, now);
+        assert(gamepad_mode(now) == lease);
+        pad.touches = 1; pad.touch_id = 4; pad.touch_x = pad.touch_y = 300;
+        route_pad(&pad, now, NULL);
+        pad.touch_x += 40; pad.touch_y -= 20;
+        route_pad(&pad, now + 1000, NULL);
+        assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)); /* no motion */
+        assert(!pad_buttons());
+        pad.code = PAD_TOUCHPAD;
+        route_pad(&pad, now + 2000, NULL);
+        pad.touches = 2; pad.touch_x += 30; /* two fingers neither */
+        expect_corner_key(0x5f, 1); /* top left: keypad 7, down while held */
+        route_pad(&pad, now + 3000, NULL);
+        assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)); /* no click, no repeat */
+        assert(!pad_buttons()); /* XInput has no touchpad bit */
+        pad.code = 0; pad.touches = 0;
+        route_pad(&pad, now + 4000, NULL);
+        expect_corner_key(0x5f, 0);
+        assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
+    }
+    {
+        /* Each quarter, split at the middle; the finger's place at the press wins. */
+        static const struct { uint16_t x, y; unsigned usage; } corners[] = {
+            {959, 539, 0x5f}, {960, 539, 0x61}, {959, 540, 0x59}, {1919, 1079, 0x5b}, {0, 1079, 0x59},
+        };
+        for (unsigned i = 0; i < sizeof(corners) / sizeof(corners[0]); i++, now += 10000)
+        {
+            pad.touches = 1; pad.touch_x = corners[i].x; pad.touch_y = corners[i].y;
+            pad.code = PAD_TOUCHPAD;
+            route_pad(&pad, now, NULL);
+            expect_corner_key(corners[i].usage, 1);
+            assert(strstr(logged_line, "title touchpad corner key="));
+            pad.touch_x = 1919 - pad.touch_x; pad.touch_y = 1079 - pad.touch_y; /* slides away */
+            route_pad(&pad, now + 1000, NULL);
+            assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
+            pad.code = 0;
+            route_pad(&pad, now + 2000, NULL);
+            expect_corner_key(corners[i].usage, 0);
+            pad.touches = 0;
+            route_pad(&pad, now + 3000, NULL);
+        }
+        /* A disconnect mid-press releases the key. */
+        pad.touches = 1; pad.touch_x = 1500; pad.touch_y = 100; pad.code = PAD_TOUCHPAD;
+        route_pad(&pad, now, NULL);
+        expect_corner_key(0x61, 1);
+        pad.connected = 0; pad.code = 0; pad.touches = 0;
+        route_pad(&pad, now + 1000, NULL);
+        expect_corner_key(0x61, 0);
+        assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
+        pad.connected = 1;
+        route_pad(&pad, now + 2000, NULL);
+        while (pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)) {}
+        now += 10000;
+    }
+    /* The other pad buttons still drive the mouse outside XInput mode. */
+    pad.code = PAD_CROSS;
+    route_pad(&pad, now, NULL);
+    assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
+    assert(event.mouse.button == PS5_DESKTOP_BUTTON_LEFT && event.mouse.down);
+    pad.code = 0;
+    route_pad(&pad, now + 1000, NULL);
+    assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0) && !event.mouse.down);
+    /* On (the default) is unchanged: a press is a left click, never a key. */
+    touchpad_mouse = 1;
+    pad.touches = 1; pad.touch_x = pad.touch_y = 300; pad.code = PAD_TOUCHPAD;
+    route_pad(&pad, now + 4000, NULL);
+    assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0) && event.mouse.down);
+    assert(!pad_buttons());
+    pad.code = 0; pad.touches = 0;
+    route_pad(&pad, now + 5000, NULL);
+    assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0) && !event.mouse.down);
+    voice_test_setting = NULL;
 }
 
 int main(void)
@@ -1164,6 +1276,7 @@ int main(void)
     test_cursor_shapes();
     test_voice_routing();
     test_touchpad_gestures();
+    test_touchpad_mouse_off();
     puts("runtime GPU input queue/routing/XInput/IME: PASS");
     return 0;
 }
