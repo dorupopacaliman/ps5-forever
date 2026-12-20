@@ -470,11 +470,90 @@ static struct touch_session
     uint16_t origin_x, origin_y;
 } touch_session;
 
+/* Pressing the touchpad rolls the fingertip: the contact drifts in the
+ * samples before the switch closes, while it is held and as it lets go.
+ * A press undoes the small motion just before it, then the cursor stays
+ * put until the finger leaves a slop circle (a drag) and, after the
+ * release, for a moment unless the finger moves on past the slop. */
+#define TOUCH_PRESS_SLOP 32
+#define TOUCH_PRESS_UNDO_US 60000
+#define TOUCH_RELEASE_HOLD_US 150000
+#define TOUCH_HISTORY 32
+struct touch_step { uint64_t at; int dx, dy; };
+static struct touch_still
+{
+    int held, was_pressed;
+    uint16_t x, y;
+    uint64_t until; /* 0: held until the finger leaves the slop */
+    struct touch_step recent[TOUCH_HISTORY];
+    unsigned next;
+} touch_still;
+
+static void touch_hold(const struct input_event *event, uint64_t until)
+{
+    touch_still.held = 1;
+    touch_still.x = event->touch_x;
+    touch_still.y = event->touch_y;
+    touch_still.until = until;
+}
+
+static void touch_press_edges(const struct input_event *event, int pressed, uint64_t now)
+{
+    if (pressed && !touch_still.was_pressed)
+    {
+        int ux = 0, uy = 0;
+        for (unsigned i = 0; i < TOUCH_HISTORY; i++)
+            if (touch_still.recent[i].at && now - touch_still.recent[i].at <= TOUCH_PRESS_UNDO_US)
+            {
+                ux += touch_still.recent[i].dx;
+                uy += touch_still.recent[i].dy;
+            }
+        /* Only a wobble is undone, never a deliberate flick into the press. */
+        if ((ux || uy) && ux * ux + uy * uy <= 4 * TOUCH_PRESS_SLOP * TOUCH_PRESS_SLOP)
+            relative_motion(-ux, -uy);
+        memset(touch_still.recent, 0, sizeof(touch_still.recent));
+        touch_hold(event, 0);
+    }
+    else if (!pressed && touch_still.was_pressed)
+        touch_hold(event, now + TOUCH_RELEASE_HOLD_US);
+    touch_still.was_pressed = pressed;
+}
+
+static int touch_still_holds(const struct input_event *event, uint64_t now)
+{
+    int ox, oy;
+    if (!touch_still.held) return 0;
+    if (touch_still.until && now >= touch_still.until) return touch_still.held = 0;
+    ox = (int)event->touch_x - touch_still.x;
+    oy = (int)event->touch_y - touch_still.y;
+    if (ox * ox + oy * oy > TOUCH_PRESS_SLOP * TOUCH_PRESS_SLOP) return touch_still.held = 0;
+    return 1;
+}
+
+static void touch_motion(const struct input_event *event, int dx, int dy, uint64_t now)
+{
+    if (touch_still_holds(event, now) || (!dx && !dy)) return;
+    relative_motion(dx * 2, dy * 2);
+    touch_still.recent[touch_still.next] = (struct touch_step){now, dx * 2, dy * 2};
+    touch_still.next = (touch_still.next + 1) % TOUCH_HISTORY;
+}
+
 static void touchpad_gesture(const struct input_event *event, uint64_t now)
 {
     unsigned touches = event->connected ? event->touches : 0;
     int pressed = event->connected && (event->code & PAD_TOUCHPAD);
     int same, dx = 0, dy = 0;
+    if (!touches)
+    {
+        touch_still = (struct touch_still){.was_pressed = pressed};
+    }
+    else
+    {
+        /* A new or replaced finger restarts any hold from where it lands. */
+        if (touch_still.held && !(touch_active && touch_id == event->touch_id))
+            touch_hold(event, touch_still.until);
+        touch_press_edges(event, pressed, now);
+    }
     if (touch_session.two && touches < 2)
     {
         if (event->connected && !touch_session.two_pressed && !touch_session.two_moved &&
@@ -520,10 +599,7 @@ static void touchpad_gesture(const struct input_event *event, uint64_t now)
             if (ox * ox + oy * oy > TOUCH_TAP_MOVE * TOUCH_TAP_MOVE) touch_session.two_moved = 1;
         }
         if (pressed) touch_session.two_pressed = 1;
-        if (pressed)
-        {
-            if (dx || dy) relative_motion(dx * 2, dy * 2);
-        }
+        if (pressed) touch_motion(event, dx, dy, now);
         else
         {
             touch_session.scroll += dy;
@@ -540,8 +616,7 @@ static void touchpad_gesture(const struct input_event *event, uint64_t now)
     {
         int settling = touch_session.two_ended && now - touch_session.two_ended < TOUCH_LIFT_GRACE_US;
         touch_session.scroll = 0;
-        if ((dx || dy) && (pressed || (!touch_session.scrolled && !settling)))
-            relative_motion(dx * 2, dy * 2);
+        if (pressed || (!touch_session.scrolled && !settling)) touch_motion(event, dx, dy, now);
     }
     touch_active = 1;
     touch_id = event->touch_id;
