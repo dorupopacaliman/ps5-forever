@@ -626,7 +626,7 @@ static void test_touchpad_gestures(void)
     pointer_init(PS5_DESKTOP_WIDTH, PS5_DESKTOP_HEIGHT);
     voice_test_setting = "voice=on";
     unsigned reads = voice_setting_reads;
-    touch_active = 0; touch_session.active = 0;
+    touch_active = 0; touch_session.active = 0; touch_still = (struct touch_still){0};
 
     /* Two-finger tap with a staggered landing and lift. */
     pad.touches = 1; pad.touch_id = 1; pad.touch_x = 500; pad.touch_y = 400;
@@ -726,6 +726,53 @@ static void test_touchpad_gestures(void)
     pad.code = 0; route_pad(&pad, now + 6020000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 0, 0, 0, 0);
     pad.touches = 0; route_pad(&pad, now + 6030000, NULL);
+    expect_no_input();
+
+    /* A press undoes the fingertip's roll just before it, holds the cursor
+     * still within the slop, and briefly after the release. */
+    pad.touches = 1; pad.touch_id = 11; pad.touch_x = 500; pad.touch_y = 400;
+    route_pad(&pad, now + 8000000, NULL);
+    pad.touch_x = 504; route_pad(&pad, now + 8100000, NULL);
+    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 8, 0, 0);
+    pad.touch_x = 508; pad.touch_y = 403; route_pad(&pad, now + 8130000, NULL);
+    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 8, 6, 0);
+    pad.touch_x = 512; pad.touch_y = 405; route_pad(&pad, now + 8160000, NULL);
+    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 8, 4, 0);
+    pad.touch_x = 514; pad.touch_y = 408;
+    pad.code = PAD_TOUCHPAD; route_pad(&pad, now + 8170000, NULL);
+    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, -16, -10, 0); /* the 8100 ms step is too old */
+    expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 1, 0, 0, 0);
+    expect_no_input();
+    pad.touch_x = 530; pad.touch_y = 420; route_pad(&pad, now + 8200000, NULL);
+    expect_no_input();
+    pad.touch_x = 520; pad.code = 0; route_pad(&pad, now + 8300000, NULL);
+    expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 0, 0, 0, 0);
+    expect_no_input();
+    pad.touch_x = 540; route_pad(&pad, now + 8350000, NULL);
+    expect_no_input();
+    pad.touch_x = 545; route_pad(&pad, now + 8300000 + TOUCH_RELEASE_HOLD_US, NULL);
+    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 10, 0, 0);
+    /* Leaving the slop while pressed is a drag that starts there, not a jump. */
+    pad.code = PAD_TOUCHPAD; route_pad(&pad, now + 9000000, NULL);
+    expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 1, 0, 0, 0);
+    pad.touch_x = 570; route_pad(&pad, now + 9050000, NULL);
+    expect_no_input();
+    pad.touch_x = 580; route_pad(&pad, now + 9060000, NULL);
+    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 20, 0, 0);
+    pad.touch_x = 600; route_pad(&pad, now + 9070000, NULL);
+    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 40, 0, 0);
+    /* Moving on right after the release is not held back. */
+    pad.code = 0; route_pad(&pad, now + 9080000, NULL);
+    expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 0, 0, 0, 0);
+    pad.touch_x = 640; route_pad(&pad, now + 9090000, NULL);
+    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 80, 0, 0);
+    /* A fast flick into a press is kept, not undone. */
+    pad.touch_x = 700; route_pad(&pad, now + 9500000, NULL);
+    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 120, 0, 0);
+    pad.code = PAD_TOUCHPAD; route_pad(&pad, now + 9510000, NULL);
+    expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 1, 0, 0, 0);
+    pad.code = 0; pad.touches = 0; route_pad(&pad, now + 9520000, NULL);
+    expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 0, 0, 0, 0);
     expect_no_input();
 
     /* A disconnect ends the touch without a click. */
@@ -1146,11 +1193,11 @@ int main(void)
         device.touches = 1; device.touch_id = 1; device.touch_x = 200; device.touch_y = 200;
         route_pad(&device, now + 2, NULL);
         assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0) && event.mouse.down);
-        device.touch_x += 20;
+        device.touch_x += 40; /* past the press slop: a drag */
         route_pad(&device, now + 3, NULL);
         assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
         assert(event.mouse.kind == (PS5_DESKTOP_MOUSE_MOVE | PS5_TITLE_MOUSE_RELATIVE));
-        assert(event.mouse.x == 40 && !event.mouse.y);
+        assert(event.mouse.x == 80 && !event.mouse.y);
         device.touches = 0;
         route_pad(&device, now + 4, NULL);
         assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
@@ -1178,11 +1225,11 @@ int main(void)
         assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
         assert(event.mouse.kind == (PS5_DESKTOP_MOUSE_BUTTON | PS5_TITLE_MOUSE_RELATIVE));
         assert(event.mouse.button == PS5_DESKTOP_BUTTON_LEFT && event.mouse.down);
-        device.touch_x += 10; device.touch_y -= 5;
+        device.touch_x += 40; device.touch_y -= 20; /* past the press slop */
         route_pad(&device, now + 11, NULL);
         assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
         assert(event.mouse.kind == (PS5_DESKTOP_MOUSE_MOVE | PS5_TITLE_MOUSE_RELATIVE));
-        assert(event.mouse.x == 20 && event.mouse.y == -10);
+        assert(event.mouse.x == 80 && event.mouse.y == -40);
         device.touches = 0; device.code = PAD_CROSS;
         route_pad(&device, now + 12, NULL);
         assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0) && !event.mouse.down);
