@@ -2,30 +2,29 @@
 """Host semantic tests for deny-by-default title import ownership."""
 import argparse
 import copy
+import json
 from pathlib import Path
 import shlex
 import subprocess
 import tempfile
 
 from runtime_imports import (
-    NATIVE_ROLE_IMPORTS, candidate_ownership, load_policy, make_records, render_include,
+    B1_GPU_NATIVE_IMPORTS, candidate_ownership, load_policy, make_records, module_names,
+    module_paths, native_role_imports, policy_module_names, render_include,
 )
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--cc', default='cc')
 args = parser.parse_args()
 here = Path(__file__).resolve().parent
-policy_path = here / 'runtime-import-policy.json'
+policy_path = here / 'runtime-import-policy-b1.json'
 policy = load_policy(policy_path)
 
-module_symbols = {
-    'ntdll.so': {'strong': set(), 'weak': set()},
-    'wineserver.so': {'strong': set(), 'weak': set()},
-    'win32u.so': {'strong': set(), 'weak': set()},
-}
+# The reviewed policy covers the GPU (game) build, the largest module set.
+module_symbols = {module: {'strong': set(), 'weak': set()} for module in module_names(gpu=True)}
 for row in policy:
     module_symbols[row['module']][row['binding']].add(row['symbol'])
-records = make_records(module_symbols, policy)
+records = make_records(module_symbols, policy, gpu=True)
 if len(records) != len({row['symbol'] for row in policy}):
     raise SystemExit('reviewed policy did not merge deterministically')
 
@@ -66,10 +65,10 @@ if candidate_ownership('future_secret_runtime_api') != (
         'UNREVIEWED_NOT_AUTHORIZED', 'future_secret_runtime_api'):
     raise SystemExit('unknown import received permissive candidate ownership')
 
+cursor_policy = policy
 for symbol in ('NtGdiExtGetObjectW', 'NtGdiGetDIBitsInternal', 'NtUserGetIconInfo'):
-    if candidate_ownership(symbol, profile_name='b1') != ('title_win32u', symbol):
+    if candidate_ownership(symbol) != ('title_win32u', symbol):
         raise SystemExit(f'cursor GDI import is not owned by title win32u: {symbol}')
-    cursor_policy = load_policy(here / 'runtime-import-policy-b1.json', profile_name='b1')
     row = next((row for row in cursor_policy
                 if row['module'] == 'wineps5.so' and row['symbol'] == symbol), None)
     if not row or row['owner'] != 'title_win32u' or row['target'] != symbol:
@@ -126,12 +125,15 @@ with tempfile.TemporaryDirectory(prefix='pw-title-imports-') as directory:
     drift_policy = root / 'drift-policy.json'
     policy_document = {
         'format': 2,
-        'modules': ['ntdll.so', 'win32u.so', 'wineserver.so'],
+        'modules': list(policy_module_names()),
         'imports': copy.deepcopy(policy),
-        'native_roles': copy.deepcopy(NATIVE_ROLE_IMPORTS),
+        'native_roles': native_role_imports(),
+        'native_gpu_parent': copy.deepcopy(B1_GPU_NATIVE_IMPORTS),
     }
+    drift_policy.write_text(json.dumps(policy_document))
+    if load_policy(drift_policy) != policy:
+        raise SystemExit('a faithful copy of the reviewed policy was rejected')
     policy_document['imports'][0]['target'] = 'future_secret_runtime_api'
-    import json
     drift_policy.write_text(json.dumps(policy_document))
     try:
         load_policy(drift_policy)
@@ -140,7 +142,7 @@ with tempfile.TemporaryDirectory(prefix='pw-title-imports-') as directory:
     else:
         raise SystemExit('import policy unexpectedly accepted target drift')
     policy_document['imports'] = copy.deepcopy(policy)
-    policy_document['native_roles']['child'] = copy.deepcopy(NATIVE_ROLE_IMPORTS['parent'])
+    policy_document['native_roles']['child'] = copy.deepcopy(native_role_imports()['parent'])
     drift_policy.write_text(json.dumps(policy_document))
     try:
         load_policy(drift_policy)
@@ -152,11 +154,8 @@ with tempfile.TemporaryDirectory(prefix='pw-title-imports-') as directory:
     # This small link proof deliberately supplies a real definition for the
     # unknown name. The policy gate still rejects it before native link, and
     # the reviewed table consequently cannot resolve it.
-    small_symbols = {
-        'ntdll.so': {'strong': {'dlopen'}, 'weak': set()},
-        'win32u.so': {'strong': set(), 'weak': set()},
-        'wineserver.so': {'strong': set(), 'weak': set()},
-    }
+    small_symbols = {module: {'strong': set(), 'weak': set()} for module in module_names()}
+    small_symbols['ntdll.so']['strong'].add('dlopen')
     small_policy = [{
         'module': 'ntdll.so',
         'binding': 'strong',
@@ -169,41 +168,31 @@ with tempfile.TemporaryDirectory(prefix='pw-title-imports-') as directory:
     supplied_unknown['ntdll.so']['strong'].add('future_secret_runtime_api')
     rejected(supplied_unknown, small_policy, 'an SDK/native-provided unknown symbol')
 
-    modules = [
-        {
-            'name': 'ntdll.so',
-            'path': '/app0/wine/lib/wine/x86_64-unix/ntdll.so',
-            'sha256': '00' * 32,
-            'size': 1,
-        },
-        {
-            'name': 'win32u.so',
-            'path': '/app0/wine/lib/wine/x86_64-unix/win32u.so',
-            'sha256': '22' * 32,
-            'size': 3,
-        },
-        {
-            'name': 'wineserver.so',
-            'path': '/app0/wine/psmkit-wine-disposable/bin/wineserver.so',
-            'sha256': '11' * 32,
-            'size': 2,
-        },
-    ]
-    for missing in (modules[:1] + modules[2:],):
-        try:
-            render_include(small_records, missing)
-        except ValueError:
-            pass
-        else:
-            raise SystemExit('missing win32u identity accepted')
+    # Synthetic identities: byte 0 of each digest and the size give the index.
+    paths = module_paths()
+    modules = [{'name': name, 'path': paths[name], 'sha256': f'{index:02x}' * 32, 'size': index + 1}
+               for index, name in enumerate(module_names())]
+    win32u = next(index for index, item in enumerate(modules) if item['name'] == 'win32u.so')
+    missing = modules[:win32u] + modules[win32u + 1:]
+    try:
+        render_include(small_records, missing)
+    except ValueError:
+        pass
+    else:
+        raise SystemExit('missing win32u identity accepted')
     bad_path = copy.deepcopy(modules)
-    bad_path[1]['path'] = '/app0/unreviewed/win32u.so'
+    bad_path[win32u]['path'] = '/app0/unreviewed/win32u.so'
     try:
         render_include(small_records, bad_path)
     except ValueError:
         pass
     else:
         raise SystemExit('tampered win32u path accepted')
+    identity_checks = ' ||\n           '.join(
+        f'strcmp(title_modules[{index}].path, {json.dumps(item["path"])}) ||\n'
+        f'           title_modules[{index}].size != UINT64_C({item["size"]}) ||\n'
+        f'           title_modules[{index}].sha256[0] != 0x{index:02x}'
+        for index, item in enumerate(modules))
     include = root / 'imports.inc'
     include.write_text(render_include(small_records, modules))
     source = root / 'provided-unknown.c'
@@ -228,19 +217,8 @@ int main(void) {{
     (void)&exact_future_secret_runtime_api;
     return lookup("dlopen") != (uintptr_t)&exact_pw_public_dlopen ||
            lookup("future_secret_runtime_api") != 0 ||
-           sizeof(title_modules) / sizeof(title_modules[0]) != 3 ||
-           strcmp(title_modules[0].path,
-                  "/app0/wine/lib/wine/x86_64-unix/ntdll.so") ||
-           title_modules[0].size != UINT64_C(1) ||
-           title_modules[0].sha256[0] != 0x00 ||
-           strcmp(title_modules[1].path,
-                  "/app0/wine/lib/wine/x86_64-unix/win32u.so") ||
-           title_modules[1].size != UINT64_C(3) ||
-           title_modules[1].sha256[0] != 0x22 ||
-           strcmp(title_modules[2].path,
-                  "/app0/wine/psmkit-wine-disposable/bin/wineserver.so") ||
-           title_modules[2].size != UINT64_C(2) ||
-           title_modules[2].sha256[0] != 0x11;
+           sizeof(title_modules) / sizeof(title_modules[0]) != {len(modules)} ||
+           {identity_checks};
 }}
 ''')
     executable = root / 'provided-unknown'

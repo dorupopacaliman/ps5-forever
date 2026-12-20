@@ -687,7 +687,7 @@ def title_root_upload(args):
     qualification, manifest = qualified_b1_folder(folder)
     expected_files = {item["path"]: {"bytes": item["size"], "sha256": item["sha256"]}
                       for item in qualification["material"]["title_root"]}
-    root = profile("b1")["remote_root"]
+    root = profile()["remote_root"]
     if root != TITLE_ROOT + "/wine-title":
         raise SystemExit("B1 profile is only authorized for PPSA99030")
     procs = control("procs")
