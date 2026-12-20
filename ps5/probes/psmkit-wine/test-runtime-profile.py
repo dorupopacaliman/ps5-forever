@@ -34,17 +34,16 @@ with tempfile.TemporaryDirectory() as directory:
     assert not any('not-pe.txt' in name or 'amd_ags_x64.dll' in name for name in owned)
     assert list(owned) == sorted(owned)
 
-b1 = profile('b1')
-p1w = profile('p1w')
+b1 = profile()
 product = json.loads(Path(__file__).with_name('b1-product.json').read_text())
 assert product['debug'] == 'err+all,err-seh'
 assert product['argv'] == [r'C:\Forever\Addons\forever-maintenance.exe']
 game_config = json.loads(Path(__file__).with_name('b1-game-wow.json').read_text())
-maintenance = profile('b1', product)
+maintenance = profile(product)
 assert maintenance['refused_programs'] == []
 assert 'B1_GAME_PROFILE_CONFIG ?= $(CURDIR)/b1-game-wow.json' in (
     Path(__file__).with_name('Makefile').read_text())
-game = profile('b1', game_config)
+game = profile(game_config)
 assert 'argv' not in game_config and 'cwd' not in game_config
 assert game['argv'] == [game['loader']]
 assert game['cwd'] is None and game['runtime_game'] is True
@@ -60,37 +59,36 @@ assert set(b1['module_paths']) == {
 }
 assert b1['headless'] is False
 assert b1['gpu'] is False
-assert 'gpu' not in p1w
-assert profile('b1', {'gpu': False})['gpu'] is False
-assert profile('b1', {'gpu': True, 'headless': True})['gpu'] is True
-gpu = profile('b1', {'headless': True, 'gpu': True})
+assert profile({'gpu': False})['gpu'] is False
+assert profile({'gpu': True, 'headless': True})['gpu'] is True
+gpu = profile({'headless': True, 'gpu': True})
 assert gpu['gpu'] is True
 assert gpu['module_paths'] == {**b1['module_paths'],
                                'wineps5audio.so': '/app0/wine-title/lib/wine/x86_64-unix/wineps5audio.so',
                                'winevulkan.so': '/app0/wine-title/lib/wine/x86_64-unix/winevulkan.so',
                                **{f'xinput1_{v}.so': f'/app0/wine-title/lib/wine/x86_64-unix/xinput1_{v}.so'
                                   for v in (1, 2, 3, 4)}}
-assert 'winevulkan.so' not in profile('b1', {'headless': True})['module_paths']
-assert profile('b1', {'gpu': True, 'headless': True,
+assert 'winevulkan.so' not in profile({'headless': True})['module_paths']
+assert profile({'gpu': True, 'headless': True,
                       'environment': {'PROTON_ENABLE_HDR': '1'}})['environment'] == {'PROTON_ENABLE_HDR': '1'}
-assert profile('b1', {'gpu': True, 'headless': True,
+assert profile({'gpu': True, 'headless': True,
                       'environment': {'WINEPS5_HDR_TRACE': '1'}})['environment'] == {'WINEPS5_HDR_TRACE': '1'}
-assert profile('b1', {'gpu': True, 'headless': True,
+assert profile({'gpu': True, 'headless': True,
                       'environment': {'WINEPS5_QUERY_TRACE': '1'}})['environment'] == {
                           'WINEPS5_QUERY_TRACE': '1'}
 for direct in ('0', '1'):
-    assert profile('b1', {'gpu': True, 'headless': True,
+    assert profile({'gpu': True, 'headless': True,
                           'environment': {'WINEPS5_DIRECT_REQUESTS': direct}})['environment'] == {
                               'WINEPS5_DIRECT_REQUESTS': direct}
 for log_async in ('0', '1'):
-    assert profile('b1', {'gpu': True, 'headless': True,
+    assert profile({'gpu': True, 'headless': True,
                           'environment': {'WINEPS5_LOG_ASYNC': log_async}})['environment'] == {
                               'WINEPS5_LOG_ASYNC': log_async}
 for trace_name in ('WINEPS5_MXCSR_TRACE', 'WINEPS5_WRITE_TRACE', 'WINEPS5_WRITE_STICKY',
                    'WINEPS5_PROFILE'):
     for trace_value in ('0', '1'):
         for gpu_enabled in (False, True):
-            assert profile('b1', {'gpu': gpu_enabled, 'headless': gpu_enabled,
+            assert profile({'gpu': gpu_enabled, 'headless': gpu_enabled,
                                   'environment': {trace_name: trace_value}})['environment'] == {
                                       trace_name: trace_value}
 # Profiling is not a graphics feature: its startup assignment must run before
@@ -122,7 +120,7 @@ assert 'pw_parent_stage_game_launch((char **)replay.argv + 7, replay.argv[5], re
 assert 'pw_parent_stage_game_launch(launch->argv, launch->windows_cwd, launch->unix_cwd, 1)' in native_startup
 supervisor_source = Path(__file__).with_name('runtime-parent.c').read_text()
 assert 'pw_parent_stage_game_launch(argv + 7, argv[5], argv[3], 1)' in supervisor_source
-assert profile('b1', {'gpu': True, 'headless': True,
+assert profile({'gpu': True, 'headless': True,
                       'environment': {'PROTON_ENABLE_HDR': '1', 'WINEPS5_DIRECT_REQUESTS': '0',
                                       'WINEPS5_HDR_TRACE': '1', 'WINEPS5_QUERY_TRACE': '1'}})['environment'] == {
                           'PROTON_ENABLE_HDR': '1', 'WINEPS5_DIRECT_REQUESTS': '0',
@@ -151,9 +149,9 @@ for name, setting in (
                              'expand=0.4 sat=1.0 gamma=2.6 key=y'),
         ('WINEPS5_HDR_MODE', 'mode=auto sdr_shaders=52596c4112cfc065,0123456789abcdef '
                              'hdr_shaders=c2d9013c5a1bd61e hdr_cap=637')):
-    assert profile('b1', {'gpu': True, 'headless': True,
+    assert profile({'gpu': True, 'headless': True,
                           'environment': {name: setting}})['environment'] == {name: setting}
-game_mode = profile('b1', {'gpu': True, 'headless': True,
+game_mode = profile({'gpu': True, 'headless': True,
                            'child_dll_overrides': 'vulkan-1=n,b;dxgi=b'})
 assert game_mode['child_dll_overrides'] == 'vulkan-1=n,b;dxgi=b'
 assert b1['child_dll_overrides'] == b1['dll_overrides']
@@ -199,71 +197,64 @@ for setting in ({'DXVK_HDR': '1'}, {'PATH': '/app0'}, {'PROTON_ENABLE_HDR': 1},
                                      'hdr_shaders=c2d9013c5a1bd61e hdr_cap=79'},
                 [], None):
     try:
-        profile('b1', {'gpu': True, 'headless': True, 'environment': setting})
+        profile({'gpu': True, 'headless': True, 'environment': setting})
     except ValueError:
         pass
     else:
         raise AssertionError(f'B1 accepted unsafe environment: {setting}')
 try:
-    profile('b1', {'environment': {'PROTON_ENABLE_HDR': '1'}})
+    profile({'environment': {'PROTON_ENABLE_HDR': '1'}})
 except ValueError:
     pass
 else:
     raise AssertionError('product profile accepted a GPU environment')
-assert 'headless' not in p1w
-assert 'payload_programs' not in p1w and 'payload_dll_overrides' not in p1w
 assert b1['payload_programs'] == []
 assert b1['refused_programs'] == []
-assert 'refused_programs' not in p1w
-assert profile('b1', {'refused_programs': ['BlizzardError.exe']})['refused_programs'] == [
+assert profile({'refused_programs': ['BlizzardError.exe']})['refused_programs'] == [
     'BlizzardError.exe']
 assert b1['installer_dos'] == r'C:\Battle.net-Setup.exe'
 assert b1['installer_url'] == 'https://downloader.battle.net//download/getInstallerForGame?os=win&gameProgram=BATTLENET_APP&version=Live'
 # A direct versioned download, tried only after the Live redirect fails.
 assert b1['installer_fallback_url'] == 'https://downloader.battle.net/download/installer/win/1.0.66/Battle.net-Setup.exe'
 for key in ('installer_url', 'installer_fallback_url', 'installer_dos', 'launcher_unix', 'installer_unix', 'installer_cwd'):
-    assert key not in p1w
     try:
-        profile('b1', {key: b1[key]})
+        profile({key: b1[key]})
     except ValueError:
         pass
     else:
         raise AssertionError(f'B1 profile accepted overridable installer field: {key}')
-relocated = profile('b1', {'prefix': '/app0/wine/prefix'})
+relocated = profile({'prefix': '/app0/wine/prefix'})
 assert relocated['installer_unix'] == '/app0/wine/prefix/drive_c/Battle.net-Setup.exe'
 assert relocated['launcher_unix'] == '/app0/wine/prefix/drive_c/Program Files (x86)/Battle.net/Battle.net Launcher.exe'
 assert relocated['installer_cwd'] == '/app0/wine/prefix/drive_c'
-assert profile('b1', {'payload_programs': [r'C:\ProgramData\Battle.net\Agent\Agent.exe']})['payload_programs'] == [
+assert profile({'payload_programs': [r'C:\ProgramData\Battle.net\Agent\Agent.exe']})['payload_programs'] == [
     r'C:\ProgramData\Battle.net\Agent\Agent.exe']
 assert ('"WINEDLLOVERRIDES=' + b1['payload_dll_overrides'] + '"') in (
     Path(__file__).resolve().parents[2] / 'deploy-wine.py').read_text()
-assert profile('b1', {'payload_programs': [r'D:\Tools\Switcher.exe']})['payload_programs'] == [r'D:\Tools\Switcher.exe']
+assert profile({'payload_programs': [r'D:\Tools\Switcher.exe']})['payload_programs'] == [r'D:\Tools\Switcher.exe']
 for headless in (False, True):
-    roles = native_role_imports('b1', headless=headless)
+    roles = native_role_imports(headless=headless)
     assert all(roles['parent'][name] == 'libkernel.prx'
                for name in ('connect', 'setsockopt', 'shutdown'))
     assert roles['parent']['sceSystemServiceLaunchWebBrowser'] == 'libSceSystemService.prx'
     assert roles['parent']['sceUserServiceInitialize'] == 'libSceUserService.prx'
     assert roles['child'] == {}
-assert all(name not in native_role_imports('p1w')['parent']
-           for name in ('connect', 'setsockopt', 'shutdown'))
-assert 'sceSystemServiceLaunchWebBrowser' not in native_role_imports('p1w')['parent']
-gpu_roles = native_role_imports('b1', headless=True, gpu=True)
-assert gpu_roles['child'] == native_role_imports('b1', headless=True)['child']
+gpu_roles = native_role_imports(headless=True, gpu=True)
+assert gpu_roles['child'] == native_role_imports(headless=True)['child']
 assert gpu_roles['parent']['sceAgcInit'] == 'libSceAgc.prx'
 assert gpu_roles['parent']['sceAgcDriverSubmitDcb'] == 'libSceAgcDriver.prx'
 assert gpu_roles['parent']['sceVideoOutOpen'] == 'libSceVideoOut.prx'
 for symbol in ('sceAudioOutInit', 'sceAudioOutOpen', 'sceAudioOutOutput', 'sceAudioOutClose'):
     assert gpu_roles['parent'][symbol] == 'libSceAudioOut.prx'
     assert symbol not in gpu_roles['child']
-    assert symbol not in native_role_imports('b1', headless=False)['parent']
-    assert symbol not in native_role_imports('b1', headless=True)['parent']
+    assert symbol not in native_role_imports(headless=False)['parent']
+    assert symbol not in native_role_imports(headless=True)['parent']
 for symbol in ('sceVideoOutCursorDisable', 'sceVideoOutCursorEnable',
                'sceVideoOutCursorSetHotSpot', 'sceVideoOutCursorSetPosition'):
     assert gpu_roles['parent'][symbol] == 'libSceVideoOut.prx'
     assert symbol not in gpu_roles['child']
-    assert symbol not in native_role_imports('b1', headless=False)['parent']
-    assert symbol not in native_role_imports('b1', headless=True)['parent']
+    assert symbol not in native_role_imports(headless=False)['parent']
+    assert symbol not in native_role_imports(headless=True)['parent']
 for symbol, provider in (
         ('scePadRead', 'libScePad.prx'),
         ('sceKeyboardClose', 'libSceKeyboard.prx'),
@@ -274,71 +265,64 @@ for symbol, provider in (
         ('sceUserServiceGetLoginUserIdList', 'libSceUserService.prx'),
         ('sceImeOpen', 'libSceIme.prx')):
     assert gpu_roles['parent'][symbol] == provider
-    assert native_role_imports('b1', headless=False)['parent'][symbol] == provider
-    assert symbol not in native_role_imports('b1', headless=True)['parent']
+    assert native_role_imports(headless=False)['parent'][symbol] == provider
+    assert symbol not in native_role_imports(headless=True)['parent']
     assert symbol not in gpu_roles['child']
 assert gpu_roles['parent']['scePadSetVibration'] == 'libScePad.prx'
 assert 'scePadSetVibration' not in gpu_roles['child']
-for roles in (native_role_imports('b1'), native_role_imports('b1', headless=True),
-              native_role_imports('p1w')):
+for roles in (native_role_imports(), native_role_imports(headless=True)):
     assert 'scePadSetVibration' not in roles['parent']
 assert not any(name.startswith('xinput') for name in b1['module_paths'])
-assert not any(name.startswith('xinput') for name in p1w['module_paths'])
 assert 'sceHttp2Init' not in gpu_roles['parent']
-for roles in (native_role_imports('b1'), native_role_imports('b1', headless=True),
-              native_role_imports('p1w')):
+for roles in (native_role_imports(), native_role_imports(headless=True)):
     assert 'sceAgcInit' not in roles['parent']
     assert 'sceAgcDriverSubmitDcb' not in roles['parent']
 voice_symbols = {'sceAudioInInit', 'sceAudioInOpen', 'sceAudioInInput', 'sceAudioInClose'}
 assert {name for name in gpu_roles['parent'] if name.startswith('sceAudioIn')} == voice_symbols
 assert all(gpu_roles['parent'][name] == 'libSceAudioIn.prx' for name in voice_symbols)
 assert gpu_roles['parent']['scePthreadSetprio'] == 'libkernel.prx'
-for roles in (native_role_imports('b1'), native_role_imports('b1', headless=True),
-              native_role_imports('p1w')):
+for roles in (native_role_imports(), native_role_imports(headless=True)):
     assert not voice_symbols.intersection(roles['parent'])
     assert not voice_symbols.intersection(roles['child'])
 assert not voice_symbols.intersection(gpu_roles['child'])
 for symbol in ('sceHttp2AbortRequest', 'sceHttp2AddRequestHeader', 'sceHttp2GetAllResponseHeaders',
                'sceHttp2SetAutoRedirect', 'sceHttp2SetResolveTimeOut',
                'sceHttp2SetConnectTimeOut', 'sceHttp2SetRecvTimeOut'):
-    assert native_role_imports('b1')['parent'][symbol] == 'libSceHttp2.prx'
+    assert native_role_imports()['parent'][symbol] == 'libSceHttp2.prx'
     assert symbol not in gpu_roles['parent'] and symbol not in gpu_roles['child']
-assert len(p1w['module_paths']) == 3
-reviewed = load_policy(Path(__file__).with_name('runtime-import-policy-b1.json'), profile_name='b1')
+reviewed = load_policy(Path(__file__).with_name('runtime-import-policy-b1.json'))
 for symbol in ('NtUserGetForegroundWindow', 'NtUserGetGUIThreadInfo', 'NtUserPostMessage', 'NtUserQueryWindow'):
     assert any(row == {'module': 'wineps5.so', 'binding': 'strong', 'owner': 'title_win32u',
                        'symbol': symbol, 'target': symbol} for row in reviewed)
 gpu_surfaces = {name: {'strong': set(), 'weak': set()} for name in gpu['module_paths']}
 for row in reviewed:
     gpu_surfaces[row['module']][row['binding']].add(row['symbol'])
-assert any('winevulkan.so' in row['modules'] for row in make_records(gpu_surfaces, reviewed, profile_name='b1', gpu=True))
+assert any('winevulkan.so' in row['modules'] for row in make_records(gpu_surfaces, reviewed, gpu=True))
 assert any('wineps5audio.so' in row['modules']
-           for row in make_records(gpu_surfaces, reviewed, profile_name='b1', gpu=True))
+           for row in make_records(gpu_surfaces, reviewed, gpu=True))
 assert any(row['name'] == 'ps5_title_profile_set_blocking' and row['owner'] == 'title_ntdll'
            and set(row['modules']) == {'wineps5audio.so', 'winevulkan.so'}
-           for row in make_records(gpu_surfaces, reviewed, profile_name='b1', gpu=True))
+           for row in make_records(gpu_surfaces, reviewed, gpu=True))
 assert gpu_roles['parent']['pthread_getcpuclockid'] == 'libkernel.prx'
 try:
-    make_records(gpu_surfaces, reviewed, profile_name='b1')
+    make_records(gpu_surfaces, reviewed)
 except ValueError:
     pass
 else:
     raise AssertionError('a launcher build accepted the GPU module')
 surfaces = {name: gpu_surfaces[name] for name in b1['module_paths']}
-authorized = make_records(surfaces, reviewed, profile_name='b1')
+authorized = make_records(surfaces, reviewed)
 assert not any('winevulkan.so' in row['modules'] for row in authorized)
 assert not any('wineps5audio.so' in row['modules'] for row in authorized)
 assert any(row['owner'] == 'title_win32u' for row in authorized)
 assert any(row['name'] == 'getaddrinfo' and row['target'] == 'pw_b1_getaddrinfo' for row in authorized)
-# B1 klog writes leave on the native writer thread (title-log.c); p1w is unchanged.
-assert candidate_ownership('sceKernelDebugOutText', profile_name='b1') == ('platform', 'pw_title_klog_text')
-assert candidate_ownership('sceKernelDebugOutText') == ('UNREVIEWED_NOT_AUTHORIZED', 'sceKernelDebugOutText')
+assert candidate_ownership('sceKernelDebugOutText') == ('platform', 'pw_title_klog_text')
 assert {row['module'] for row in reviewed if row['symbol'] == 'sceKernelDebugOutText'} == {
     'ntdll.so', 'win32u.so', 'wineps5.so', 'wineserver.so'}
 assert all(row['target'] == 'pw_title_klog_text' for row in authorized if row['name'] == 'sceKernelDebugOutText')
 surfaces['ws2_32.so']['strong'].add('future_unreviewed_network_function')
 try:
-    make_records(surfaces, reviewed, profile_name='b1')
+    make_records(surfaces, reviewed)
 except ValueError:
     pass
 else:
@@ -353,9 +337,7 @@ assert installed_paths(b1['loader']) == {
 assert b1['prefix'] == '/app0/wine/tests/b1-trace/prefix'
 assert b1['home'] == '/app0/wine/tests/b1-trace/home'
 assert b1['server'] == '/app0/wine-title/server-title'
-assert p1w['loader'] == '/app0/wine/lib/wine/x86_64-unix/wine'
-assert p1w['module_paths']['wineserver.so'] == '/app0/wine/psmkit-wine-disposable/bin/wineserver.so'
-custom = profile('b1', {'argv': ['start.exe', '/exec', 'custom.exe', '--disable-gpu'],
+custom = profile({'argv': ['start.exe', '/exec', 'custom.exe', '--disable-gpu'],
                         'cwd': '/app0/custom', 'prefix': '/app0/wine/custom-prefix',
                         'home': '/app0/wine/custom-home', 'dll_overrides': 'wineps5.drv=d',
                         'headless': True, 'payload_programs': []})
@@ -379,7 +361,7 @@ for invalid in ({'root': '/app0/wine'}, {'prefix': '/app0/../data'}, {'argv': []
                 {'gpu': True, 'headless': True, 'child_dll_overrides': 'dxgi=b\nsecret'},
                 {'child_dll_overrides': 'dxgi=b'}):
     try:
-        profile('b1', invalid)
+        profile(invalid)
     except ValueError:
         pass
     else:
@@ -413,9 +395,9 @@ with tempfile.TemporaryDirectory(prefix='pw-b1-profile-') as temporary:
     assert manifest['files'][ADDON_WORKER_RELATIVE] == file_identity(root / ADDON_WORKER_RELATIVE)
     assert (root / ADDON_WORKER_RELATIVE).stat().st_size <= ADDON_WORKER_MAX_BYTES
     modules = module_manifest({name: root / relative.removeprefix('/app0/wine-title/')
-                              for name, relative in b1['module_paths'].items()}, profile_name='b1')
+                              for name, relative in b1['module_paths'].items()})
     assert all(item['path'].startswith('/app0/wine-title/') for item in modules)
-    assert '/app0/wine-title/bin/wineserver.so' in render_include([], modules, profile_name='b1')
+    assert '/app0/wine-title/bin/wineserver.so' in render_include([], modules)
     folder = Path(temporary) / 'published'
     for relative in ('eboot.bin', 'sce_sys/param.json', 'sce_module/libc.prx',
                      'assets/icon0.png', 'psmkit-wine-runtime-child.bin',
@@ -492,7 +474,7 @@ with tempfile.TemporaryDirectory(prefix='pw-b1-profile-') as temporary:
     material.clear()
     material.update(original_material)
     (folder / 'wine-title/title-root-manifest.json').write_text(json.dumps(manifest, sort_keys=True))
-    for selected_profile, accepted in ((profile('b1', {'gpu': True, 'headless': True}), False),
+    for selected_profile, accepted in ((profile({'gpu': True, 'headless': True}), False),
                                        ({key: value for key, value in b1.items() if key != 'gpu'}, True)):
         material['profile'] = selected_profile
         receipt['qualification_key'] = hashlib.sha256(json.dumps(
