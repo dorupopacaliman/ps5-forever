@@ -6,6 +6,39 @@ Battle.net launcher for World of Warcraft (Retail, Classic and Forever) with a b
 
 ## Release notes (GitHub release description, shown by the catalog)
 
+### Forever Launcher 01.000.025
+
+**Touchpad scroll and right-click in WoW, much more accurate Voice-to-Text, and a touchpad setting for add-ons.**
+
+- **Touchpad works like a laptop trackpad in WoW.** A two-finger tap, or
+  tapping a second finger beside a resting one, right-clicks where the cursor
+  is. A two-finger swipe scrolls. One finger still moves the mouse, and a press
+  still clicks or drags, now without a delay.
+- **Voice-to-Text moves to holding L3 + R3.** A quick L3 + R3 still opens the
+  on-screen keyboard.
+- **Voice-to-Text is much more accurate.** It now uses the Whisper
+  large-v3-turbo speech model (574 MB) with cleaner audio and better decoding.
+  Wrong-script text, boxes and made-up text from silent holds are gone; a hold
+  with no speech types nothing. In tests, English word errors fell from
+  4–18% to 2–3%. If you already use Voice-to-Text, the menu says a more
+  accurate model is available: turn Voice-to-Text Off, then On, to download
+  it. The old model keeps working until then.
+- **New Forever menu setting: Voice language**, Auto or English (most accurate
+  for English). Names in `C:\Forever\voice-words.txt` help it spell them.
+- **New Forever menu setting: Touchpad mouse in WoW** (on by default). Turn it
+  off for add-ons with their own touchpad actions: a touchpad press then holds
+  numpad 7 / 9 / 1 / 3 for the top-left / top-right / bottom-left /
+  bottom-right quarter, the keys Steam Input corner layouts send (in Improved
+  Forever: `/if cornerkeys on`). Applies the next time WoW starts. Battle.net
+  is unaffected.
+- **Building from source:** fixed a Wine build that stamped the wrong version
+  into `ntdll.so`, which made the launcher fail at startup.
+
+Known limitations: Exit Game in WoW takes about 15 seconds; it can look
+frozen, but the app closes by itself. Leave WoW with Log Out or Exit Game, not
+by closing the app from the PS5 home screen, or WoW loses changes to your
+settings, key bindings and add-on data made since you logged in.
+
 ### Forever Launcher 01.000.024
 
 **Fixes Add-ons "The add-on service did not answer in time" / error 61 after a PS5 restart.**
