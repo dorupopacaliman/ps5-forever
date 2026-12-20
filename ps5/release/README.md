@@ -223,9 +223,11 @@ before posting them.
 
 ## Building from source
 
-The release is built by [GitHub Actions](.github/workflows/release.yml) from
-the sources pinned in [`ps5/release/deps.json`](ps5/release/deps.json). See
-[BUILDING.md](BUILDING.md).
+The release is built by
+[`ps5/release/build-linux.sh`](ps5/release/build-linux.sh) in a pinned Docker
+container, from the sources pinned in
+[`ps5/release/deps.json`](ps5/release/deps.json), and published to GitHub by
+hand. See [BUILDING.md](BUILDING.md).
 
 ## Credits
 

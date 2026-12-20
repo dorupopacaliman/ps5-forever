@@ -22,7 +22,7 @@ PRODUCT_FILES = {
     'ps5/build-freetype.sh', 'ps5/build-gnutls.sh', 'ps5/build-dxvk.sh',
     'ps5/build-vkd3d-proton.sh', 'ps5/wine-ps5.lock', 'ps5/deploy-wine.py',
     'ps5/tools/ps5-capture.py', 'ps5/tools/test-ps5-capture.py',
-    '.github/workflows/release.yml', 'scripts/check-secrets.sh',
+    'scripts/check-secrets.sh',
 }
 
 

@@ -162,9 +162,8 @@ Battle.net installer remains non-resuming.
 
 ### Persistent release-build cache
 
-Linux release builds keep compiled outputs in `SOURCE_ROOT/.cache` so the
-self-hosted runner can reuse them even though checkout cleans
-`ps5-wow/ps5/build`. RADV, whisper.cpp/ggml, FreeType, GnuTLS, vkd3d-proton, DXVK
+Linux release builds keep compiled outputs in `SOURCE_ROOT/.cache` so later
+builds can reuse them even after `ps5-wow/ps5/build` is cleaned. RADV, whisper.cpp/ggml, FreeType, GnuTLS, vkd3d-proton, DXVK
 and AddonForge entries are keyed by their pinned sources and downloads, build
 recipes, container image ID, and relevant toolchain environment. Every restored
 entry is checked against a
@@ -543,9 +542,8 @@ The published dependency snapshots have fresh histories. Their content
 fingerprints and original build-version provenance are recorded separately;
 no private GitHub repository or development history is needed.
 Keep at least **30 GiB free** for sources, build output and Docker. The measured
-cold workspace used 13 GiB before Docker overhead. CI targets a self-hosted
-Linux x86-64 runner and defaults to the container's `nproc` value (override with
-the `FOREVER_JOBS` repository variable). RADV Ninja and Wine's `install-lib`
+cold workspace used 13 GiB before Docker overhead. The build defaults to the
+container's `nproc` value (override with the `JOBS` environment variable). RADV Ninja and Wine's `install-lib`
 honor the same cap.
 The container runs with the invoking user's UID/GID, writes only its temporary
 home and the supplied source/build tree, and never removes host toolchains.
