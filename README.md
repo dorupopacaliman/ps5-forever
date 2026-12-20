@@ -197,6 +197,10 @@ before posting them.
   not yet known whether the pause is intended or a wait that doesn't wake up
   under Wine. Blocking the telemetry server makes exit slower (11–13 s of
   waiting instead of 4–5 s), so don't block it.
+- **Leave WoW with Log Out or Exit Game, not by closing the app.** WoW saves
+  your settings, key bindings and add-on data when you log out or exit. If you
+  close Forever Launcher from the PS5 home screen while WoW is running, changes
+  made since you logged in are lost.
 - Only the `C:` and `W:` drives work inside Wine; `Z:` and network shares don't.
 - Proximity Voice Chat is not available yet.
 
