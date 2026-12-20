@@ -79,7 +79,7 @@ jobs:
         with:
           name: forever-${{ github.ref_name }}
           path: release-artifact
-      - name: Publish the alpha release without replacing existing assets
+      - name: Publish the release as Latest without replacing existing assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -89,7 +89,7 @@ jobs:
           sha256sum --check PPSA99030.zip.sha256
           cd ..
           python3 -c 'from pathlib import Path; text = Path("ps5/release/catalog-notes.md").read_text(); marker = "## Release notes (GitHub release description, shown by the catalog)"; Path("release-artifact/notes.md").write_text(text.split(marker, 1)[1].strip() + "\n")'
-          gh release create "$RELEASE_TAG" --verify-tag --prerelease \
+          gh release create "$RELEASE_TAG" --verify-tag --latest \
             --title "Forever Launcher $RELEASE_TAG" \
             --notes-file release-artifact/notes.md \
             release-artifact/PPSA99030.zip release-artifact/PPSA99030.zip.sha256
