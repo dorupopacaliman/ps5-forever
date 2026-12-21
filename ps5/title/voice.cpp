@@ -30,6 +30,10 @@ pthread_t recorder, decoder;
 bool threads, stopping, requested, active, finishing, capture_closed = true, nonzero;
 bool capture_error, output_ready, reported_load_error;
 std::atomic<bool> selected_vulkan{false};
+/* Only the decoder clears this, under lock before starting a new pass.
+ * Whisper checks it between encoder/decoder steps without taking the lock. */
+std::atomic<bool> cancel_decode{false};
+bool decode_cancelled(void *) { return cancel_decode.load(std::memory_order_relaxed); }
 bool capture_pending, audio_initialized;
 int pending_handle = -1, audio_init_status;
 unsigned pending_generation;
@@ -193,7 +197,9 @@ void *decode(void *)
     std::vector<float> snapshot, frames;
     session_settings settings{};
     unsigned loaded_attempt = 0, configured = 0;
-    int session_language = -1;
+    voice_preview preview{};
+    size_t preview_end = 0;
+    constexpr size_t preview_min = 2 * 16000, preview_step = 8000;
     uint64_t next = 0;
     try { frames.resize(4096); }
     catch (...) {}
@@ -202,7 +208,12 @@ void *decode(void *)
     {
         const uint64_t now = now_us();
         bool final = finishing && capture_closed;
-        if (!active || (finishing && !capture_closed) || (!final && now < next))
+        if (!active || (finishing && !capture_closed))
+        {
+            pthread_cond_wait(&changed, &lock);
+            continue;
+        }
+        if (!final && configured == generation && now < next)
         {
             timespec until{};
             clock_gettime(CLOCK_REALTIME, &until);
@@ -215,7 +226,8 @@ void *decode(void *)
         if (configured != id)
         {
             configured = id;
-            session_language = -1;
+            preview = {};
+            preview_end = 0;
             pthread_mutex_unlock(&lock);
             load_settings(settings);
             pthread_mutex_lock(&lock);
@@ -239,13 +251,18 @@ void *decode(void *)
         result.final = final;
         result.failed = capture_error || !ctx;
         result.muted = !nonzero;
-        if (!final && !result.failed && result.muted) { next = now + 700000; continue; }
         size_t samples = audio.size();
+        if (!final && !result.failed && (result.muted || samples < preview_min))
+        {
+            next = now + 100000;
+            continue;
+        }
         if (!result.failed && !result.muted)
         {
             try { snapshot.assign(audio.begin(), audio.end()); }
             catch (...) { result.failed = true; }
         }
+        cancel_decode.store(false, std::memory_order_relaxed);
         pthread_mutex_unlock(&lock);
         uint64_t start = now_us();
         /* A partial with nothing new to show keeps the text already typed. */
@@ -255,15 +272,21 @@ void *decode(void *)
             voice_span span{0, snapshot.size(), 1.0f, 1};
             if (!frames.empty()) span = voice_condition(snapshot.data(), snapshot.size(), frames.data(), frames.size());
             int detected = -1;
-            if (span.speech)
+            /* Don't confirm a guess by decoding the same trailing silence
+             * again. Short messages go straight to the full final pass. */
+            if (span.speech && !decode_cancelled(nullptr) &&
+                (final || (span.end - span.begin >= preview_min && span.end >= preview_end + preview_step)))
             {
                 const voice_decode request{snapshot.data() + span.begin, span.end - span.begin, final,
-                    settings.language, session_language, settings.prompt};
+                    settings.language, settings.prompt, decode_cancelled};
                 try { result.failed = voice_transcribe(ctx, &request, result.text, sizeof(result.text), &detected) != 0; }
                 catch (...) { result.failed = true; }
-                /* Two seconds of speech identify a language well enough to
-                 * keep previews in one script; the final pass decides again. */
-                if (!result.failed && !final && request.count >= 32000) session_language = detected;
+                if (!final)
+                {
+                    preview_end = span.end;
+                    if (result.failed) publish = false;
+                    else voice_preview_update(&preview, result.text);
+                }
             }
             if (final) note_speech(id, span, detected);
             if (!result.failed && !result.text[0])
@@ -280,9 +303,10 @@ void *decode(void *)
         uint16_t units[VOICE_TEXT_UNITS];
         unsigned length = voice_utf16(result.text, units, VOICE_TEXT_UNITS);
         const uint64_t elapsed = now_us() - start;
-        note(final ? "final" : "partial", id, samples, result.failed ? -1 : result.muted ? 1 : 0, length, elapsed);
+        if (!decode_cancelled(nullptr))
+            note(final ? "final" : "partial", id, samples, result.failed ? -1 : result.muted ? 1 : 0, length, elapsed);
         pthread_mutex_lock(&lock);
-        if (publish && generation == id && active)
+        if (publish && !stopping && generation == id && active && (final || !finishing))
         {
             output = result;
             output_ready = true;
@@ -315,6 +339,7 @@ extern "C" void pw_voice_capture(int user)
 {
     pthread_mutex_lock(&lock);
     if (stopping) { pthread_mutex_unlock(&lock); return; }
+    cancel_decode.store(true, std::memory_order_relaxed);
     ++generation;
     if (!generation) ++generation;
     audio.clear();
@@ -377,6 +402,11 @@ extern "C" void pw_voice_finish(void)
 {
     pthread_mutex_lock(&lock);
     requested = false;
+    if (active && !finishing)
+    {
+        cancel_decode.store(true, std::memory_order_relaxed);
+        output_ready = false; /* A queued preview must not appear on release. */
+    }
     finishing = active;
     pthread_cond_broadcast(&changed);
     pthread_mutex_unlock(&lock);
@@ -384,6 +414,7 @@ extern "C" void pw_voice_finish(void)
 extern "C" void pw_voice_discard(void)
 {
     pthread_mutex_lock(&lock);
+    cancel_decode.store(true, std::memory_order_relaxed);
     ++generation;
     requested = active = finishing = output_ready = false;
     audio.clear();
@@ -402,6 +433,7 @@ extern "C" void pw_voice_shutdown(void)
 {
     pthread_mutex_lock(&lock);
     stopping = true;
+    cancel_decode.store(true, std::memory_order_relaxed);
     requested = false;
     pthread_cond_broadcast(&changed);
     bool join = threads;

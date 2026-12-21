@@ -98,6 +98,13 @@ the SDK `isascii` compatibility header, no-host-libm override, `GGML_MAX_NAME=16
 and 192 MiB CPU / 128 MiB Vulkan allocation-block limits. The speech model is
 downloaded at runtime, never bundled into the dependency or release archives.
 
+The Whisper patch sets the audio window before language detection. In Auto
+mode the first transcription window reuses the encoder output from detection
+at offset zero within the same call. Previews start after two seconds of
+audio and show only words shared by successive passes. Release cancels any
+preview and requests a full-window, five-beam decode with up to two retries.
+L1/R1 select the chat channel from the start of recording through review.
+
 In the game parent, Voice-to-Text is held on the debounced L3+R3 chord (40 ms
 release debounce). A release before 400 ms, timed to the physical release,
 opens the on-screen keyboard as before; holding 400 ms starts recording, and

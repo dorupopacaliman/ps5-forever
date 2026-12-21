@@ -640,23 +640,15 @@ static struct touch_session
     uint16_t origin_x, origin_y;
 } touch_session;
 
-/* Pressing the touchpad rolls the fingertip: the contact drifts in the
- * samples before the switch closes, while it is held and as it lets go.
- * A press undoes the small motion just before it, then the cursor stays
- * put until the finger leaves a slop circle (a drag) and, after the
- * release, for a moment unless the finger moves on past the slop. */
-#define TOUCH_PRESS_SLOP 32
-#define TOUCH_PRESS_UNDO_US 60000
-#define TOUCH_RELEASE_HOLD_US 150000
-#define TOUCH_HISTORY 32
-struct touch_step { uint64_t at; int dx, dy; };
+/* Ignore fingertip roll at the switch and briefly on release. Never
+ * reverse motion already sent to Wine, even on a second click. */
+#define TOUCH_PRESS_SLOP 20
+#define TOUCH_RELEASE_HOLD_US 60000
 static struct touch_still
 {
     int held, was_pressed;
     uint16_t x, y;
     uint64_t until; /* 0: held until the finger leaves the slop */
-    struct touch_step recent[TOUCH_HISTORY];
-    unsigned next;
 } touch_still;
 
 static void touch_hold(const struct input_event *event, uint64_t until)
@@ -670,20 +662,7 @@ static void touch_hold(const struct input_event *event, uint64_t until)
 static void touch_press_edges(const struct input_event *event, int pressed, uint64_t now)
 {
     if (pressed && !touch_still.was_pressed)
-    {
-        int ux = 0, uy = 0;
-        for (unsigned i = 0; i < TOUCH_HISTORY; i++)
-            if (touch_still.recent[i].at && now - touch_still.recent[i].at <= TOUCH_PRESS_UNDO_US)
-            {
-                ux += touch_still.recent[i].dx;
-                uy += touch_still.recent[i].dy;
-            }
-        /* Only a wobble is undone, never a deliberate flick into the press. */
-        if ((ux || uy) && ux * ux + uy * uy <= 4 * TOUCH_PRESS_SLOP * TOUCH_PRESS_SLOP)
-            relative_motion(-ux, -uy);
-        memset(touch_still.recent, 0, sizeof(touch_still.recent));
         touch_hold(event, 0);
-    }
     else if (!pressed && touch_still.was_pressed)
         touch_hold(event, now + TOUCH_RELEASE_HOLD_US);
     touch_still.was_pressed = pressed;
@@ -704,8 +683,6 @@ static void touch_motion(const struct input_event *event, int dx, int dy, uint64
 {
     if (touch_still_holds(event, now) || (!dx && !dy)) return;
     relative_motion(dx * 2, dy * 2);
-    touch_still.recent[touch_still.next] = (struct touch_step){now, dx * 2, dy * 2};
-    touch_still.next = (touch_still.next + 1) % TOUCH_HISTORY;
 }
 
 static void touchpad_gesture(const struct input_event *event, uint64_t now)
@@ -715,7 +692,10 @@ static void touchpad_gesture(const struct input_event *event, uint64_t now)
     int same, dx = 0, dy = 0;
     if (!touches)
     {
-        touch_still = (struct touch_still){.was_pressed = pressed};
+        /* During quick clicks the switch can close before the contact
+         * arrives, or outlast it. Anchor on landing, unless already dragging. */
+        if (!pressed || !touch_still.was_pressed)
+            touch_still = (struct touch_still){.held = pressed, .was_pressed = pressed};
     }
     else
     {
@@ -1014,8 +994,10 @@ static unsigned voice_full_text(uint16_t text[VOICE_TEXT_UNITS])
 {
     unsigned length = voice_utf16(voice_prefix(voice_pending.prefix), text, 15);
     if (length) text[length++] = ' ';
-    memcpy(text + length, voice_typed, voice_typed_length * sizeof(*text));
-    return length + voice_typed_length;
+    /* A shoulder press and a new transcript can land in the same tick.
+     * Retype the latest body before advancing the admitted mirror. */
+    memcpy(text + length, voice_target, voice_target_length * sizeof(*text));
+    return length + voice_target_length;
 }
 
 static void voice_abandon(void)
@@ -1079,7 +1061,8 @@ static void voice_tick(uint64_t now)
             edit->flags |= PS5_DESKTOP_VOICE_ESCAPE_AFTER;
         else if (voice_retype)
         {
-            edit->flags |= PS5_DESKTOP_VOICE_ESCAPE_BEFORE | PS5_DESKTOP_VOICE_ENTER_BEFORE;
+            if (!voice_opening)
+                edit->flags |= PS5_DESKTOP_VOICE_ESCAPE_BEFORE | PS5_DESKTOP_VOICE_ENTER_BEFORE;
             edit->length = voice_full_text(edit->text);
         }
         else if (voice_dirty)
@@ -1186,7 +1169,6 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
             voice_hold.enabled, result, (unsigned)((hold_now - voice_hold.pressed_us) / 1000),
             voice_hold_max_move(&voice_hold), voice_setting_rc);
     }
-    voice_controls(event->code, 0, new_hold);
     if (voice.actions & VOICE_CAPTURE)
     {
         voice_overlay_vk_request_warmup();
@@ -1198,12 +1180,14 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
         atomic_store_explicit(&voice_overlay_recording, 0, memory_order_relaxed);
         if (voice_chat_open && !event->connected)
         {
+            voice_pending_end(&voice_pending);
             voice_control = VOICE_CONTROL_CANCEL;
             voice_final = voice_dirty = 0;
         }
     }
     if (voice.actions & VOICE_START)
     {
+        voice_pending_listen(&voice_pending);
         voice_opening = PS5_DESKTOP_VOICE_ENTER_BEFORE |
             (voice_chat_open ? PS5_DESKTOP_VOICE_ESCAPE_BEFORE : 0);
         voice_chat_open = 1;
@@ -1222,6 +1206,7 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
         atomic_store_explicit(&voice_overlay_recording, 0, memory_order_relaxed);
         pw_voice_finish();
     }
+    voice_controls(event->code, 0, new_hold);
     if (!dualsense && !touchpad_mouse && event->connected && event->touches)
     {
         corner_x = event->touch_x;

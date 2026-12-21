@@ -1,10 +1,9 @@
 # DualSense in WoW and intermittent freeze investigation
 
 **DualSense is the default when no controller preference is saved.**
-XInput remains available as a fallback. The last console test used an
-explicit DualSense selection before the default changed. That build passed
-the in-game input and rumble checks on a DualSense Edge. Two earlier
-permanent freezes remain unexplained. If one recurs, start with
+XInput remains available as a fallback. The DualSense Edge passed the
+input and rumble checks below. Four captured freezes share a main-thread
+wait in Wine. The cause remains unknown. If one recurs, start with
 [Capturing another freeze](#capturing-another-freeze).
 
 ## Using the controller
@@ -44,6 +43,7 @@ They identify local test packages, not Git commits.
 | `145b03b2a7` | Live pad input, native touchpad action with the mouse off, L3 + R3 keyboard and voice worked. Neither Low nor the voice pulse vibrated. |
 | `b7e734766d` | Compatible rumble restored the voice pulse. Low alone was silent. A later voice pulse replayed a stronger effect even after Low was set to zero. |
 | `dda2a461e8` | Low produced a short vibration. After setting Low to zero, holding L3 + R3 produced only the short voice pulse. Both controller modes completed separate 20-minute sessions. Further DualSense play had no reported recurrence. |
+| `8b17bf75ec` | With DualSense enabled, WoW froze about 20 minutes into play. The character had been idle for about one minute. This was the build before the voice and touchpad update. |
 
 ConsolePort was unavailable during testing. Verify its bindings, two-finger
 tracking, motion, RGB, adaptive triggers, reconnects and backend 0 separately.
@@ -76,7 +76,7 @@ Keep XInput available while testing.
    arrange a capture from launch on the next run. Do not assume the last
    action caused the hang.
 
-### Evidence from the two permanent freezes
+### Evidence from the four freezes
 
 - On `145b03b2a7`, WoW froze after Low, while High was being typed. High
   was never submitted. The main thread's saved Windows context was
@@ -84,11 +84,35 @@ Keep XInput available while testing.
 - On `dda2a461e8`, WoW froze at world entry before manual vibration testing.
   FTP was enabled. The saved context was `ntdll.dll+0x55fa4` at the
   NtCreateEvent stub return. Both captures started after the freeze.
-- In both captures, only thread 0024 showed `suspend_wait=1` in samples
+- In those two captures, only thread 0024 showed `suspend_wait=1` in samples
   3–5. Sample 3 reported `server_lock=busy` and `virtual_mutex_owner=0000`.
   Pad polling continued and audio underruns increased. The saved instruction
   identifies where execution was interrupted. The lock owner was unknown.
-  Neither capture establishes a cause or rules out DualSense involvement.
+- On `8b17bf75ec`, the idle freeze had the same `suspend_wait=1` and
+  `signal=1` on thread 0024 across samples 3–5. The saved Windows address
+  was `win32u.dll+0xcf5c`, the return in the NtGdiCreateDIBSection stub.
+  The first stack entry was `gdi32.dll+0x256d0` in CreateDIBSection.
+  The native instruction and stack pointers matched the world-entry
+  freeze. Pad polling continued. Audio underruns rose from 3,546 to
+  29,803, one per output grain over the captured interval. The capture
+  began partway through sample 3, retaining 48 thread records. The
+  server-lock result was missing. Samples 4 and 5 signaled all 81 threads
+  but skip both the server dump and the virtual-memory lock check on this
+  build. Their `virtual_mutex_owner=0000` is an unmeasured default.
+
+- On private build `ef924d5633`, WoW froze on the loading screen. Samples
+  3–5 of event 1 span about 28 seconds. All three show `server_lock=busy`
+  and the same `seq=39347208 route=loop client=0000 req=- step=dispatch`.
+  Thread 0024 stayed in `phase=wake last_apc=-1 interrupted_unix=1` with
+  interrupted RIP `0xbb6eba`. Its saved Windows context was again the
+  NtCreateEvent stub return. Pad polling continued as audio underruns rose.
+  The snapshot shows no server progress across the samples. No direct or
+  queued request handler, signal send or wake write was marked active.
+
+The player recalls similar freezes before virtual DualSense. There is no
+matching capture from that period. Prioritize the shared Wine wait path.
+The three different saved Windows addresses do not identify a common
+game action, and the captures cannot establish controller involvement.
 
 ### Where to resume in Wine
 
@@ -109,18 +133,46 @@ requests and queued child requests. Check these paths first.
   lock. Check whether a write stalls before changing it. Dropping a wake
   could strand a waiter.
 
-If the watchdog again reports a busy lock, instrument the server before
-the next reproduction. Publish a snapshot of the request path, client TID,
-request name, sequence number, monotonic start time, signal target and
-wake-write stage. Read it without waiting on the contested mutex. Compare
-multiple samples. An unchanged sequence with rising elapsed time suggests
-a stuck request. A changing sequence shows progress. Only on the direct
-path does the requesting thread execute the handler itself.
+Private test build `ef924d5633` combines the voice and touchpad changes
+from `95b75b1dab` with `watch-late.patch` against Wine `33d0fe7`. The patch
+includes the earlier `watch.patch`. The host contention test, full host
+suite and both runtime qualification checks passed. All ten changed files
+were backed up, installed and verified by reading them back from the PS5.
+The loading-screen capture above verified logging on hardware. Keep raw
+logs and instrumentation out of releases.
 
-A local diagnostic prototype named `watch.patch` was tested against
-`33d0fe7`. Four PS5 objects compiled in isolation and a host contention test
-passed. It was never deployed. The prototype emits `title hang server`
-lines. Keep raw captures and experimental instrumentation out of releases.
+- Check `title hang wait` for lock availability in samples 4 and 5, taken
+  10 and 30 seconds after the first sample. When busy, `title hang server`
+  reports the request sequence, route, client, handler time, stage and
+  target without waiting for the lock. Compare the same event across
+  samples. A fixed sequence with increasing handler time suggests a stuck
+  request. A changing sequence shows progress. Only on the direct path
+  does the requesting thread execute the handler itself.
+- Compare `title hang suspend` for thread 0024 with those server samples.
+  It distinguishes a select request, system APC processing and waiting
+  for a wake. `last_apc=-1` means no APC has been dispatched yet in that
+  signal wait. The interrupted native address is separate from the
+  current native address in `title hang thread`.
+
+The loading-screen capture narrows the next check to the server loop.
+In `server/thread.c`, the normal zero-timeout `SELECT_NONE` path through
+`check_wait` returns immediately unless the thread or process is suspended.
+The main thread reached `wait_select_reply`. Check who suspended it and
+whether a resume reached the server. No suspend counts were captured yet.
+The loop marker also covers work between handlers, including timers and
+descriptor callbacks. A zero handler time on this route is unmeasured.
+
+Private build `d1d45bd57b` combines the same touchpad and voice sources
+with `watch-loop.patch`, which includes the earlier diagnostics and applies
+directly to `33d0fe7`. The host suite and both runtime checks passed.
+All seven files changed from `ef924d5633` were backed up, installed and
+verified on the console. In-game verification is pending. Compare
+`title hang last` records with the waiting TID. They hold the latest
+events globally, so a different target can overwrite an earlier event.
+For `title hang callback`, look up the signed `offset_from_watch_request`
+in the matching build's private `callback-offsets.tsv` or add it to the
+address of `watch_request` in the matching unstripped wineserver.
+Subtract one from `fd_plus_one` for a descriptor callback.
 
 ## Implementation and rumble troubleshooting
 

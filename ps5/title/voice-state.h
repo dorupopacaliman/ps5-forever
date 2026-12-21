@@ -46,6 +46,10 @@ enum voice_language voice_setting_language(const char *text);
 unsigned voice_audio_ctx(size_t samples);
 unsigned voice_max_tokens(size_t samples);
 int voice_pcm_nonzero(const int16_t *samples, size_t count);
+/* Only matching words from successive previews of this hold reach chat.
+ * The final transcript always replaces the draft independently. */
+struct voice_preview { char previous[VOICE_TEXT_BYTES]; size_t shown; };
+void voice_preview_update(struct voice_preview *, char text[VOICE_TEXT_BYTES]);
 
 /* 16 kHz mono conditioning before Whisper. voice_condition high-passes pcm in
  * place, finds the padded span with sustained voice energy, and applies a
@@ -68,12 +72,15 @@ size_t voice_prompt(enum voice_language language, const char *words, char *out, 
 /* Pending controls emit an ordered action list. Buttons are ScePad bits. */
 enum voice_pending_action { VOICE_SEND, VOICE_CANCEL, VOICE_EDIT, VOICE_ESCAPE,
     VOICE_ENTER, VOICE_PREFIX, VOICE_RETYPE };
-struct voice_pending { int active; unsigned prefix, previous, swallowed; };
+struct voice_pending { int active, listening; unsigned prefix, previous, swallowed; };
 struct voice_pending_result
 {
     unsigned consumed, count;
     enum voice_pending_action actions[4];
 };
+/* Shoulder buttons work from recording through final edit admission.
+ * Sending and editing only become available after admission. */
+void voice_pending_listen(struct voice_pending *);
 void voice_pending_begin(struct voice_pending *);
 void voice_pending_end(struct voice_pending *);
 struct voice_pending_result voice_pending_update(struct voice_pending *, unsigned buttons,
