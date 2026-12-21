@@ -118,6 +118,20 @@ int voice_pcm_nonzero(const int16_t *samples, size_t count)
     return 0;
 }
 
+void voice_preview_update(struct voice_preview *state, char text[VOICE_TEXT_BYTES])
+{
+    size_t same = 0;
+    while (text[same] && text[same] == state->previous[same]) same++;
+    /* A difference can fall inside a word or even a UTF-8 scalar. */
+    if ((text[same] && text[same] != ' ') ||
+        (state->previous[same] && state->previous[same] != ' '))
+        while (same && text[same] != ' ') same--;
+    memcpy(state->previous, text, strlen(text) + 1);
+    if (same <= state->shown) same = 0;
+    else state->shown = same;
+    text[same] = 0;
+}
+
 /* Powers are mean squares of [-1, 1] samples: 1e-6 is -60 dBFS RMS. The
  * title imports no libm for this path, so levels stay linear. */
 #define VOICE_FLOOR_POWER 1e-6f
@@ -358,8 +372,18 @@ size_t voice_prompt(enum voice_language language, const char *words, char *out, 
     return used;
 }
 
-void voice_pending_begin(struct voice_pending *state) { state->active = 1; state->prefix = 0; }
-void voice_pending_end(struct voice_pending *state) { state->active = 0; }
+void voice_pending_listen(struct voice_pending *state)
+{
+    state->listening = 1;
+    state->active = state->prefix = 0;
+}
+void voice_pending_begin(struct voice_pending *state)
+{
+    if (!state->listening) state->prefix = 0;
+    state->listening = 0;
+    state->active = 1;
+}
+void voice_pending_end(struct voice_pending *state) { state->active = state->listening = 0; }
 const char *voice_prefix(unsigned index)
 {
     static const char *const prefixes[] = {"", "/s", "/p", "/i", "/g", "/raid", "/r"};
@@ -373,9 +397,10 @@ struct voice_pending_result voice_pending_update(struct voice_pending *state, un
     state->previous = buttons;
     state->swallowed &= buttons;
     out.consumed = state->swallowed;
-    if (keyboard || new_hold) state->active = 0;
-    if (!state->active) return out;
-    unsigned bit = pressed & (PAD_CROSS | PAD_CIRCLE | PAD_SQUARE | PAD_L1 | PAD_R1);
+    if (keyboard || new_hold) voice_pending_end(state);
+    if (!state->active && !state->listening) return out;
+    unsigned bit = pressed & (PAD_L1 | PAD_R1);
+    if (state->active) bit |= pressed & (PAD_CROSS | PAD_CIRCLE | PAD_SQUARE);
     if (!bit) return out;
     /* Swallow every simultaneous control until release; one ordered action. */
     out.consumed |= bit;

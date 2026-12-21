@@ -14,11 +14,8 @@ int voice_transcribe(whisper_context *ctx, const voice_decode *request, char *te
     const bool final = request->final;
     auto params = whisper_full_default_params(final ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
     params.n_threads = 2;
-    const char *language = "auto";
-    if (request->language == VOICE_LANGUAGE_ENGLISH) language = "en";
-    else if (!final && request->language_id >= 0 && whisper_lang_str(request->language_id))
-        language = whisper_lang_str(request->language_id); /* steady partials in one script */
-    params.language = language;
+    params.abort_callback = request->abort_callback;
+    params.language = request->language == VOICE_LANGUAGE_ENGLISH ? "en" : "auto";
     params.detect_language = false;
     params.translate = false;
     params.no_context = true;
@@ -33,12 +30,12 @@ int voice_transcribe(whisper_context *ctx, const voice_decode *request, char *te
     if (final)
     {
         /* The model was trained on whole 30-s windows: a cut window is only
-         * for live previews. Beam search, then temperature fallback when the
-         * result looks like a loop or has low confidence (OpenAI defaults). */
+         * for live previews. Keep beam search, but limit low-confidence
+         * fallback to two retries (0.4 and 0.8) instead of five. */
         params.audio_ctx = 0;
         params.beam_search.beam_size = 5;
         params.temperature = 0;
-        params.temperature_inc = 0.2f;
+        params.temperature_inc = 0.4f;
     }
     else
     {
@@ -56,7 +53,7 @@ int voice_transcribe(whisper_context *ctx, const voice_decode *request, char *te
     }
     text[used] = 0;
     voice_clean_text(text, request->language == VOICE_LANGUAGE_ENGLISH);
-    if (final) voice_trim_repetition(text);
+    voice_trim_repetition(text);
     if (language_id) *language_id = whisper_full_lang_id(ctx);
     return 0;
 }

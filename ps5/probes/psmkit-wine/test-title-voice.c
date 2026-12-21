@@ -117,6 +117,45 @@ static void pending(void)
     assert(!state.active);
     voice_pending_begin(&state);
     assert(!voice_pending_update(&state, PAD_CROSS, 0, 1).count && !state.active);
+
+    voice_pending_listen(&state);
+    voice_pending_update(&state, 0, 0, 0);
+    struct voice_pending_result out = voice_pending_update(&state, PAD_L1 | PAD_CROSS, 0, 0);
+    assert(out.consumed == PAD_L1 && out.count == 4 && state.prefix == 6);
+    voice_pending_begin(&state);
+    out = voice_pending_update(&state, PAD_L1, 0, 0);
+    assert(!out.count && out.consumed == PAD_L1 && state.prefix == 6);
+    voice_pending_update(&state, 0, 0, 0);
+    voice_pending_listen(&state);
+    assert(!state.prefix && !state.active);
+    voice_pending_end(&state);
+    assert(!voice_pending_update(&state, PAD_R1, 0, 0).consumed);
+}
+static void previews(void)
+{
+    struct voice_preview state = {0};
+    char draft[VOICE_TEXT_BYTES] = "Thank you for watching.";
+    voice_preview_update(&state, draft);
+    assert(!*draft);
+    strcpy(draft, "Meet at the bridge");
+    voice_preview_update(&state, draft);
+    assert(!*draft);
+    strcpy(draft, "Meet at the bank");
+    voice_preview_update(&state, draft);
+    assert(!strcmp(draft, "Meet at the"));
+    strcpy(draft, "Meet at the bank please");
+    voice_preview_update(&state, draft);
+    assert(!strcmp(draft, "Meet at the bank"));
+    strcpy(draft, "Meet at the bank now");
+    voice_preview_update(&state, draft);
+    assert(!*draft); /* No change to the stable part. */
+    state = (struct voice_preview){0};
+    strcpy(draft, "Go to \xc3\xa9");
+    voice_preview_update(&state, draft);
+    assert(!*draft);
+    strcpy(draft, "Go to \xc3\xaa");
+    voice_preview_update(&state, draft);
+    assert(!strcmp(draft, "Go to"));
 }
 static void text(void)
 {
@@ -289,7 +328,7 @@ int main(void)
     assert(voice_setting_language("voice_language=english") == VOICE_LANGUAGE_AUTO);
     assert(voice_setting_language("voice_language=en voice_language=en") == VOICE_LANGUAGE_AUTO);
     assert(voice_setting_enabled("voice_language=en voice=on")); /* keys never alias */
-    conditioning(); cleaning(); prompts();
+    conditioning(); cleaning(); prompts(); previews();
     int16_t samples[256] = {0};
     assert(!voice_pcm_nonzero(samples, 256)); samples[255] = -1; assert(voice_pcm_nonzero(samples, 256));
     puts("title voice policy: ok");

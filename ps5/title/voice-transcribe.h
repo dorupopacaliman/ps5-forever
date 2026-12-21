@@ -11,8 +11,8 @@ struct voice_decode
     size_t count;
     int final;              /* final: full window, beam search with fallback */
     enum voice_language language;
-    int language_id;        /* Auto partials: a language already detected, or -1 */
     const char *prompt;     /* NULL or empty for none */
+    bool (*abort_callback)(void *) = nullptr;
 };
 /* Writes cleaned text and returns 0, or -1 when Whisper fails. language_id
  * receives the language decoded (detected in Auto), or -1. */

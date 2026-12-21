@@ -523,19 +523,36 @@ static void test_voice_routing(void)
     expect_voice(0, 0, "world");
     while (pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)) {}
     osk_before = osk_calls;
-    pad.code = 0; route_pad(&pad, now + 1000000, NULL);
+    /* R1 on the physical release edge, before debounce or final text. */
+    pad.code = PAD_R1; route_pad(&pad, now + 1000000, NULL);
     assert(!voice_finishes && pw_title_voice_overlay());
+    assert(voice_pending.swallowed == PAD_R1 && !voice_pending.active);
+    voice_tick(now + 1000000);
+    expect_voice(PS5_DESKTOP_VOICE_ESCAPE_BEFORE | PS5_DESKTOP_VOICE_ENTER_BEFORE, 0, "/s helloworld");
+    pad.code = 0; route_pad(&pad, now + 1020000, NULL);
     route_pad(&pad, now + 1040000, NULL);
     assert(voice_finishes == 1);
     assert(osk_calls == osk_before);
     assert(!strcmp(voice_hold_line, "voice hold enabled=1 result=record held_ms=500 max_move=0 setting_rc=0"));
     assert(!pw_title_voice_overlay()); /* Release hides before final text admission. */
+    /* A second press coincides with the final correction. Backpressure
+     * must preserve both, and holding the button must not cycle twice. */
+    pad.code = PAD_R1; route_pad(&pad, now + 1041000, NULL);
     voice_result = (struct pw_voice_result){.final = 1, .text = "help"};
-    voice_result_ready = 1; voice_tick(now + 1041000);
-    expect_voice(0, 7, "p");
-    assert(voice_pending.active);
+    voice_result_ready = 1;
+    pthread_mutex_lock(&input_lock);
+    voice_tick(now + 1041000);
+    pthread_mutex_unlock(&input_lock);
+    assert(voice_dirty && voice_retype && !voice_pending.active);
+    route_pad(&pad, now + 1041100, NULL);
+    voice_tick(now + 1041100);
+    expect_voice(PS5_DESKTOP_VOICE_ESCAPE_BEFORE | PS5_DESKTOP_VOICE_ENTER_BEFORE, 0, "/p help");
+    assert(voice_pending.active && voice_pending.prefix == 2);
+    route_pad(&pad, now + 1041200, NULL);
+    voice_tick(now + 1041200);
+    expect_no_input();
     assert(!pw_title_voice_overlay()); /* Pending text is never a visible cue. */
-    pad.code = PAD_R1; route_pad(&pad, now + 1042000, NULL);
+    pad.code = PAD_L1; route_pad(&pad, now + 1042000, NULL);
     voice_tick(now + 1042000);
     expect_voice(PS5_DESKTOP_VOICE_ESCAPE_BEFORE | PS5_DESKTOP_VOICE_ENTER_BEFORE, 0, "/s help");
     ime_show_result = -1;
@@ -569,12 +586,16 @@ static void test_voice_routing(void)
     osk_open = 0;
     pad.code = 0; route_pad(&pad, now + 1100000, NULL);
     pad.code = chord; route_pad(&pad, now + 1200000, NULL);
+    /* Select on the very first listening sample. Do not send Escape
+     * before the initial Enter, or leak a held shoulder after cancellation. */
+    pad.code |= PAD_L1;
     route_pad(&pad, now + 1600000, NULL); voice_tick(now + 1600000);
-    expect_voice(PS5_DESKTOP_VOICE_ENTER_BEFORE, 0, "");
+    expect_voice(PS5_DESKTOP_VOICE_ENTER_BEFORE, 0, "/r ");
     voice_result = (struct pw_voice_result){.final = 1, .muted = 1};
     voice_result_ready = 1; voice_tick(now + 1601000);
     expect_voice(PS5_DESKTOP_VOICE_ESCAPE_AFTER, 0, "");
     assert(!voice_pending.active && !voice_chat_open && voice_pulses == 3);
+    assert(!voice_pending.listening && voice_pending.swallowed == PAD_L1);
     assert(!pw_title_voice_overlay()); /* A failed/muted session does not leave the cue visible. */
     pad.code = 0; route_pad(&pad, now + 1700000, NULL);
     route_pad(&pad, now + 1740000, NULL);
@@ -752,8 +773,8 @@ static void test_touchpad_gestures(void)
     pad.touches = 0; route_pad(&pad, now + 6030000, NULL);
     expect_no_input();
 
-    /* A press undoes the fingertip's roll just before it, holds the cursor
-     * still within the slop, and briefly after the release. */
+    /* A press keeps every move already delivered, even the last few
+     * pixels of a flick. Only switch wobble and release roll are held. */
     pad.touches = 1; pad.touch_id = 11; pad.touch_x = 500; pad.touch_y = 400;
     route_pad(&pad, now + 8000000, NULL);
     pad.touch_x = 504; route_pad(&pad, now + 8100000, NULL);
@@ -764,7 +785,6 @@ static void test_touchpad_gestures(void)
     expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 8, 4, 0);
     pad.touch_x = 514; pad.touch_y = 408;
     pad.code = PAD_TOUCHPAD; route_pad(&pad, now + 8170000, NULL);
-    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, -16, -10, 0); /* the 8100 ms step is too old */
     expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 1, 0, 0, 0);
     expect_no_input();
     pad.touch_x = 530; pad.touch_y = 420; route_pad(&pad, now + 8200000, NULL);
@@ -779,25 +799,57 @@ static void test_touchpad_gestures(void)
     /* Leaving the slop while pressed is a drag that starts there, not a jump. */
     pad.code = PAD_TOUCHPAD; route_pad(&pad, now + 9000000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 1, 0, 0, 0);
-    pad.touch_x = 570; route_pad(&pad, now + 9050000, NULL);
+    pad.touch_x = 560; route_pad(&pad, now + 9050000, NULL);
     expect_no_input();
-    pad.touch_x = 580; route_pad(&pad, now + 9060000, NULL);
+    pad.touch_x = 570; route_pad(&pad, now + 9060000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 20, 0, 0);
-    pad.touch_x = 600; route_pad(&pad, now + 9070000, NULL);
+    pad.touch_x = 590; route_pad(&pad, now + 9070000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 40, 0, 0);
     /* Moving on right after the release is not held back. */
     pad.code = 0; route_pad(&pad, now + 9080000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 0, 0, 0, 0);
-    pad.touch_x = 640; route_pad(&pad, now + 9090000, NULL);
+    pad.touch_x = 630; route_pad(&pad, now + 9090000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 80, 0, 0);
     /* A fast flick into a press is kept, not undone. */
-    pad.touch_x = 700; route_pad(&pad, now + 9500000, NULL);
+    pad.touch_x = 690; route_pad(&pad, now + 9500000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 120, 0, 0);
     pad.code = PAD_TOUCHPAD; route_pad(&pad, now + 9510000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 1, 0, 0, 0);
     pad.code = 0; pad.touches = 0; route_pad(&pad, now + 9520000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 0, 0, 0, 0);
     expect_no_input();
+
+    /* Rapid clicks with a little travel between them. The second press
+     * must not undo the movement or send an absolute cursor position. */
+    pad.touches = 1; pad.touch_x = 800; route_pad(&pad, now + 9600000, NULL);
+    for (unsigned i = 0; i < 4; i++)
+    {
+        uint64_t at = now + 9610000 + i * 45000;
+        pad.touch_x += 28; route_pad(&pad, at, NULL);
+        expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 56, 0, 0);
+        pad.code = PAD_TOUCHPAD; pad.touch_y += 4; route_pad(&pad, at + 5000, NULL);
+        expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 1, 0, 0, 0);
+        pad.code = 0; pad.touch_y -= 4; route_pad(&pad, at + 30000, NULL);
+        expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 0, 0, 0, 0);
+        expect_no_input();
+    }
+    pad.touches = 0; route_pad(&pad, now + 9800000, NULL);
+    /* Switch closes before the next finger sample. A brief dropout and
+     * a replacement contact must not turn a double-click into a drag. */
+    for (unsigned i = 0; i < 2; i++)
+    {
+        uint64_t at = now + 9810000 + i * 50000;
+        pad.code = PAD_TOUCHPAD; route_pad(&pad, at, NULL);
+        expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 1, 0, 0, 0);
+        pad.touches = 1; pad.touch_x = 100; route_pad(&pad, at + 5000, NULL);
+        pad.touch_x += 8; route_pad(&pad, at + 10000, NULL);
+        pad.touches = 0; route_pad(&pad, at + 15000, NULL);
+        pad.touches = 1; pad.touch_id++; pad.touch_x = 1400; route_pad(&pad, at + 20000, NULL);
+        pad.touch_x -= 8; route_pad(&pad, at + 25000, NULL);
+        pad.touches = 0; pad.code = 0; route_pad(&pad, at + 30000, NULL);
+        expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 0, 0, 0, 0);
+        expect_no_input();
+    }
 
     /* A disconnect ends the touch without a click. */
     pad.touches = 2; pad.touch_id = 9; route_pad(&pad, now + 7000000, NULL);

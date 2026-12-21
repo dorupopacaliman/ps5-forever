@@ -79,9 +79,11 @@ its own sign-in token, so you stay signed in.
 In WoW the controller uses WoW's own gamepad mode, on by default.
 
 **Voice-to-Text:** hold L3 + R3 and speak into the DualSense microphone. A red
-**Listening** panel shows while it records. Then **Cross** sends, **Circle**
-cancels, **Square** edits on the keyboard, and **L1/R1** change the channel
-(**/s /p /i /g /raid /r**). The DualSense **Mute** button stops it from typing.
+**Listening** panel shows while it records. Use **L1/R1** to change the channel
+(**/s /p /i /g /raid /r**) while speaking, while waiting for the text, or
+before sending. Short messages appear after you release the sticks. Once the
+text is ready, **Cross** sends, **Circle** cancels, and **Square** opens the
+keyboard to edit. The DualSense **Mute** button stops it from typing.
 To help it spell names, list them in `C:\Forever\voice-words.txt` (one per line
 or comma-separated; `#` starts a comment).
 
