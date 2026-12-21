@@ -295,6 +295,8 @@ def profile(overrides=None):
         for version in (1, 2, 3, 4):
             module = f'xinput1_{version}.so'
             selected['module_paths'][module] = root + '/lib/wine/x86_64-unix/' + module
+        # winebus's Unix side: the virtual DualSense HID device (winedevice.exe).
+        selected['module_paths']['winebus.so'] = root + '/lib/wine/x86_64-unix/winebus.so'
     selected['launcher_unix'] = selected['prefix'] + '/drive_c/Program Files (x86)/Battle.net/Battle.net Launcher.exe'
     selected['installer_unix'] = selected['prefix'] + '/drive_c/Battle.net-Setup.exe'
     selected['installer_cwd'] = selected['prefix'] + '/drive_c'

@@ -645,7 +645,7 @@ static void test_download_redirects(void)
 static void test_mouse_scroll_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 0, 0, 1};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 0, 0, 1, 0};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
     forever_menu_init(&menu);
@@ -685,7 +685,7 @@ static void test_mouse_scroll_menu(void)
 static void test_touchpad_mouse_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, 0};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
     forever_menu_init(&menu);
@@ -699,6 +699,13 @@ static void test_touchpad_mouse_menu(void)
     unsigned line = 0;
     for (const char *at = text; at < touchpad; at++) line += *at == '\n';
     assert(line == FOREVER_MENU_LINE_TOUCHPAD_MOUSE);
+    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_DUALSENSE);
+    assert(result.command == FOREVER_MENU_COMMAND_SET_DUALSENSE && result.enabled);
+    forever_menu_commit(&menu, result.command, result.enabled);
+    forever_menu_render(&menu, text, sizeof(text));
+    assert(strstr(text, "Controller in WoW\tDualSense"));
+    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_TOUCHPAD_MOUSE).command == FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE);
+    forever_menu_commit(&menu, FOREVER_MENU_COMMAND_SET_DUALSENSE, 0);
     line = 0;
     for (const char *at = text; at < strstr(text, "Exit Battle.net"); at++) line += *at == '\n';
     assert(line == FOREVER_MENU_LINE_EXIT);
@@ -720,7 +727,7 @@ static void test_touchpad_mouse_menu(void)
 static void test_voice_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 0, 0, 1};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 0, 0, 1, 0};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
     forever_menu_init(&menu);
@@ -757,6 +764,8 @@ static void test_voice_menu(void)
     forever_menu_move(&menu, 1);
     assert(menu.selected == FOREVER_MENU_VOICE_LANGUAGE);
     forever_menu_move(&menu, 1);
+    assert(menu.selected == FOREVER_MENU_DUALSENSE);
+    forever_menu_move(&menu, 1);
     assert(menu.selected == FOREVER_MENU_ADDONS); /* Coming later is not pad-selectable */
     forever_menu_close(&menu);
     forever_menu_open(&menu, &values);
@@ -766,7 +775,7 @@ static void test_voice_menu(void)
 static void test_voice_language_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 1, 0, 1};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 1, 0, 1, 0};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
     forever_menu_init(&menu);
@@ -992,7 +1001,7 @@ static void test_deletion_scope(void)
 
 static void open_find(struct forever_menu_state *menu, struct forever_addon_snapshot *snapshot)
 {
-    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1};
+    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1, 0};
     forever_menu_init(menu);
     forever_menu_open(menu, &values);
     menu->page = FOREVER_MENU_ADDON_PAGE;
@@ -1141,7 +1150,7 @@ static void test_find_search_and_github(void)
 static void test_exit_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, 0};
     char text[FOREVER_MENU_TEXT_BYTES];
     const char *close_row, *exit_row;
 
@@ -1202,7 +1211,7 @@ static void test_exit_menu(void)
 static void test_state_machine(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1};
+    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1, 0};
     static struct forever_addon_snapshot snapshot = {.tab = FOREVER_ADDON_FIND};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
@@ -1225,6 +1234,8 @@ static void test_state_machine(void)
     assert(menu.selected == FOREVER_MENU_VOICE);
     forever_menu_move(&menu, 1);
     assert(menu.selected == FOREVER_MENU_VOICE_LANGUAGE);
+    forever_menu_move(&menu, 1);
+    assert(menu.selected == FOREVER_MENU_DUALSENSE);
     forever_menu_move(&menu, 1);
     assert(menu.selected == FOREVER_MENU_ADDONS);
     result = forever_menu_select(&menu);

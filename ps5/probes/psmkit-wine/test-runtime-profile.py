@@ -67,7 +67,8 @@ assert gpu['module_paths'] == {**b1['module_paths'],
                                'wineps5audio.so': '/app0/wine-title/lib/wine/x86_64-unix/wineps5audio.so',
                                'winevulkan.so': '/app0/wine-title/lib/wine/x86_64-unix/winevulkan.so',
                                **{f'xinput1_{v}.so': f'/app0/wine-title/lib/wine/x86_64-unix/xinput1_{v}.so'
-                                  for v in (1, 2, 3, 4)}}
+                                  for v in (1, 2, 3, 4)},
+                               'winebus.so': '/app0/wine-title/lib/wine/x86_64-unix/winebus.so'}
 assert 'winevulkan.so' not in profile({'headless': True})['module_paths']
 assert profile({'gpu': True, 'headless': True,
                       'environment': {'PROTON_ENABLE_HDR': '1'}})['environment'] == {'PROTON_ENABLE_HDR': '1'}
@@ -269,6 +270,8 @@ for symbol, provider in (
     assert symbol not in native_role_imports(headless=True)['parent']
     assert symbol not in gpu_roles['child']
 assert gpu_roles['parent']['scePadSetVibration'] == 'libScePad.prx'
+assert gpu_roles['parent']['scePadSetVibrationMode'] == 'libScePad.prx'
+assert 'scePadSetVibrationMode' not in gpu_roles['child']
 assert 'scePadSetVibration' not in gpu_roles['child']
 for roles in (native_role_imports(), native_role_imports(headless=True)):
     assert 'scePadSetVibration' not in roles['parent']

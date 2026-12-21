@@ -91,8 +91,14 @@ Open it over Battle.net with **Options** or **F12**. From it you can:
 
 - turn **frame generation**, **HDR** and the **performance overlay** on or off;
 - turn **Invert mouse scroll** on or off (USB mouse wheel; on by default);
-- turn **Touchpad mouse in WoW** off, for add-ons with their own touchpad
-  actions. A touchpad press then holds numpad **7 / 9 / 1 / 3** for the
+- choose **Controller in WoW** before starting the game. **XInput** (default)
+  and **DualSense** are alternatives. If WoW doesn't detect the DualSense,
+  try `/console GamePadBackend 1` and restart WoW.
+- leave **Touchpad mouse in WoW** on for mouse gestures and clicks with
+  either controller mode. Turn it off to give WoW and add-ons both touch
+  contacts and the touchpad button in DualSense mode. Battle.net keeps its
+  mouse controls either way. In XInput mode with the mouse off, a touchpad
+  press holds numpad **7 / 9 / 1 / 3** for the
   top-left / top-right / bottom-left / bottom-right quarter, the keys Steam
   Input corner layouts send (in Improved Forever: `/if cornerkeys on`).
   Applies the next time WoW starts;
