@@ -882,6 +882,7 @@ static void test_mouse_scroll_startup(void)
         assert(pw_title_input_start() == EAGAIN);
         assert(mode_calls == before + 1);
         assert(mouse_setting_reads == reads_before + 1 && input_start_calls == starts_before + 1);
+        assert(pw_dualsense_enabled()); /* Fresh install or pre-controller settings. */
         assert(touchpad_mouse == cases[i].touchpad);
         assert(!strcmp(logged_line, cases[i].touchpad ? "title touchpad mouse=on" : "title touchpad mouse=off"));
         mouse_test_setting = "invert_scroll=invalid\n"; /* no per-event reread */
@@ -894,8 +895,14 @@ static void test_mouse_scroll_startup(void)
         assert(mouse_setting_reads == reads_before + 1);
         assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
     }
+    /* Both saved choices survive startup. Keep XInput for the following routing tests. */
+    mouse_test_setting = "dualsense=off touchpad_mouse=off\n";
+    assert(pw_title_input_start() == EAGAIN && !pw_dualsense_enabled() && !touchpad_mouse);
+    mouse_test_setting = "dualsense=on touchpad_mouse=off\n";
+    assert(pw_title_input_start() == EAGAIN && pw_dualsense_enabled() && !touchpad_mouse);
+    mouse_test_setting = "dualsense=off\n";
+    assert(pw_title_input_start() == EAGAIN && !pw_dualsense_enabled() && touchpad_mouse);
     mouse_test_setting = NULL;
-    touchpad_mouse = 1;
     pointer_set_invert_scroll(0);
     pointer_cancel();
 }

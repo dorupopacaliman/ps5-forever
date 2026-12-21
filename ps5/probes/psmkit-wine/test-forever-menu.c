@@ -685,7 +685,7 @@ static void test_mouse_scroll_menu(void)
 static void test_touchpad_mouse_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, 0};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, 1};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
     forever_menu_init(&menu);
@@ -699,13 +699,18 @@ static void test_touchpad_mouse_menu(void)
     unsigned line = 0;
     for (const char *at = text; at < touchpad; at++) line += *at == '\n';
     assert(line == FOREVER_MENU_LINE_TOUCHPAD_MOUSE);
+    assert(strstr(text, "Controller in WoW\tDualSense"));
+    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_DUALSENSE);
+    assert(result.command == FOREVER_MENU_COMMAND_SET_DUALSENSE && !result.enabled);
+    forever_menu_commit(&menu, result.command, result.enabled);
+    forever_menu_render(&menu, text, sizeof(text));
+    assert(strstr(text, "Controller in WoW\tXInput"));
     result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_DUALSENSE);
     assert(result.command == FOREVER_MENU_COMMAND_SET_DUALSENSE && result.enabled);
     forever_menu_commit(&menu, result.command, result.enabled);
     forever_menu_render(&menu, text, sizeof(text));
     assert(strstr(text, "Controller in WoW\tDualSense"));
     assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_TOUCHPAD_MOUSE).command == FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE);
-    forever_menu_commit(&menu, FOREVER_MENU_COMMAND_SET_DUALSENSE, 0);
     line = 0;
     for (const char *at = text; at < strstr(text, "Exit Battle.net"); at++) line += *at == '\n';
     assert(line == FOREVER_MENU_LINE_EXIT);
@@ -866,6 +871,16 @@ static void test_key_rewrite(void)
         assert(!forever_menu_rewrite_switch(mouse, "touchpad_mouse", 1));
         assert(text_is("switches/drive_c/wineps5-mouse.txt",
                        "invert_scroll=off other=keep\ntouchpad_mouse=on\n"));
+        int dualsense;
+        assert(!forever_menu_read_switch(mouse, "dualsense", 1, &dualsense) && dualsense);
+        assert(!forever_menu_rewrite_switch(mouse, "dualsense", 0));
+        assert(!forever_menu_rewrite_switch(mouse, "touchpad_mouse", 0));
+        assert(!forever_menu_read_switch(mouse, "dualsense", 1, &dualsense) && !dualsense);
+        assert(text_is("switches/drive_c/wineps5-mouse.txt",
+                       "invert_scroll=off other=keep\ntouchpad_mouse=off\ndualsense=off\n"));
+        assert(!forever_menu_rewrite_switch(mouse, "dualsense", 1));
+        assert(!forever_menu_read_switch(mouse, "dualsense", 1, &dualsense) && dualsense);
+        assert(!forever_menu_read_switch(mouse, "touchpad_mouse", 1, &touchpad) && !touchpad);
         put("switches/drive_c/wineps5-mouse.txt", "invert_scroll=on other=keep\n");
     }
     put("switches/drive_c/independent-fg.txt", "fg=invalid\n");

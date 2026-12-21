@@ -1979,9 +1979,9 @@ int forever_title_menu_load(struct forever_menu_values *values)
         &values->invert_scroll, &values->voice);
     int language = forever_menu_read_voice_language(
         FOREVER_DRIVE_C "/wineps5-voice.txt", &values->voice_english);
-    /* On unless the file says touchpad_mouse=off, as the game parent reads it. */
+    /* Match the game parent. Only an explicit dualsense=off selects XInput. */
     int pad = forever_menu_read_switch(
-        FOREVER_DRIVE_C "/wineps5-mouse.txt", "dualsense", 0, &values->dualsense);
+        FOREVER_DRIVE_C "/wineps5-mouse.txt", "dualsense", 1, &values->dualsense);
     if (pad) return pad;
     int touchpad = forever_menu_read_switch(
         FOREVER_DRIVE_C "/wineps5-mouse.txt", "touchpad_mouse", 1, &values->touchpad_mouse);
