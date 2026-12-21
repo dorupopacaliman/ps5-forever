@@ -23,6 +23,7 @@
 #define FOREVER_MENU_LINE_VOICE 7
 #define FOREVER_MENU_LINE_VOICE_LANGUAGE 8
 #define FOREVER_MENU_LINE_PROXIMITY_VOICE 9
+#define FOREVER_MENU_LINE_DUALSENSE 10
 #define FOREVER_MENU_LINE_ADDONS 11
 #define FOREVER_MENU_LINE_REINSTALL 13
 #define FOREVER_MENU_LINE_UNINSTALL 14
@@ -57,6 +58,7 @@ enum forever_menu_item
     FOREVER_MENU_TOUCHPAD_MOUSE,
     FOREVER_MENU_VOICE,
     FOREVER_MENU_VOICE_LANGUAGE,
+    FOREVER_MENU_DUALSENSE,
     FOREVER_MENU_ADDONS,
     FOREVER_MENU_REINSTALL,
     FOREVER_MENU_UNINSTALL,
@@ -93,6 +95,7 @@ enum forever_menu_command
     FOREVER_MENU_COMMAND_WAGO_REMOVE,
     FOREVER_MENU_COMMAND_SET_VOICE_LANGUAGE,
     FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE,
+    FOREVER_MENU_COMMAND_SET_DUALSENSE,
 };
 
 enum forever_frame_generation
@@ -176,6 +179,7 @@ struct forever_menu_values
     int voice;
     int voice_english; /* 0: Auto (detect per hold), 1: English */
     int touchpad_mouse; /* 1: the touchpad moves and clicks the mouse in WoW */
+    int dualsense;
 };
 
 struct forever_menu_result

@@ -13,6 +13,7 @@ static const enum forever_menu_item selectable[] = {
     FOREVER_MENU_TOUCHPAD_MOUSE,
     FOREVER_MENU_VOICE,
     FOREVER_MENU_VOICE_LANGUAGE,
+    FOREVER_MENU_DUALSENSE,
     FOREVER_MENU_ADDONS,
     FOREVER_MENU_REINSTALL,
     FOREVER_MENU_UNINSTALL,
@@ -311,6 +312,9 @@ struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
     case FOREVER_MENU_INVERT_SCROLL:
         return (struct forever_menu_result){
             .command = FOREVER_MENU_COMMAND_SET_INVERT_SCROLL, .enabled = !menu->values.invert_scroll};
+    case FOREVER_MENU_DUALSENSE:
+        return (struct forever_menu_result){
+            .command = FOREVER_MENU_COMMAND_SET_DUALSENSE, .enabled = !menu->values.dualsense};
     case FOREVER_MENU_TOUCHPAD_MOUSE:
         return (struct forever_menu_result){
             .command = FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE, .enabled = !menu->values.touchpad_mouse};
@@ -759,6 +763,7 @@ struct forever_menu_result forever_menu_click_line(struct forever_menu_state *me
         case FOREVER_MENU_LINE_HDR: menu->selected = FOREVER_MENU_HDR; break;
         case FOREVER_MENU_LINE_HUD: menu->selected = FOREVER_MENU_HUD; break;
         case FOREVER_MENU_LINE_INVERT_SCROLL: menu->selected = FOREVER_MENU_INVERT_SCROLL; break;
+        case FOREVER_MENU_LINE_DUALSENSE: menu->selected = FOREVER_MENU_DUALSENSE; break;
         case FOREVER_MENU_LINE_TOUCHPAD_MOUSE: menu->selected = FOREVER_MENU_TOUCHPAD_MOUSE; break;
         case FOREVER_MENU_LINE_VOICE: menu->selected = FOREVER_MENU_VOICE; break;
         case FOREVER_MENU_LINE_VOICE_LANGUAGE: menu->selected = FOREVER_MENU_VOICE_LANGUAGE; break;
@@ -819,6 +824,7 @@ void forever_menu_commit(struct forever_menu_state *menu, enum forever_menu_comm
     case FOREVER_MENU_COMMAND_SET_HDR: menu->values.hdr = !!enabled; break;
     case FOREVER_MENU_COMMAND_SET_HUD: menu->values.hud = !!enabled; break;
     case FOREVER_MENU_COMMAND_SET_INVERT_SCROLL: menu->values.invert_scroll = !!enabled; break;
+    case FOREVER_MENU_COMMAND_SET_DUALSENSE: menu->values.dualsense = !!enabled; break;
     case FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE: menu->values.touchpad_mouse = !!enabled; break;
     case FOREVER_MENU_COMMAND_SET_VOICE: menu->values.voice = !!enabled; break;
     case FOREVER_MENU_COMMAND_SET_VOICE_LANGUAGE: menu->values.voice_english = !!enabled; break;
@@ -968,7 +974,7 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
                  "%s Voice-to-Text\t%s\n"
                  "%s Voice language\t%s\n"
                  "  Proximity Voice Chat\tComing later\n"
-                 " ---------------------------------------------\n"
+                 "%s Controller in WoW\t%s\n"
                  "%s Add-ons...\tManage\n"
                  " ---------------------------------------------\n"
                  "%s Reinstall Battle.net...\n"
@@ -988,6 +994,8 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
                  mark(menu->selected == FOREVER_MENU_VOICE), menu->values.voice ? "On" : "Off",
                  mark(menu->selected == FOREVER_MENU_VOICE_LANGUAGE),
                  menu->values.voice_english ? "English" : "Auto",
+                 mark(menu->selected == FOREVER_MENU_DUALSENSE),
+                 menu->values.dualsense ? "DualSense" : "XInput",
                  mark(menu->selected == FOREVER_MENU_ADDONS),
                  mark(menu->selected == FOREVER_MENU_REINSTALL),
                  mark(menu->selected == FOREVER_MENU_UNINSTALL),

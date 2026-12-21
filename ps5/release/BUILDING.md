@@ -5,6 +5,9 @@ No console, shared SDK, remote RADV build, prefix, installed game, or Mac build
 output is used. The only network inputs during the build are pinned tool and
 source downloads; source repositories are supplied by the caller.
 
+See [DualSense testing and freeze diagnostics](virtual-dualsense-notes.md) for
+controller routing, known issues and console verification steps.
+
 ## Source layout and command
 
 `deps.json` records each external checkout's GitHub URL, commit, and path

@@ -8,10 +8,10 @@
   "sources": [
     {
       "name": "ps5-wine",
-      "url": "https://github.com/bizkut/ps5-forever-wine.git",
-      "commit": "01a7ca665585cc7f80da2edb4e02d029c86312b2",
+      "url": "https://github.com/dorupopacaliman/ps5-forever-wine.git",
+      "commit": "33d0fe79c733506d00af2144a0119a3c8d92f364",
       "original_commit": "01a7ca665585cc7f80da2edb4e02d029c86312b2",
-      "content_sha256": "f2fa164cf50cdead7c4ba259a21c2a82fc75523ad94018a1454b7f907c4f4c9a",
+      "content_sha256": "f1af386a1c5f7edb819ef4fd0d510718243e2fd5a790cc51cc5687af83900d68",
       "describe": "wine-8.0-21023-forever-01.000.025",
       "path": "ps5-proton/ps5-wine"
     },

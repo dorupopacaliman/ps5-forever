@@ -312,6 +312,8 @@ extra_modules = [name.removesuffix('.so') for name in selected['module_paths']
                  if name not in ('ntdll.so', 'win32u.so', 'wineserver.so') and not name.startswith('lib')]
 
 def module_directory(stem):
+    if stem == 'winebus':
+        return 'dlls/winebus.sys'
     return f'dlls/{stem}.drv' if stem in ('wineps5', 'wineps5audio') else f'dlls/{stem}'
 
 require_current_title_abi(entries, (

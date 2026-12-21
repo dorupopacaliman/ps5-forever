@@ -30,6 +30,7 @@ static void forever_title_voice_shutdown(void);
 #include "../../title/voice.h"
 void *pw_title_vulkan_proc(const char *);
 int pw_title_input_start(void);
+int pw_pad_exchange(uint8_t *input, const uint8_t *output);
 #endif
 
 #if defined(PW_PARENT_ROLE) && PW_RUNTIME_GPU
@@ -718,6 +719,26 @@ static int pw_child_native(struct pw_native_request *request, struct pw_native_r
     child_net_errno = reply->net_errno;
     return reply->result;
 }
+
+#if PW_RUNTIME_GPU
+/* The shared child channel serializes complete requests with spawn_lock. */
+static int child_pad_exchange(uint8_t *input, const uint8_t *output)
+{
+    struct pw_native_request request = {.op = output ? PW_PAD_OUTPUT : PW_PAD_INPUT};
+    struct pw_native_reply reply = {0};
+    if (!!input == !!output) return -1;
+    if (output) memcpy(request.text, output, 48);
+    if (pw_child_native(&request, &reply)) return -1;
+    if (input) memcpy(input, reply.data, 64);
+    return 0;
+}
+
+static void *child_gpu_proc(const char *name)
+{
+    if (!strcmp(name, "wineDualSenseExchange")) return (void *)child_pad_exchange;
+    return pw_title_profile_proc(name);
+}
+#endif
 static int pw_child_payload_spawn(const char *cmdline, const char *cwd)
 {
     const uint32_t kind = PW_CHILD_PAYLOAD_SPAWN;
@@ -1200,6 +1221,14 @@ int pw_native_execute(const struct pw_native_request *q, struct pw_native_reply 
     memset(&out, 0, sizeof(out));
     switch (q->op)
     {
+#if PW_RUNTIME_GPU
+    case PW_PAD_INPUT:
+        r->result = pw_pad_exchange(r->data, NULL);
+        return 0;
+    case PW_PAD_OUTPUT:
+        r->result = pw_pad_exchange(NULL, (const uint8_t *)q->text);
+        return 0;
+#endif
     case PW_NET_POOL_CREATE: r->result = sceNetPoolCreate(text, a[0], a[1]); break;
     case PW_NET_POOL_DESTROY: r->result = sceNetPoolDestroy(a[0]); break;
     case PW_NET_RESOLVER_CREATE: r->result = sceNetResolverCreate(text, a[0], a[1]); break;
@@ -1951,6 +1980,9 @@ int forever_title_menu_load(struct forever_menu_values *values)
     int language = forever_menu_read_voice_language(
         FOREVER_DRIVE_C "/wineps5-voice.txt", &values->voice_english);
     /* On unless the file says touchpad_mouse=off, as the game parent reads it. */
+    int pad = forever_menu_read_switch(
+        FOREVER_DRIVE_C "/wineps5-mouse.txt", "dualsense", 0, &values->dualsense);
+    if (pad) return pad;
     int touchpad = forever_menu_read_switch(
         FOREVER_DRIVE_C "/wineps5-mouse.txt", "touchpad_mouse", 1, &values->touchpad_mouse);
     struct stat model;
@@ -2878,6 +2910,9 @@ int forever_title_menu_action(enum forever_menu_command command, int enabled)
         permission_message = forever_setting_permission_message(result);
         if (permission_message) forever_say(permission_message);
         return result;
+    case FOREVER_MENU_COMMAND_SET_DUALSENSE:
+        return forever_menu_rewrite_switch(
+            FOREVER_DRIVE_C "/wineps5-mouse.txt", "dualsense", enabled);
     case FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE:
         /* Only the game parent reads it, when WoW starts: Battle.net keeps
          * the touchpad as its mouse whatever this says. */
@@ -3790,7 +3825,11 @@ int main(int argc, char **argv)
 #endif
     io_log("psmkit-wine startup stage=clock result=%lld errno=%d", (long long)now, saved_errno);
     if (now<0) return 1;
+#if PW_RUNTIME_GPU && !defined(PW_PARENT_ROLE)
+    native_runtime.vulkan_proc = child_gpu_proc;
+#else
     native_runtime.vulkan_proc = pw_title_profile_proc;
+#endif
 #ifdef PW_PARENT_ROLE
 #if !PW_RUNTIME_GPU
     (void)argc; (void)argv;

@@ -211,6 +211,7 @@ static pthread_mutex_t gamepad_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct wine_ps5_gamepad_state gamepad;
 static int gamepad_connected, gamepad_enabled = 1;
 static unsigned vibration_left, vibration_right;
+static int rumble_pending;
 static atomic_int gamepad_active = 1;
 static atomic_uint_fast64_t gamepad_poll_us;
 static struct input_event pad_sample = {.kind = INPUT_PAD, .lx = 128, .ly = 128, .rx = 128, .ry = 128};
@@ -226,6 +227,12 @@ static uint16_t touch_x, touch_y;
  * is in (7 9 / 1 3), as Steam Input's touchpad-corner layouts send it,
  * since XInput carries neither the touchpad nor its finger. */
 static int touchpad_mouse = 1;
+/* Selected before Wine starts, immutable for this game session. */
+static int dualsense;
+static uint8_t usb_input[64] = {1, 128, 128, 128, 128, 0, 0, 0, 8, [33] = 128, [37] = 128};
+static uint32_t usb_sequence;
+
+int pw_dualsense_enabled(void) { return dualsense; }
 #define TOUCHPAD_MID_X 960 /* DualSense touchpad: 1920 x 1080 */
 #define TOUCHPAD_MID_Y 540
 static unsigned corner_key; /* HID usage held for this press, or 0 */
@@ -233,6 +240,8 @@ static uint16_t corner_x = TOUCHPAD_MID_X, corner_y = TOUCHPAD_MID_Y;
 
 _Static_assert(sizeof(struct wine_ps5_gamepad_state) == 16, "XInput state ABI");
 int scePadSetVibration(int handle, const void *motors);
+int scePadSetVibrationMode(int handle, int mode);
+enum { PAD_VIBRATION_COMPATIBLE = 2 };
 
 static uint64_t input_now_us(void)
 {
@@ -257,6 +266,57 @@ static int16_t gamepad_axis(unsigned value, int invert)
     return result;
 }
 
+static void pack_contact(uint8_t *p, int active, unsigned id, unsigned x, unsigned y)
+{
+    if (!active) { p[0] = 0x80; p[1] = p[2] = p[3] = 0; return; }
+    if (x > 1919) x = 1919;
+    if (y > 1079) y = 1079;
+    p[0] = id & 127;
+    p[1] = x;
+    p[2] = (x >> 8) | (y << 4);
+    p[3] = y >> 4;
+}
+
+static void pack_sensor(uint8_t *p, float value)
+{
+    int sample = value != value ? 0 : value > 32767 ? 32767 : value < -32768 ? -32768 : (int)value;
+    p[0] = sample;
+    p[1] = (uint16_t)sample >> 8;
+}
+
+/* DualSense USB report 1. Offsets include the report ID. The calibration
+ * feature advertises 16 counts per degree/s and 8192 per g. */
+static void pack_dualsense(const struct input_event *s, unsigned buttons)
+{
+    static const uint8_t hats[16] = {8,0,2,1,4,8,3,8,6,7,8,8,5,8,8,8};
+    uint8_t *p = usb_input;
+    static const struct input_event neutral = {.lx = 128, .ly = 128, .rx = 128, .ry = 128};
+    if (!s->connected)
+    {
+        s = &neutral;
+        buttons = 0;
+    }
+    p[1] = s->lx; p[2] = s->ly; p[3] = s->rx; p[4] = s->ry;
+    p[5] = s->l2; p[6] = s->r2;
+    p[8] = hats[(buttons >> 4) & 15] | (buttons & PAD_SQUARE ? 16 : 0) |
+        (buttons & PAD_CROSS ? 32 : 0) | (buttons & PAD_CIRCLE ? 64 : 0) |
+        (buttons & PAD_TRIANGLE ? 128 : 0);
+    p[9] = (buttons & PAD_L1 ? 1 : 0) | (buttons & PAD_R1 ? 2 : 0) |
+        (buttons & PAD_L2 ? 4 : 0) | (buttons & PAD_R2 ? 8 : 0) |
+        (buttons & PAD_CREATE ? 16 : 0) | (buttons & PAD_OPTIONS ? 32 : 0) |
+        (buttons & PAD_L3 ? 64 : 0) | (buttons & PAD_R3 ? 128 : 0);
+    p[10] = !touchpad_mouse && (buttons & PAD_TOUCHPAD) ? 2 : 0;
+    for (unsigned i = 0; i < 3; i++)
+    {
+        pack_sensor(p + 16 + 2*i, s->angular_velocity[i] * (16.f * 57.29578f));
+        pack_sensor(p + 22 + 2*i, s->acceleration[i] * 8192.f);
+    }
+    uint32_t ticks = (uint32_t)s->pad_timestamp * 3u;
+    memcpy(p + 28, &ticks, sizeof(ticks)); /* both targets little endian */
+    pack_contact(p + 33, !touchpad_mouse && s->touches >= 1, s->touch_id, s->touch_x, s->touch_y);
+    pack_contact(p + 37, !touchpad_mouse && s->touches == 2, s->touch2_id, s->touch2_x, s->touch2_y);
+}
+
 static void gamepad_update(const struct input_event *sample, unsigned buttons)
 {
     static const uint32_t native[] = {PAD_UP, PAD_DOWN, PAD_LEFT, PAD_RIGHT, PAD_OPTIONS, PAD_CREATE,
@@ -265,6 +325,18 @@ static void gamepad_update(const struct input_event *sample, unsigned buttons)
         0x1000, 0x2000, 0x4000, 0x8000};
     struct wine_ps5_gamepad next = {0};
     pthread_mutex_lock(&gamepad_lock);
+    if (dualsense)
+    {
+        if (!sample->connected)
+        {
+            vibration_left = vibration_right = 0;
+            rumble_pending = 0;
+        }
+        pack_dualsense(sample, buttons);
+        gamepad_connected = sample->connected;
+        pthread_mutex_unlock(&gamepad_lock);
+        return;
+    }
     if (sample->connected && gamepad_enabled)
     {
         for (unsigned i = 0; i < sizeof(native) / sizeof(native[0]); i++)
@@ -289,6 +361,7 @@ unsigned pw_title_get_gamepad(unsigned index, struct wine_ps5_gamepad_state *out
 {
     unsigned result;
     if (index >= 4 || !out) return 160; /* ERROR_BAD_ARGUMENTS */
+    if (dualsense) return 1167;
     if (!index && poll) atomic_store(&gamepad_poll_us, input_now_us());
     pthread_mutex_lock(&gamepad_lock);
     result = !index && gamepad_connected ? 0 : 1167;
@@ -301,13 +374,109 @@ static int gamepad_vibration(unsigned left, unsigned right)
 {
     uint8_t motors[2] = {left >> 8, right >> 8};
     int handle = input_pad_handle();
-    return handle >= 0 && scePadSetVibration(handle, motors) >= 0 ? 0 : 50;
+    if (handle < 0) return 50;
+    int rc = scePadSetVibration(handle, motors);
+    if (dualsense)
+    {
+        /* Only the input thread submits DualSense rumble. Bound diagnostics. */
+        static unsigned logged, errors;
+        if (logged < 12 || (rc < 0 && errors < 4))
+        {
+            logged++;
+            if (rc < 0) errors++;
+            io_log("title pad rumble left=%u right=%u rc=%#x",
+                   (unsigned)motors[0], (unsigned)motors[1], (unsigned)rc);
+        }
+    }
+    return rc >= 0 ? 0 : 50;
+}
+
+/* Public ScePadTriggerEffectParam ABI (Steamworks isteamdualsense.h).
+ * Modes 4 and 6 take ten individual strengths, mode 2 takes two stops. */
+struct trigger_command { uint32_t mode, reserved; uint8_t data[48]; };
+struct trigger_effect { uint8_t mask, reserved[7]; struct trigger_command side[2]; };
+_Static_assert(sizeof(struct trigger_effect) == 120, "trigger ABI");
+int scePadSetTriggerEffect(int handle, const struct trigger_effect *effect);
+int scePadSetLightBar(int handle, const void *color);
+int scePadSetMotionSensorState(int handle, int enabled);
+
+/* Convert the USB zone mask and packed 3-bit levels. Unknown and off
+ * effects leave the zeroed command in off mode, releasing the actuator. */
+static void unpack_trigger(struct trigger_command *command, const uint8_t *effect)
+{
+    unsigned zones = (effect[1] | (effect[2] << 8)) & 0x3ff;
+    if (!zones) return;
+    if (effect[0] == 0x25)
+    {
+        unsigned first = 0, last = 9;
+        while (!(zones & (1u << first))) first++;
+        while (!(zones & (1u << last))) last--;
+        if (first < 2 || last > 8 || first >= last || zones != ((1u << first) | (1u << last))) return;
+        command->mode = 2;
+        command->data[0] = first;
+        command->data[1] = last;
+        command->data[2] = 1 + (effect[3] & 7);
+    }
+    else if (effect[0] == 0x21 || effect[0] == 0x26)
+    {
+        uint32_t levels;
+        memcpy(&levels, effect + 3, sizeof(levels));
+        unsigned vibrating = effect[0] == 0x26;
+        command->mode = vibrating ? 6 : 4;
+        if (vibrating) command->data[0] = effect[9];
+        for (unsigned i = 0; i < 10; i++)
+            if (zones & (1u << i)) command->data[i + vibrating] = 1 + ((levels >> (3*i)) & 7);
+    }
+}
+
+/* Called on the parent's native service thread. Never wait for IPC while
+ * holding gamepad_lock. Input stays neutral during a disconnect. */
+int pw_pad_exchange(uint8_t *input, const uint8_t *output)
+{
+    if (!dualsense || !!input == !!output || (output && output[0] != 2)) return -1;
+    pthread_mutex_lock(&gamepad_lock);
+    if (input)
+    {
+        memcpy(input, usb_input, 64);
+        input[7] = ++usb_sequence;
+        memcpy(input + 12, &usb_sequence, sizeof(usb_sequence));
+    }
+    else if (gamepad_connected)
+    {
+        /* SDL sends the full rumble state on each USB effects report.
+         * Clearing both emulation bits is a stop, even without bit 1.
+         * Apply on the pad thread so voice and HID have one motor writer. */
+        int rumble = (output[1] & 1) || (output[39] & 4);
+        unsigned left = rumble ? output[4] * 257u : 0;
+        unsigned right = rumble ? output[3] * 257u : 0;
+        if (left != vibration_left || right != vibration_right || rumble)
+        {
+            vibration_left = left;
+            vibration_right = right;
+            rumble_pending = 1;
+        }
+        if (output[1] & 12)
+        {
+            struct trigger_effect effect = {0};
+            if (output[1] & 8) { effect.mask |= 1; unpack_trigger(&effect.side[0], output + 22); }
+            if (output[1] & 4) { effect.mask |= 2; unpack_trigger(&effect.side[1], output + 11); }
+            scePadSetTriggerEffect(input_pad_handle(), &effect);
+        }
+        if (output[2] & 4)
+        {
+            uint8_t color[4] = {output[45], output[46], output[47], 0};
+            scePadSetLightBar(input_pad_handle(), color);
+        }
+    }
+    pthread_mutex_unlock(&gamepad_lock);
+    return 0;
 }
 
 unsigned pw_title_set_gamepad_vibration(unsigned index, unsigned left, unsigned right)
 {
     unsigned result;
     if (index >= 4 || left > 65535 || right > 65535) return 160;
+    if (dualsense) return 1167;
     pthread_mutex_lock(&gamepad_lock);
     result = !index && gamepad_connected ? 0 : 1167;
     if (!result)
@@ -323,6 +492,7 @@ unsigned pw_title_set_gamepad_vibration(unsigned index, unsigned left, unsigned 
 void pw_title_enable_gamepad(int enabled)
 {
     pthread_mutex_lock(&gamepad_lock);
+    if (dualsense) { pthread_mutex_unlock(&gamepad_lock); return; }
     gamepad_enabled = !!enabled;
     atomic_store(&gamepad_active, gamepad_enabled);
     if (!enabled)
@@ -772,6 +942,7 @@ static void mouse_settings(int *invert_scroll, int *touchpad)
     char text[FOREVER_MENU_FILE_BYTES];
     FILE *file = fopen("/data/forever/prefix/drive_c/wineps5-mouse.txt", "r");
     size_t size;
+    dualsense = 0;
     *invert_scroll = *touchpad = 1;
     if (!file) return;
     size = fread(text, 1, sizeof(text), file);
@@ -780,6 +951,9 @@ static void mouse_settings(int *invert_scroll, int *touchpad)
     fclose(file);
     if (too_large || failed) return;
     *invert_scroll = mouse_switch_enabled(text, size, "invert_scroll");
+    size_t begin, end;
+    dualsense = forever_menu_switch_span(text, size, "dualsense", &begin, &end) == 1 &&
+        end - begin == 2 && !memcmp(text + begin, "on", 2);
     *touchpad = mouse_switch_enabled(text, size, "touchpad_mouse");
 }
 
@@ -812,16 +986,31 @@ static void voice_pulse(unsigned count, uint64_t now)
     voice_pulses = count * 2;
     voice_pulse_at = now;
 }
-static void voice_vibration(uint64_t now)
+static void vibration_tick(uint64_t now)
 {
-    if (!voice_pulses || now < voice_pulse_at) return;
+    /* During a voice pulse, keep updating the desired game state but
+     * only restore it at the pulse boundary, including any intervening stop. */
+    if (voice_pulses && now < voice_pulse_at) return;
+    if (!voice_pulses && !dualsense) return;
     pthread_mutex_lock(&gamepad_lock);
-    if (voice_pulses & 1)
-        gamepad_vibration(gamepad_enabled ? vibration_left : 0, gamepad_enabled ? vibration_right : 0);
-    else gamepad_vibration(18000, 18000);
+    if (!voice_pulses && !rumble_pending)
+    {
+        pthread_mutex_unlock(&gamepad_lock);
+        return;
+    }
+    int pulse = voice_pulses && !(voice_pulses & 1);
+    unsigned left = pulse ? 18000 : gamepad_enabled ? vibration_left : 0;
+    unsigned right = pulse ? 18000 : gamepad_enabled ? vibration_right : 0;
+    rumble_pending = 0;
+    /* XInput can also submit directly, so keep its writers serialized. */
+    if (!dualsense) gamepad_vibration(left, right);
     pthread_mutex_unlock(&gamepad_lock);
-    --voice_pulses;
-    voice_pulse_at = now + 65000;
+    if (dualsense) gamepad_vibration(left, right);
+    if (voice_pulses)
+    {
+        --voice_pulses;
+        voice_pulse_at = now + 65000;
+    }
 }
 
 static unsigned voice_full_text(uint16_t text[VOICE_TEXT_UNITS])
@@ -941,7 +1130,7 @@ static void voice_tick(uint64_t now)
         if (voice_final) { voice_pending_begin(&voice_pending); voice_final = 0; }
     }
 vibration:
-    voice_vibration(now);
+    vibration_tick(now);
 }
 
 /* Keypad 7, 9, 1, 3 (HID usages): top left, top right, bottom left, bottom right. */
@@ -1036,7 +1225,7 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
         atomic_store_explicit(&voice_overlay_recording, 0, memory_order_relaxed);
         pw_voice_finish();
     }
-    if (!touchpad_mouse && event->connected && event->touches)
+    if (!dualsense && !touchpad_mouse && event->connected && event->touches)
     {
         corner_x = event->touch_x;
         corner_y = event->touch_y;
@@ -1054,19 +1243,19 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
     }
     if (ime_is_open())
     {
-        state.code = state.l2 = state.r2 = 0;
+        state = (struct input_event){.connected = state.connected};
         state.lx = state.ly = state.rx = state.ry = 128;
         buttons = 0;
     }
     gamepad_update(&state, buttons);
-    if (!touchpad_mouse)
+    if (!dualsense && !touchpad_mouse)
         corner_keys(event->connected && (event->code & PAD_TOUCHPAD) && !ime_is_open());
     /* The thumb chord is handled above for the OSK. L2's maintenance-desktop
      * Escape mapping is also excluded here: WoW receives L2 only as a game
      * trigger. Filtering a complete sample releases previously held pointer
      * buttons/keys when GetState starts polling or XInputEnable changes mode. */
     pointer.code = buttons & ~(PAD_L3 | PAD_R3 | PAD_L2);
-    if (gamepad_mode(now) || ime_is_open())
+    if (dualsense || gamepad_mode(now) || ime_is_open())
     {
         pointer.code = event->code & PAD_TOUCHPAD;
         pointer.lx = pointer.ly = pointer.rx = pointer.ry = 128;
@@ -1270,11 +1459,21 @@ int pw_title_input_start(void)
     pthread_t thread;
     int status;
     user = input_open(&status);
+    /* Voice, XInput and USB DualSense output all use two-motor rumble.
+     * The pad can open in audio haptics mode and ignore those commands. */
+    int pad = input_pad_handle();
+    if (pad >= 0)
+    {
+        int rc = scePadSetVibrationMode(pad, PAD_VIBRATION_COMPATIBLE);
+        io_log("title pad compatible rumble rc=%#x", (unsigned)rc);
+    }
     io_log("input user=%d status=%#x %s", user, status, input_describe());
     pointer_init(PS5_DESKTOP_WIDTH, PS5_DESKTOP_HEIGHT);
     pointer_options_escape(1);
     int invert_scroll;
     mouse_settings(&invert_scroll, &touchpad_mouse);
+    if (dualsense && pad >= 0)
+        io_log("title DualSense motion result=%d", scePadSetMotionSensorState(pad, 1));
     pointer_set_invert_scroll(invert_scroll);
     io_log("title touchpad mouse=%s", touchpad_mouse ? "on" : "off");
     if ((status = cursor_allocate())) return status;

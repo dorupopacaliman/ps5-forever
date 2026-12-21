@@ -848,6 +848,7 @@ wine-title/lib/wine/x86_64-unix/opengl32.so
 wine-title/lib/wine/x86_64-unix/secur32.so
 wine-title/lib/wine/x86_64-unix/win32u.so
 wine-title/lib/wine/x86_64-unix/wine
+wine-title/lib/wine/x86_64-unix/winebus.so
 wine-title/lib/wine/x86_64-unix/wineps5.so
 wine-title/lib/wine/x86_64-unix/wineps5audio.so
 wine-title/lib/wine/x86_64-unix/winevulkan.so

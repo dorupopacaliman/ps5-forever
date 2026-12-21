@@ -128,6 +128,28 @@ int input_take_keyboard_raw_diagnostic(unsigned slot, unsigned source, unsigned 
 }
 int input_keyboard_set_process_privilege(void) { privilege_calls++; return 123; }
 void input_keyboard_request_zero_param_phase(void) { phase_switch_calls++; }
+static struct trigger_effect triggers;
+int scePadSetTriggerEffect(int handle, const struct trigger_effect *effect)
+{
+    assert(handle == 7);
+    triggers = *effect;
+    return 0;
+}
+static uint8_t light[4];
+int scePadSetLightBar(int handle, const void *value)
+{
+    assert(handle == 7);
+    memcpy(light, value, sizeof(light));
+    return 0;
+}
+int scePadSetMotionSensorState(int handle, int enabled) { return handle == 7 && enabled ? 0 : -1; }
+static int mode_calls, mode_result;
+int scePadSetVibrationMode(int handle, int mode)
+{
+    assert(handle == 7 && mode == 2);
+    mode_calls++;
+    return mode_result;
+}
 int scePadSetVibration(int handle, const void *value)
 {
     assert(handle == 7);
@@ -453,7 +475,9 @@ static void test_voice_routing(void)
     assert(voice_starts == 1);
     unsigned overlay_session = pw_title_voice_overlay();
     assert(overlay_session);
+    int calls_before_voice = vibration_calls;
     voice_tick(now + 900000);
+    assert(vibration_calls == calls_before_voice + 1 && motors[0] == 70 && motors[1] == 70);
     expect_voice(PS5_DESKTOP_VOICE_ENTER_BEFORE, 0, "");
     pad.touches = 1; pad.touch_id = 4; pad.touch_x = pad.touch_y = 100;
     route_pad(&pad, now + 950000, NULL);
@@ -854,7 +878,9 @@ static void test_mouse_scroll_startup(void)
         pointer_set_invert_scroll(!cases[i].enabled);
         unsigned reads_before = mouse_setting_reads;
         unsigned starts_before = input_start_calls;
+        int before = mode_calls;
         assert(pw_title_input_start() == EAGAIN);
+        assert(mode_calls == before + 1);
         assert(mouse_setting_reads == reads_before + 1 && input_start_calls == starts_before + 1);
         assert(touchpad_mouse == cases[i].touchpad);
         assert(!strcmp(logged_line, cases[i].touchpad ? "title touchpad mouse=on" : "title touchpad mouse=off"));
@@ -978,6 +1004,104 @@ static void test_touchpad_mouse_off(void)
     route_pad(&pad, now + 5000, NULL);
     assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0) && !event.mouse.down);
     voice_test_setting = NULL;
+}
+
+static void test_dualsense(void)
+{
+    struct wine_ps5_gamepad_state state;
+    union ps5_title_input message;
+    struct input_event sample = {.kind = INPUT_PAD, .connected = 1, .pad_timestamp = 123,
+        .code = PAD_RIGHT | PAD_UP | PAD_CROSS | PAD_L2 | PAD_TOUCHPAD | PAD_OPTIONS,
+        .lx = 0, .ly = 255, .rx = 127, .ry = 128, .l2 = 50, .r2 = 4,
+        .touches = 2, .touch_id = 5, .touch_x = 0x456, .touch_y = 0x321,
+        .touch2_id = 6, .touch2_x = 0x123, .touch2_y = 0x333,
+        .angular_velocity = {-1.f, 0.f, 100.f}, .acceleration = {0, 1, -1}};
+    uint8_t input[64], output[48] = {2, 1, 4, 17, 18, [45] = 9, 8, 7};
+    while (pw_title_read_input(&message, sizeof(message), 0, 0, 0, 0)) {}
+    assert(!pw_dualsense_enabled() && pw_pad_exchange(input, NULL));
+    mouse_test_setting = "dualsense=on touchpad_mouse=on";
+    int before = mode_calls;
+    mode_result = -1; /* Unsupported rumble must not disable input. */
+    assert(pw_title_input_start() == EAGAIN && pw_dualsense_enabled() && touchpad_mouse);
+    assert(mode_calls == before + 1);
+    mode_result = 0;
+    gamepad_update(&sample, sample.code);
+    assert(!pw_pad_exchange(input, NULL) && !input[10] && input[33] == 128 && input[37] == 128);
+    usb_sequence = 0;
+    mouse_test_setting = "dualsense=on touchpad_mouse=off";
+    assert(pw_title_input_start() == EAGAIN && pw_dualsense_enabled() && !touchpad_mouse);
+    assert(mode_calls == before + 2);
+    osk_open = 0;
+    route_pad(&sample, input_now_us(), NULL);
+    assert(!pw_title_read_input(&message, sizeof(message), 0, 0, 0, 0));
+    assert(pw_title_get_gamepad(0, &state, 1) == 1167);
+    assert(pw_title_set_gamepad_vibration(0, 0, 0) == 1167);
+    assert(!pw_pad_exchange(input, NULL));
+    assert(!memcmp(input, (uint8_t[]){1,0,255,127,128,50,4,1,0x21,0x24,2}, 11));
+    assert(input[16] == 0x6c && input[17] == 0xfc && input[20] == 255 && input[21] == 127);
+    assert(input[25] == 32 && input[27] == 224 && input[28] == 113 && input[29] == 1);
+    assert(!memcmp(input + 33, (uint8_t[]){5,0x56,0x14,0x32,6,0x23,0x31,0x33}, 8));
+    voice_pulses = 0; /* Start a fresh session after the voice routing tests. */
+    int calls = vibration_calls;
+    assert(!pw_pad_exchange(NULL, output) && vibration_calls == calls);
+    vibration_tick(0);
+    assert(motors[0] == 18 && motors[1] == 17 && !memcmp(light, output + 45, 3));
+    /* Improved compatible rumble, then a voice pulse over the game effect. */
+    output[1] = 2;
+    output[39] = 4;
+    output[3] = 0;
+    output[4] = 255;
+    assert(!pw_pad_exchange(NULL, output));
+    vibration_tick(4000);
+    assert(motors[0] == 255 && !motors[1]);
+    voice_pulse(1, 8000);
+    vibration_tick(8000);
+    assert(motors[0] == 70 && motors[1] == 70);
+    vibration_tick(73000);
+    assert(motors[0] == 255 && !motors[1]);
+    /* SDL clears all emulation flags to stop. A later voice pulse must
+     * not bring back the old game effect. */
+    memset(output + 1, 0, sizeof(output) - 1);
+    assert(!pw_pad_exchange(NULL, output));
+    vibration_tick(77000);
+    assert(!motors[0] && !motors[1]);
+    voice_pulse(1, 81000);
+    vibration_tick(81000);
+    vibration_tick(146000);
+    assert(!motors[0] && !motors[1]);
+    /* A stop during a voice pulse takes effect at its trailing edge. */
+    output[1] = 3;
+    output[3] = 255;
+    assert(!pw_pad_exchange(NULL, output));
+    vibration_tick(150000);
+    assert(!motors[0] && motors[1] == 255);
+    voice_pulse(1, 154000);
+    vibration_tick(154000);
+    output[1] = 0;
+    assert(!pw_pad_exchange(NULL, output));
+    vibration_tick(158000);
+    assert(motors[0] == 70 && motors[1] == 70);
+    vibration_tick(219000);
+    assert(!motors[0] && !motors[1]);
+    output[1] = 12;
+    output[11] = 0x25; output[12] = 0x44; output[14] = 6;
+    output[22] = 0x21; output[23] = 2; output[25] = 0x18;
+    assert(!pw_pad_exchange(NULL, output) && triggers.mask == 3);
+    assert(triggers.side[0].mode == 4 && triggers.side[0].data[1] == 4);
+    assert(triggers.side[1].mode == 2 && !memcmp(triggers.side[1].data, (uint8_t[]){2,6,7}, 3));
+    output[22] = 0x26; output[31] = 80;
+    output[11] = 5;
+    assert(!pw_pad_exchange(NULL, output) && triggers.side[0].mode == 6);
+    assert(triggers.side[0].data[0] == 80 && triggers.side[0].data[2] == 4 && !triggers.side[1].mode);
+    output[0] = 0;
+    assert(pw_pad_exchange(NULL, output) && pw_pad_exchange(NULL, NULL));
+    osk_open = 1;
+    route_pad(&sample, input_now_us(), NULL);
+    assert(!pw_pad_exchange(input, NULL) && input[8] == 8 && input[33] == 128 && !input[10]);
+    osk_open = 0;
+    sample.connected = 0;
+    route_pad(&sample, input_now_us(), NULL);
+    assert(!pw_pad_exchange(input, NULL) && input[1] == 128 && input[37] == 128 && !input[5]);
 }
 
 int main(void)
@@ -1324,6 +1448,7 @@ int main(void)
     test_voice_routing();
     test_touchpad_gestures();
     test_touchpad_mouse_off();
+    test_dualsense();
     puts("runtime GPU input queue/routing/XInput/IME: PASS");
     return 0;
 }

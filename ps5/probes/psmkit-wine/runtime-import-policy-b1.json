@@ -4553,6 +4553,90 @@
     },
     {
       "binding": "strong",
+      "module": "winebus.so",
+      "owner": "fself_public_or_platform",
+      "symbol": "__assert",
+      "target": "__assert"
+    },
+    {
+      "binding": "strong",
+      "module": "winebus.so",
+      "owner": "title_ntdll",
+      "symbol": "__wine_dbg_header",
+      "target": "__wine_dbg_header"
+    },
+    {
+      "binding": "strong",
+      "module": "winebus.so",
+      "owner": "title_ntdll",
+      "symbol": "__wine_dbg_output",
+      "target": "__wine_dbg_output"
+    },
+    {
+      "binding": "strong",
+      "module": "winebus.so",
+      "owner": "title_ntdll",
+      "symbol": "__wine_ps5_get_vulkan_proc",
+      "target": "__wine_ps5_get_vulkan_proc"
+    },
+    {
+      "binding": "strong",
+      "module": "winebus.so",
+      "owner": "fself_public_or_platform",
+      "symbol": "calloc",
+      "target": "calloc"
+    },
+    {
+      "binding": "strong",
+      "module": "winebus.so",
+      "owner": "fself_public_or_platform",
+      "symbol": "free",
+      "target": "free"
+    },
+    {
+      "binding": "strong",
+      "module": "winebus.so",
+      "owner": "fself_public_or_platform",
+      "symbol": "malloc",
+      "target": "malloc"
+    },
+    {
+      "binding": "strong",
+      "module": "winebus.so",
+      "owner": "fself_public_or_platform",
+      "symbol": "memcpy",
+      "target": "memcpy"
+    },
+    {
+      "binding": "strong",
+      "module": "winebus.so",
+      "owner": "fself_public_or_platform",
+      "symbol": "memset",
+      "target": "memset"
+    },
+    {
+      "binding": "strong",
+      "module": "winebus.so",
+      "owner": "fself_public_or_platform",
+      "symbol": "realloc",
+      "target": "realloc"
+    },
+    {
+      "binding": "strong",
+      "module": "winebus.so",
+      "owner": "fself_public_or_platform",
+      "symbol": "usleep",
+      "target": "usleep"
+    },
+    {
+      "binding": "strong",
+      "module": "winebus.so",
+      "owner": "fself_public_or_platform",
+      "symbol": "vsnprintf",
+      "target": "vsnprintf"
+    },
+    {
+      "binding": "strong",
       "module": "wineps5.so",
       "owner": "title_ntdll",
       "symbol": "NtClose",
@@ -6844,6 +6928,7 @@
     "opengl32.so",
     "secur32.so",
     "win32u.so",
+    "winebus.so",
     "wineps5.so",
     "wineps5audio.so",
     "wineserver.so",
@@ -6882,6 +6967,7 @@
     "scePadOpen": "libScePad.prx",
     "scePadRead": "libScePad.prx",
     "scePadSetVibration": "libScePad.prx",
+    "scePadSetVibrationMode": "libScePad.prx",
     "scePthreadSetprio": "libkernel.prx",
     "sceSysmoduleLoadModule": "libSceSysmodule.prx",
     "sceSystemServiceGetHdrToneMapLuminance": "libSceSystemService.prx",
@@ -7008,7 +7094,10 @@
     "wctob": "libSceLibcInternal.prx",
     "wctype": "libSceLibcInternal.prx",
     "wmemchr": "libSceLibcInternal.prx",
-    "wmemcmp": "libSceLibcInternal.prx"
+    "wmemcmp": "libSceLibcInternal.prx",
+    "scePadSetLightBar": "libScePad.prx",
+    "scePadSetMotionSensorState": "libScePad.prx",
+    "scePadSetTriggerEffect": "libScePad.prx"
   },
   "native_roles": {
     "parent": {

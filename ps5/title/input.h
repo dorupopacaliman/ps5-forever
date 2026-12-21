@@ -56,6 +56,10 @@ struct input_event
     uint8_t lx, ly, rx, ry, l2, r2;
     uint8_t touches, touch_id;
     uint16_t touch_x, touch_y;
+    uint16_t touch2_x, touch2_y;
+    uint8_t touch2_id;
+    float acceleration[3], angular_velocity[3];
+    uint64_t pad_timestamp;
 };
 
 /* Aggregate keyboard-reader telemetry. It deliberately contains no usage,
