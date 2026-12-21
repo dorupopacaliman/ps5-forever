@@ -942,8 +942,7 @@ static void mouse_settings(int *invert_scroll, int *touchpad)
     char text[FOREVER_MENU_FILE_BYTES];
     FILE *file = fopen("/data/forever/prefix/drive_c/wineps5-mouse.txt", "r");
     size_t size;
-    dualsense = 0;
-    *invert_scroll = *touchpad = 1;
+    dualsense = *invert_scroll = *touchpad = 1;
     if (!file) return;
     size = fread(text, 1, sizeof(text), file);
     int too_large = size == sizeof(text) && fgetc(file) != EOF;
@@ -951,9 +950,7 @@ static void mouse_settings(int *invert_scroll, int *touchpad)
     fclose(file);
     if (too_large || failed) return;
     *invert_scroll = mouse_switch_enabled(text, size, "invert_scroll");
-    size_t begin, end;
-    dualsense = forever_menu_switch_span(text, size, "dualsense", &begin, &end) == 1 &&
-        end - begin == 2 && !memcmp(text + begin, "on", 2);
+    dualsense = mouse_switch_enabled(text, size, "dualsense");
     *touchpad = mouse_switch_enabled(text, size, "touchpad_mouse");
 }
 

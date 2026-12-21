@@ -1,7 +1,8 @@
 # DualSense in WoW and intermittent freeze investigation
 
-**Status on 2026-12-21** — DualSense is available as an opt-in controller.
-XInput remains the default and the fallback. The last tested build passed
+**DualSense is the default when no controller preference is saved.**
+XInput remains available as a fallback. The last console test used an
+explicit DualSense selection before the default changed. That build passed
 the in-game input and rumble checks on a DualSense Edge. Two earlier
 permanent freezes remain unexplained. If one recurs, start with
 [Capturing another freeze](#capturing-another-freeze).
@@ -18,7 +19,13 @@ changing either. Battle.net retains its pointer in all four combinations.
 | DualSense | Mouse gestures and click, HID contacts suppressed | WoW receives the touchpad button and up to two contacts |
 
 The settings live in `C:\wineps5-mouse.txt` as `dualsense` and
-`touchpad_mouse`. If detection fails, record the existing settings before
+`touchpad_mouse`. Both default to on. A missing file or an older file with
+no `dualsense` key uses DualSense. A saved `dualsense=off` keeps XInput and
+`dualsense=on` keeps DualSense. Startup reads these settings without
+rewriting the file. Changing the controller leaves touchpad and scroll
+preferences intact.
+
+If detection fails, record the existing settings before
 trying `/console GamePadBackend 1` and restarting WoW. Backend 1 (SDL)
 was used for the successful enumeration test. Preserve the player's Config.wtf.
 
