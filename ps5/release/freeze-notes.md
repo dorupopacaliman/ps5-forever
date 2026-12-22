@@ -240,8 +240,9 @@ rebuild.
 
 ### Test builds and logs
 
-The last test build is `voice-channels-09e637fd93`, from the local launcher branch
-`server-private-heap-test`. The captured logs are with the local builds:
+The last test build is `voice-channels-09e637fd93`. Its branches were deleted after
+the merge, and bundles of them are in `wine-freeze-fixes`. The captured logs are
+with the local builds:
 
 | Capture | Local folder or file |
 | --- | --- |
