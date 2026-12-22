@@ -113,6 +113,10 @@ Open it over Battle.net with **Options** or **F12**. From it you can:
 - turn **Voice-to-Text** on (first use downloads a 574 MB speech model) and set
   its **language**: **Auto**, or **English** (most accurate for English);
 - manage **Add-ons** (below);
+- **Reset all settings** to the launcher's defaults, after a question: the
+  settings in this menu (Voice-to-Text turns off) and WoW's graphics, sound,
+  controller and accessibility settings, in every installed WoW version. Key
+  bindings, macros and add-ons stay. This can't be undone;
 - remove Battle.net, or remove and reinstall it; your games and settings stay;
 - **Exit Battle.net** to close the app.
 
@@ -178,7 +182,7 @@ after the graphics settings: it puts them back before every start of WoW, so
 that everyone plays with the ones tested on the PS5, and a change you make to
 them in WoW lasts until you close it. Everything else stays as you set it, also
 brightness, contrast, sound, controls and accessibility. HDR follows the switch
-in the Forever menu.
+in the Forever menu. To put those back too, use **Reset all settings** there.
 
 Only `C:\Program Files (x86)\World of Warcraft` is scanned automatically. WoW
 installed elsewhere still launches from Battle.net, but gets no preset,

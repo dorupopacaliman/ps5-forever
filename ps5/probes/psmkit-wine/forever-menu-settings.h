@@ -251,6 +251,32 @@ static inline int forever_menu_set_wow_hdr(const char *share, const char *prefix
     return error ? error : context.changed;
 }
 
+/* This menu's settings and WoW's back to what a first start gets. An error does
+ * not keep the rest from it; returns the first one. The tuning file is left
+ * alone: it is not for players, and no menu shows it. */
+static inline int forever_menu_reset_settings(const char *drive_c, const char *share, const char *prefix)
+{
+    static const char *const files[][2] = {
+        {"wineps5-fg.txt", FOREVER_FG_DEFAULT},
+        {"wineps5-hud.txt", FOREVER_HUD_DEFAULT},
+        {"wineps5-hdr-output.txt", FOREVER_HDR_OUTPUT_DEFAULT},
+        {"wineps5-mouse.txt", "invert_scroll=on\ntouchpad_mouse=on\ndualsense=on\n"},
+        {"wineps5-voice.txt", "voice=off\nvoice_language=auto\n"},
+    };
+    int first = forever_install_wow_config(share, prefix);
+    int error = forever_apply_wow_config(share, prefix, 1);
+    if (first >= 0) first = error < 0 ? error : 0;
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++)
+    {
+        char path[1100];
+        const int length = snprintf(path, sizeof(path), "%s/%s", drive_c, files[i][0]);
+        error = length < 0 || (size_t)length >= sizeof(path) ? -ENAMETOOLONG :
+            forever_write_file(path, files[i][1], strlen(files[i][1]));
+        if (error && !first) first = error;
+    }
+    return first;
+}
+
 /* Missing or malformed flags retain the release's established HDR-on path. */
 static inline int forever_menu_hdr_runtime_enabled(const char *path)
 {

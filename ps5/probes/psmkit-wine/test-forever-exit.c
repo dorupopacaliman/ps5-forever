@@ -72,6 +72,14 @@ static int forever_menu_set_wow_hdr(const char *share, const char *prefix, int e
     assert(0);
     return -EINVAL;
 }
+static int forever_menu_reset_settings(const char *drive_c, const char *share, const char *prefix)
+{
+    (void)drive_c;
+    (void)share;
+    (void)prefix;
+    assert(0);
+    return -EINVAL;
+}
 static void forever_say(const char *text) { (void)text; assert(0); }
 static void *forever_voice_download_worker(void *argument)
 {

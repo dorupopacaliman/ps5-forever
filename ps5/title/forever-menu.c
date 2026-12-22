@@ -15,11 +15,32 @@ static const enum forever_menu_item selectable[] = {
     FOREVER_MENU_VOICE_LANGUAGE,
     FOREVER_MENU_DUALSENSE,
     FOREVER_MENU_ADDONS,
+    FOREVER_MENU_RESET_SETTINGS,
     FOREVER_MENU_REINSTALL,
     FOREVER_MENU_UNINSTALL,
     FOREVER_MENU_CLOSE,
     FOREVER_MENU_EXIT,
 };
+
+/* The main menu's questions: the row that asks and what its answer does. */
+static const struct confirmation
+{
+    enum forever_menu_page page;
+    enum forever_menu_item item;
+    enum forever_menu_command command;
+} confirmations[] = {
+    {FOREVER_MENU_CONFIRM_RESET_SETTINGS, FOREVER_MENU_RESET_SETTINGS, FOREVER_MENU_COMMAND_RESET_SETTINGS},
+    {FOREVER_MENU_CONFIRM_REINSTALL, FOREVER_MENU_REINSTALL, FOREVER_MENU_COMMAND_REINSTALL},
+    {FOREVER_MENU_CONFIRM_UNINSTALL, FOREVER_MENU_UNINSTALL, FOREVER_MENU_COMMAND_UNINSTALL},
+    {FOREVER_MENU_CONFIRM_EXIT, FOREVER_MENU_EXIT, FOREVER_MENU_COMMAND_EXIT},
+};
+
+static const struct confirmation *confirmation_page(const struct forever_menu_state *menu)
+{
+    for (size_t i = 0; i < sizeof(confirmations) / sizeof(confirmations[0]); i++)
+        if (confirmations[i].page == menu->page) return &confirmations[i];
+    return NULL;
+}
 
 static struct forever_menu_result none(void)
 {
@@ -77,10 +98,7 @@ void forever_menu_move(struct forever_menu_state *menu, int direction)
         menu->wago_choice = (menu->wago_choice + (direction > 0 ? 1 : 2)) % 3;
         return;
     }
-    if (menu->page == FOREVER_MENU_CONFIRM_REINSTALL ||
-        menu->page == FOREVER_MENU_CONFIRM_UNINSTALL ||
-        menu->page == FOREVER_MENU_CONFIRM_EXIT ||
-        menu->page == FOREVER_MENU_ADDON_CONFIRM)
+    if (confirmation_page(menu) || menu->page == FOREVER_MENU_ADDON_CONFIRM)
     {
         menu->confirmation_selected = !menu->confirmation_selected;
         return;
@@ -216,6 +234,7 @@ static void addon_working(struct forever_menu_state *menu, const char *status)
 
 struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
 {
+    const struct confirmation *question = confirmation_page(menu);
     if (menu->page == FOREVER_MENU_WAGO_KEY)
     {
         static const enum forever_menu_command commands[] = {
@@ -235,22 +254,16 @@ struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
                      "Removing add-on..." : "Installing starter pack...");
         return addon_result(menu, command, row->key);
     }
-    if (menu->page == FOREVER_MENU_CONFIRM_REINSTALL ||
-        menu->page == FOREVER_MENU_CONFIRM_UNINSTALL || menu->page == FOREVER_MENU_CONFIRM_EXIT)
+    if (question)
     {
-        enum forever_menu_page page = menu->page;
-        if (!menu->confirmation_selected)
+        /* The other three leave for a progress page, or a notice on failure. */
+        if (!menu->confirmation_selected || menu->page == FOREVER_MENU_CONFIRM_RESET_SETTINGS)
         {
             menu->page = FOREVER_MENU_MAIN;
-            menu->selected = page == FOREVER_MENU_CONFIRM_REINSTALL ?
-                FOREVER_MENU_REINSTALL : page == FOREVER_MENU_CONFIRM_UNINSTALL ?
-                FOREVER_MENU_UNINSTALL : FOREVER_MENU_EXIT;
-            return none();
+            menu->selected = question->item;
         }
-        return (struct forever_menu_result){
-            .command = page == FOREVER_MENU_CONFIRM_REINSTALL ? FOREVER_MENU_COMMAND_REINSTALL :
-                page == FOREVER_MENU_CONFIRM_UNINSTALL ? FOREVER_MENU_COMMAND_UNINSTALL :
-                                                        FOREVER_MENU_COMMAND_EXIT};
+        if (!menu->confirmation_selected) return none();
+        return (struct forever_menu_result){.command = question->command};
     }
     if (menu->page == FOREVER_MENU_ADDON_PAGE)
     {
@@ -337,18 +350,14 @@ struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
         menu->addon_pending_github = 0;
         addon_working(menu, "Starting the add-on service...");
         return addon_result(menu, FOREVER_MENU_COMMAND_ADDONS_OPEN, NULL);
-    case FOREVER_MENU_REINSTALL:
-        menu->page = FOREVER_MENU_CONFIRM_REINSTALL;
-        menu->confirmation_selected = 0;
-        return none();
-    case FOREVER_MENU_UNINSTALL:
-        menu->page = FOREVER_MENU_CONFIRM_UNINSTALL;
-        menu->confirmation_selected = 0;
-        return none();
     case FOREVER_MENU_CLOSE:
         return (struct forever_menu_result){.command = FOREVER_MENU_COMMAND_CLOSE};
+    case FOREVER_MENU_RESET_SETTINGS:
+    case FOREVER_MENU_REINSTALL:
+    case FOREVER_MENU_UNINSTALL:
     case FOREVER_MENU_EXIT:
-        menu->page = FOREVER_MENU_CONFIRM_EXIT;
+        for (size_t i = 0; i < sizeof(confirmations) / sizeof(confirmations[0]); i++)
+            if (confirmations[i].item == menu->selected) menu->page = confirmations[i].page;
         menu->confirmation_selected = 0;
         return none();
     }
@@ -704,6 +713,7 @@ struct forever_menu_result forever_menu_github_ime(
 
 struct forever_menu_result forever_menu_back(struct forever_menu_state *menu)
 {
+    const struct confirmation *question = confirmation_page(menu);
     if (menu->page == FOREVER_MENU_WAGO_KEY)
     {
         menu->page = FOREVER_MENU_ADDON_PAGE;
@@ -727,14 +737,10 @@ struct forever_menu_result forever_menu_back(struct forever_menu_state *menu)
         copy_status(menu, "Finishing add-on changes...");
         return addon_result(menu, FOREVER_MENU_COMMAND_ADDONS_CLOSE, NULL);
     }
-    if (menu->page == FOREVER_MENU_CONFIRM_REINSTALL ||
-        menu->page == FOREVER_MENU_CONFIRM_UNINSTALL || menu->page == FOREVER_MENU_CONFIRM_EXIT)
+    if (question)
     {
-        enum forever_menu_page page = menu->page;
         menu->page = FOREVER_MENU_MAIN;
-        menu->selected = page == FOREVER_MENU_CONFIRM_REINSTALL ?
-            FOREVER_MENU_REINSTALL : page == FOREVER_MENU_CONFIRM_UNINSTALL ?
-            FOREVER_MENU_UNINSTALL : FOREVER_MENU_EXIT;
+        menu->selected = question->item;
         return none();
     }
     if (menu->page == FOREVER_MENU_MAIN || menu->page == FOREVER_MENU_NOTICE)
@@ -771,6 +777,7 @@ struct forever_menu_result forever_menu_click_line(struct forever_menu_state *me
             copy_status(menu, "Proximity Voice Chat is coming later.");
             return none();
         case FOREVER_MENU_LINE_ADDONS: menu->selected = FOREVER_MENU_ADDONS; break;
+        case FOREVER_MENU_LINE_RESET_SETTINGS: menu->selected = FOREVER_MENU_RESET_SETTINGS; break;
         case FOREVER_MENU_LINE_REINSTALL: menu->selected = FOREVER_MENU_REINSTALL; break;
         case FOREVER_MENU_LINE_UNINSTALL: menu->selected = FOREVER_MENU_UNINSTALL; break;
         case FOREVER_MENU_LINE_CLOSE: menu->selected = FOREVER_MENU_CLOSE; break;
@@ -801,10 +808,7 @@ struct forever_menu_result forever_menu_click_line(struct forever_menu_state *me
         }
         return none();
     }
-    if (menu->page == FOREVER_MENU_CONFIRM_REINSTALL ||
-        menu->page == FOREVER_MENU_CONFIRM_UNINSTALL ||
-        menu->page == FOREVER_MENU_CONFIRM_EXIT ||
-        menu->page == FOREVER_MENU_ADDON_CONFIRM)
+    if (confirmation_page(menu) || menu->page == FOREVER_MENU_ADDON_CONFIRM)
     {
         if (line == FOREVER_MENU_LINE_CANCEL) menu->confirmation_selected = 0;
         else if (line == FOREVER_MENU_LINE_CONFIRM) menu->confirmation_selected = 1;
@@ -812,6 +816,12 @@ struct forever_menu_result forever_menu_click_line(struct forever_menu_state *me
         return forever_menu_select(menu);
     }
     return none();
+}
+
+int forever_menu_click_guarded(const struct forever_menu_state *menu, unsigned long long shown_us)
+{
+    return (confirmation_page(menu) || menu->page == FOREVER_MENU_ADDON_CONFIRM) &&
+           shown_us < FOREVER_MENU_CLICK_GUARD_US;
 }
 
 void forever_menu_commit(struct forever_menu_state *menu, enum forever_menu_command command, int enabled)
@@ -977,6 +987,7 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
                  "%s Controller in WoW\t%s\n"
                  "%s Add-ons...\tManage\n"
                  " ---------------------------------------------\n"
+                 "%s Reset all settings...\n"
                  "%s Reinstall Battle.net...\n"
                  "%s Uninstall Battle.net...\n"
                  " ---------------------------------------------\n"
@@ -997,6 +1008,7 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
                  mark(menu->selected == FOREVER_MENU_DUALSENSE),
                  menu->values.dualsense ? "DualSense" : "XInput",
                  mark(menu->selected == FOREVER_MENU_ADDONS),
+                 mark(menu->selected == FOREVER_MENU_RESET_SETTINGS),
                  mark(menu->selected == FOREVER_MENU_REINSTALL),
                  mark(menu->selected == FOREVER_MENU_UNINSTALL),
                  mark(menu->selected == FOREVER_MENU_CLOSE),
@@ -1043,6 +1055,19 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
                  mark(!menu->confirmation_selected),
                  mark(menu->confirmation_selected),
                  removing ? "Remove" : "Install");
+        return;
+    }
+    if (menu->page == FOREVER_MENU_CONFIRM_RESET_SETTINGS)
+    {
+        snprintf(text, size,
+                 " Reset all settings?\n"
+                 " ---------------------------------------------\n"
+                 " Undoes all your changes to this menu and to WoW's graphics,\n"
+                 " sound, controller and accessibility settings.\n"
+                 " Voice-to-Text turns off. Key bindings, macros and add-ons stay.\n"
+                 " This cannot be undone.\n"
+                 "\n%s Cancel\n%s Reset all settings\n",
+                 mark(!menu->confirmation_selected), mark(menu->confirmation_selected));
         return;
     }
     if (menu->page == FOREVER_MENU_CONFIRM_REINSTALL)
