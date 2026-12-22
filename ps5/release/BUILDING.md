@@ -582,7 +582,11 @@ system32/syswow64 builtin PEs (retaining wineboot's AMD AGS exception),
 system32 d3d12/d3d12core/dxgi and the two AddonForge PEs.
 There are no channel-specific DLL destinations. FG/HUD/tune/HDR switches are
 shared `drive_c/wineps5-*.txt` user settings, not managed game-folder files.
-The missing-only Config.wtf preset is the only app-supplied channel-local file.
+The Config.wtf preset is the only app-supplied channel-local file. It is copied
+where a channel has none. `forever_apply_wow_config` puts its graphics values
+back into an existing one at every start; `forever_wow_setting_kept` lists the
+settings that are not graphics and stay the player's. Failing at that is logged,
+never fatal.
 
 The combined private test build `allwow-a344643a.zip` rendered Retail
 (`_retail_/Wow.exe`) through direct selection at 90 fps. An unavailable `_ptr_`

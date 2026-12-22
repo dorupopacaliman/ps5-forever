@@ -173,8 +173,12 @@ The overlay's settings are in `wineps5-hud.txt` next to it (`hud=on|off`,
 ## WoW settings
 
 A WoW version without its own `WTF/Config.wtf` starts with PS5 settings: 4K at
-half render scale, HDR on, controller on. Existing settings are never
-overwritten; the HDR menu switch changes only `HDROutput`.
+half render scale, HDR on, controller on. After that the launcher only looks
+after the graphics settings: it puts them back before every start of WoW, so
+that everyone plays with the ones tested on the PS5, and a change you make to
+them in WoW lasts until you close it. Everything else stays as you set it, also
+brightness, contrast, sound, controls and accessibility. HDR follows the switch
+in the Forever menu.
 
 Only `C:\Program Files (x86)\World of Warcraft` is scanned automatically. WoW
 installed elsewhere still launches from Battle.net, but gets no preset,

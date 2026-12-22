@@ -930,4 +930,158 @@ static inline int forever_install_wow_config(const char *share, const char *pref
     return error ? error : context.installed;
 }
 
+/* One line of a Config.wtf: SET name "value". WoW ignores the case of names. */
+struct forever_wow_setting { const char *name, *value; size_t name_size, value_size; };
+static inline int forever_wow_setting(const char *line, size_t size, struct forever_wow_setting *setting)
+{
+    const char *at = line, *end = line + size;
+    while (end > at && (end[-1] == '\r' || end[-1] == ' ' || end[-1] == '\t')) --end;
+    while (at < end && (*at == ' ' || *at == '\t')) ++at;
+    if (end - at < 4 || strncasecmp(at, "SET", 3) || (at[3] != ' ' && at[3] != '\t')) return 0;
+    for (at += 3; at < end && (*at == ' ' || *at == '\t'); ++at) ;
+    setting->name = at;
+    while (at < end && *at != ' ' && *at != '\t' && *at != '"') ++at;
+    setting->name_size = (size_t)(at - setting->name);
+    while (at < end && (*at == ' ' || *at == '\t')) ++at;
+    if (!setting->name_size || end - at < 2 || *at != '"' || end[-1] != '"') return 0;
+    setting->value = at + 1;
+    setting->value_size = (size_t)(end - 1 - setting->value);
+    return 1;
+}
+static inline int forever_wow_setting_is(const struct forever_wow_setting *setting, const char *name, size_t size)
+{
+    return setting->name_size == size && !strncasecmp(setting->name, name, size);
+}
+/* The preset only starts these off, for a WoW without settings: after that they
+ * are the player's (picture, sound, controls, accessibility), the menu's (its
+ * switch sets HDROutput) or WoW's own notes. All others are graphics. */
+static inline int forever_wow_setting_kept(const struct forever_wow_setting *setting)
+{
+    static const char *const names[] = {
+        "HDROutput", "HDRFactor", "Gamma", "Brightness", "Contrast",
+        "Sound_OutputDriverName", "Sound_EnableErrorSpeech",
+        "GamePadEnable", "InputDeviceInterfaceStyle", "GamepadDisableTooltips", "GamePadOverlapMouseMs", "mouseSpeed",
+        "showPhotosensitivityWarning", "showScreenNarrationDialog", "accessibilityScreenNarrationEnabled",
+        "videoOptionsVersion", "hasSelectedExperiencePreset", "hideFastLoginLoadingScreen",
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++)
+        if (forever_wow_setting_is(setting, names[i], strlen(names[i]))) return 1;
+    return 0;
+}
+
+/* config with the preset's graphics settings: changed where they differ, added
+ * where they are missing (WoW leaves out what equals its own default), every
+ * other byte as it was. Returns the number of settings changed or added. */
+#define FOREVER_WOW_CONFIG_BYTES 65536
+#define FOREVER_WOW_PRESET_SETTINGS 256
+static inline int forever_wow_apply(const char *preset, size_t preset_size, const char *config, size_t config_size,
+                                    char *output, size_t capacity, size_t *output_size)
+{
+    unsigned char seen[FOREVER_WOW_PRESET_SETTINGS] = {0};
+    const char *newline = memchr(config, '\n', config_size);
+    const int crlf = newline && newline > config && newline[-1] == '\r';
+    size_t used = 0;
+    int changed = 0;
+#define FOREVER_WOW_PUT(data, bytes) do { \
+        const size_t put_size = (bytes); \
+        if (put_size > capacity - used) return -EFBIG; \
+        memcpy(output + used, data, put_size); \
+        used += put_size; \
+    } while (0)
+    if (memchr(config, 0, config_size)) return -EINVAL; /* not the text file WoW writes */
+    for (size_t start = 0, end; start < config_size; start = end)
+    {
+        struct forever_wow_setting mine, wanted;
+        const char *line = config + start;
+        int replaced = 0;
+        for (end = start; end < config_size && config[end] != '\n'; ++end) ;
+        const size_t size = end - start;
+        if (end < config_size) ++end;
+        if (forever_wow_setting(line, size, &mine) && !forever_wow_setting_kept(&mine))
+        {
+            unsigned index = 0;
+            for (size_t from = 0, to; from < preset_size; from = to + 1)
+            {
+                for (to = from; to < preset_size && preset[to] != '\n'; ++to) ;
+                if (!forever_wow_setting(preset + from, to - from, &wanted)) continue;
+                if (index >= FOREVER_WOW_PRESET_SETTINGS) return -E2BIG;
+                if (!forever_wow_setting_is(&mine, wanted.name, wanted.name_size)) { ++index; continue; }
+                seen[index] = 1;
+                if (mine.value_size == wanted.value_size && !memcmp(mine.value, wanted.value, mine.value_size)) break;
+                FOREVER_WOW_PUT(line, (size_t)(mine.value - line));
+                FOREVER_WOW_PUT(wanted.value, wanted.value_size);
+                FOREVER_WOW_PUT(mine.value + mine.value_size, (size_t)(config + end - (mine.value + mine.value_size)));
+                replaced = 1;
+                ++changed;
+                break;
+            }
+        }
+        if (!replaced) FOREVER_WOW_PUT(line, end - start);
+    }
+    unsigned index = 0;
+    for (size_t from = 0, to; from < preset_size; from = to + 1)
+    {
+        struct forever_wow_setting wanted;
+        for (to = from; to < preset_size && preset[to] != '\n'; ++to) ;
+        if (!forever_wow_setting(preset + from, to - from, &wanted)) continue;
+        if (index >= FOREVER_WOW_PRESET_SETTINGS) return -E2BIG;
+        if (seen[index++] || forever_wow_setting_kept(&wanted)) continue;
+        if (used && output[used - 1] != '\n') FOREVER_WOW_PUT(crlf ? "\r\n" : "\n", crlf ? 2 : 1);
+        FOREVER_WOW_PUT("SET ", 4);
+        FOREVER_WOW_PUT(wanted.name, wanted.name_size);
+        FOREVER_WOW_PUT(" \"", 2);
+        FOREVER_WOW_PUT(wanted.value, wanted.value_size);
+        FOREVER_WOW_PUT("\"", 1);
+        FOREVER_WOW_PUT(crlf ? "\r\n" : "\n", crlf ? 2 : 1);
+        ++changed;
+    }
+#undef FOREVER_WOW_PUT
+    *output_size = used;
+    return changed;
+}
+
+/* Before every start of WoW, so that everyone plays with the graphics settings
+ * that are tested here. Changes made to them in WoW last until then. */
+struct forever_wow_apply_context { const char *preset; size_t preset_size; int changed, error; };
+static inline int forever_wow_apply_visit(const struct wow_channel *channel, void *opaque)
+{
+    static char config[FOREVER_WOW_CONFIG_BYTES], output[FOREVER_WOW_CONFIG_BYTES + 16384];
+    struct forever_wow_apply_context *context = opaque;
+    char path[WOW_PATH_BYTES];
+    size_t size = 0;
+    ssize_t read_size;
+    int result;
+    if (!channel->executable[0]) return 0;
+    if ((result = wow_join(path, sizeof(path), channel->unix_cwd, "WTF/Config.wtf"))) goto done;
+    read_size = forever_read_file(path, config, sizeof(config));
+    if (read_size == -ENOENT) return 0; /* forever_install_wow_config's */
+    if (read_size < 0) { result = (int)read_size; goto done; }
+    result = forever_wow_apply(context->preset, context->preset_size, config, (size_t)read_size,
+                               output, sizeof(output), &size);
+    if (result > 0)
+    {
+        const int error = forever_write_file(path, output, size);
+        if (error) result = error;
+        else context->changed += result;
+    }
+done:
+    /* One version's file must not keep the others from theirs. */
+    if (result < 0 && !context->error) context->error = result;
+    return 0;
+}
+/* The settings changed in all installed versions, or the first error. */
+static inline int forever_apply_wow_config(const char *share, const char *prefix)
+{
+    static char preset[16384];
+    struct forever_wow_apply_context context = {preset, 0, 0, 0};
+    char source[WOW_PATH_BYTES];
+    ssize_t size;
+    int error = wow_join(source, sizeof(source), share, "Config.wtf");
+    if (error) return error;
+    if ((size = forever_read_file(source, preset, sizeof(preset))) < 0) return (int)size;
+    context.preset_size = (size_t)size;
+    error = wow_channels_scan(prefix, forever_wow_apply_visit, &context);
+    return error ? error : context.error ? context.error : context.changed;
+}
+
 #endif
