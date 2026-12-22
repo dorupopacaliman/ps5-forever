@@ -160,9 +160,10 @@ int scePadSetVibration(int handle, const void *value)
 void input_poll(void (*handler)(const struct input_event *, void *), void *context)
 { (void)handler; (void)context; }
 int ime_start(int id) { assert(id == 1); osk_calls++; return 0; }
-int ime_resume(int id) { assert(id == 1); osk_calls++; osk_open = 1; return 0; }
+static int osk_left;
+int ime_resume(int id, int left) { assert(id == 1); osk_calls++; osk_open = 1; osk_left = left; return 0; }
 int ime_is_open(void) { return osk_open; }
-int ime_show(int id, int show) { assert(id == 1); osk_calls++; osk_open = show; return 0; }
+int ime_show(int id, int show) { assert(id == 1 && !show); osk_calls++; osk_open = 0; return 0; }
 int ime_poll(struct ime_edit *edit) { (void)edit; return 0; }
 int ime_show_text(int id, const char *text)
 {
@@ -1180,11 +1181,16 @@ static void test_text_focus(void)
     keyboard_typed = 1; text_box(1, now + 750000, 200000);
     keyboard_typed = 0; text_box(0, now + 760000, 0);
     assert(osk_calls == calls + 3 && !osk_open);
-    text_box(1, now + 770000, 200000);                      /* and it still works afterwards */
-    assert(osk_calls == calls + 4 && osk_open);
-    text_box(0, now + 990000, 0);
-    assert(!osk_open);
+    /* It still works afterwards, on the side away from the cursor. */
     union ps5_title_input event;
+    for (int left = 0; left < 2; left++)
+    {
+        while (read_at(&event, left ? 1700 : 200, 700)) {}
+        text_box(1, now + 770000 + left * 1000, 200000);
+        assert(osk_open && osk_left == left);
+        text_box(0, now + 990000, 0);
+        assert(!osk_open);
+    }
     while (pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)) {}
     osk_calls = calls; user = saved_user;
 }

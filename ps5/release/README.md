@@ -70,12 +70,12 @@ its own sign-in token, so you stay signed in.
 | --- | --- |
 | **Options**, or **F12** on a keyboard | Opens the Forever menu (over Battle.net) |
 | **L2** | Escape in Battle.net (closes dialogs and dropdowns) |
-| **L3 + R3**, briefly | On-screen keyboard |
+| **L3 + R3**, briefly | On-screen keyboard (in WoW it also opens when you select a text box with the controller) |
 | Hold **L3 + R3** | Voice-to-Text into WoW chat |
 | Touchpad, one finger | Moves the mouse; press to click or drag |
 | Touchpad, two-finger tap (or tap a second finger) | Right-click |
 | Touchpad, two-finger swipe | Scrolls |
-| Touchpad, press with two fingers | WoW's own touchpad button: Focus UI (**DualSense** mode) |
+| Touchpad, press with two fingers | WoW's own touchpad button: Focus UI, with a game window open (**DualSense** mode) |
 
 In WoW the controller uses WoW's own gamepad mode, on by default.
 

@@ -8,6 +8,7 @@
 static uint32_t pending_events[4];
 static unsigned pending_count;
 static int opens, closes, loads, param_inits;
+static float opened_x;
 
 int sceKernelLoadStartModule(const char *path, size_t args, const void *argp,
                              uint32_t flags, const void *option, int *result)
@@ -38,6 +39,7 @@ int sceImeOpen(const struct ime_param *param, const void *extended)
     assert(param->user == 77 && param->text == buffer);
     assert(param->max_length == IME_MAX_TEXT && param->handler == on_event);
     opens++;
+    opened_x = param->x;
     return 0;
 }
 
@@ -123,6 +125,21 @@ int main(void)
         assert(!ime_copy_text(text, sizeof(text)) && !text[0]);
         assert(!buffer[0] && !shown[0]);
     }
+
+    /* Opened again on either side, Backspace still reaches the earlier text. */
+    assert(!ime_show(77, 1) && opened_x == 1480.0f);
+    buffer[0] = 'a';
+    buffer[1] = 'b';
+    schedule(EVENT_TEXT, EVENT_CLOSE);
+    assert(ime_poll(&edit) && edit.length == 2 && edit.enter);
+    assert(!ime_resume(77, 1) && opened_x == 440.0f && buffer[1] == 'b');
+    buffer[1] = 0;
+    schedule(EVENT_TEXT, EVENT_CLOSE);
+    assert(ime_poll(&edit) && edit.erase == 1 && !edit.length);
+    assert(!ime_resume(77, 0) && opened_x == 1480.0f);
+    buffer[0] = 0;
+    schedule(EVENT_TEXT, EVENT_CLOSE);
+    assert(ime_poll(&edit) && edit.erase == 1 && !edit.length && !ime_is_open());
 
     puts("title IME confirm/cancel mapping: PASS");
     return 0;
