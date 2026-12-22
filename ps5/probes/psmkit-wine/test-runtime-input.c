@@ -1191,7 +1191,44 @@ static void test_text_focus(void)
         text_box(0, now + 990000, 0);
         assert(!osk_open);
     }
+    /* L1 and R1 switch chat tabs; the box selected that way isn't the player's. */
+    now += 5000000;
+    calls = osk_calls;
+    for (unsigned i = 0; i < 2; i++)
+    {
+        pad.code = i ? PAD_R1 : PAD_L1; route_pad(&pad, now + i * 400000, NULL);
+        pad.code = 0; route_pad(&pad, now + i * 400000 + 80000, NULL);
+        text_box(1, now + i * 400000 + 20000, 200000);
+        assert(osk_calls == calls && !osk_open);
+        pw_title_text_input(0, 1);
+    }
+    pad.code = PAD_CROSS; route_pad(&pad, now + 900000, NULL);
+    text_box(1, now + 910000, 200000);
+    assert(osk_calls == calls + 1 && osk_open);
+    pad.code = 0; route_pad(&pad, now + 1000000, NULL);
+    /* The Circle that closes it stays from WoW until it is released. */
+    osk_open = 0;
+    pad.code = PAD_CIRCLE; route_pad(&pad, now + 1200000, NULL);
+    route_pad(&pad, now + 2000000, NULL);
+    assert(!pad_buttons());
+    pad.code = 0; route_pad(&pad, now + 2010000, NULL);
+    pad.code = PAD_CIRCLE; route_pad(&pad, now + 2100000, NULL);
+    assert(pad_buttons());
+    pad.code = PAD_R1; route_pad(&pad, now + 2200000, NULL);
+    assert(pad_buttons());
+    pad.code = 0; route_pad(&pad, now + 2300000, NULL);
+    text_box(0, now + 2300000, 0);
+    /* Taking back a long message is one edit, without Enter. */
     while (pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)) {}
+    struct ime_edit cancel = {.erase = 255, .cancel = 1};
+    route_ime(&cancel);
+    assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
+    struct ps5_desktop_voice_edit *back = (void *)&event;
+    assert(back->header.type == PS5_DESKTOP_VOICE_EDIT && ps5_desktop_voice_edit_valid(back, back->header.size));
+    assert(back->erase == 255 && !back->flags && !back->length);
+    expect_no_input();
+    cancel.erase = 0; route_ime(&cancel);
+    expect_no_input();
     osk_calls = calls; user = saved_user;
 }
 
