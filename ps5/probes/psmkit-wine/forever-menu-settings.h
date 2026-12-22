@@ -264,7 +264,7 @@ static inline int forever_menu_reset_settings(const char *drive_c, const char *s
         {"wineps5-voice.txt", "voice=off\nvoice_language=auto\n"},
     };
     int first = forever_install_wow_config(share, prefix);
-    int error = forever_apply_wow_config(share, prefix, 1);
+    int error = forever_apply_wow_config(share, prefix);
     if (first >= 0) first = error < 0 ? error : 0;
     for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++)
     {
