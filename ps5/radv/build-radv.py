@@ -33,6 +33,20 @@ def run(args, **kwargs):
     subprocess.run([str(arg) for arg in args], check=True, **kwargs)
 
 
+def test_direct_memory(source):
+    """Run the patched direct-memory code on this machine, against a model of the console's kernel."""
+    compiler = os.environ.get('HOST_CC') or next(filter(shutil.which, ('clang-19', 'clang')), 'cc')
+    binary = WORK / 'test-direct-memory'
+    src = source / 'src'
+    run([compiler, '-std=gnu11', '-g', '-O1', '-fsanitize=undefined', '-fno-sanitize-recover=undefined',
+         '-fno-sanitize=function', '-DHAVE_PTHREAD', '-DHAVE_ENDIAN_H', '-DHAVE_STRUCT_TIMESPEC',
+         '-I', src / 'amd/vulkan/winsys/ps5', '-I', src, '-I', source / 'include',
+         '-isystem', VULKAN.parent / 'PS5_PayloadSDK/platform/include', HERE / 'test-direct-memory.c',
+         src / 'util/os_time.c', src / 'util/simple_mtx.c', src / 'util/u_call_once.c',
+         src / 'c11/impl/threads_posix.c', src / 'c11/impl/time.c', '-lpthread', '-lm', '-o', binary])
+    run([binary], timeout=60)
+
+
 def main():
     mesa = Path(os.environ.get('PS5_MESA_FORK', str(VULKAN.parent / 'PS5_Mesa')))
     sdk = VULKAN / '.deps/native/ps5-payload-sdk'
@@ -67,6 +81,8 @@ def main():
         source.mkdir(exist_ok=True)
         run(['rsync', '-rlp', '--checksum', '--delete', '--exclude=/subprojects/packagecache/',
              '--exclude=/subprojects/zlib-*/', str(staging) + '/', str(source) + '/'])
+    if PATCHES == DEFAULT_PATCHES:
+        test_direct_memory(source)
     constants = WORK / 'cross-constants.ini'
     constants.write_text(f"[constants]\nsdk = '{sdk}'\n")
     env = dict(os.environ)

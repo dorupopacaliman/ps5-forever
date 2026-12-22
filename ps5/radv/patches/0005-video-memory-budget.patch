@@ -1,0 +1,190 @@
+--- a/src/amd/vulkan/radv_physical_device.c
++++ b/src/amd/vulkan/radv_physical_device.c
+@@ -3250,6 +3250,13 @@ radv_GetPhysicalDeviceQueueFamilyProperties2(VkPhysicalDevice physicalDevice, ui
+    }
+ }
+ 
++#ifdef RADV_PS5
++/* What a budget leaves of the pool for the CPU side, which draws on it too and
++ * cannot be told to use less: a title that filled its budget would otherwise
++ * leave nothing for its own next allocation. */
++#define RADV_PS5_CPU_RESERVE_BYTES (UINT64_C(2) << 30)
++#endif
++
+ #if defined(_WIN32) || defined(RADV_PS5)
+ struct radeon_winsys_heap_info {
+    uint64_t allocated_vram;
+@@ -3258,6 +3265,10 @@ struct radeon_winsys_heap_info {
+    uint64_t vram_vis_usage;
+    uint64_t allocated_gtt;
+    uint64_t gtt_usage;
++#ifdef RADV_PS5
++   /* What the pool lacks of the CPU side's reserve. */
++   uint64_t shortage;
++#endif
+ };
+ 
+ static void
+@@ -3269,9 +3280,14 @@ radv_query_heap_info(struct radv_physical_device *pdev, struct radeon_winsys_hea
+     * what the pool has handed out to anyone. */
+    uint64_t pool = 0, available = 0, driver = 0;
+    radv_ps5_winsys_heap_usage(&pool, &available, &driver);
+-   heap_info->allocated_vram = driver;
++   /* All of it is visible, and the budget adds the two up: counted in both, a
++    * title was told it used twice what it did. */
++   heap_info->allocated_vram = 0;
+    heap_info->allocated_vram_vis = driver;
+-   heap_info->vram_usage = pool - MIN2(available, pool);
++   available = MIN2(available, pool);
++   const uint64_t spare = available - MIN2(available, RADV_PS5_CPU_RESERVE_BYTES);
++   heap_info->shortage = RADV_PS5_CPU_RESERVE_BYTES - MIN2(available, RADV_PS5_CPU_RESERVE_BYTES);
++   heap_info->vram_usage = pool - spare;
+    heap_info->vram_vis_usage = heap_info->vram_usage;
+ #endif
+ }
+@@ -3414,6 +3430,10 @@ radv_get_memory_budget_properties(VkPhysicalDevice physicalDevice,
+          uint64_t gtt_free_space = total_free_space - vram_vis_free_space;
+ 
+          memoryBudget->heapBudget[vram_vis_heap_idx] = vram_vis_free_space + vram_vis_internal_usage;
++#ifdef RADV_PS5
++         /* Less than it uses asks a title to give some back. */
++         memoryBudget->heapBudget[vram_vis_heap_idx] -= MIN2(heap_info.shortage, vram_vis_internal_usage / 2);
++#endif
+          memoryBudget->heapUsage[vram_vis_heap_idx] = vram_vis_internal_usage;
+          memoryBudget->heapBudget[gtt_heap_idx] = gtt_free_space + gtt_internal_usage;
+          memoryBudget->heapUsage[gtt_heap_idx] = gtt_internal_usage;
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c
+@@ -275,15 +275,114 @@ radv_ps5_memory_pool_bytes(void)
+    return bytes > 0 ? (uint64_t)bytes : 0;
+ }
+ 
++struct radv_ps5_free_blocks {
++   uint64_t bytes;
++   uint64_t largest;
++   uint32_t count;
++};
++
++/* The kernel tells the largest free block of a range, not their sum, which in
++ * a pool in pieces is many times more. The sum takes a call or two a block:
++ * the largest, then what lies on each side of it, the shorter side by
++ * recursion, which bounds its depth. */
++static void
++radv_ps5_free_blocks_add(int64_t from, int64_t to, struct radv_ps5_free_blocks *sum)
++{
++   while (from < to) {
++      int64_t start = -1;
++      size_t bytes = 0;
++      if (sceKernelAvailableDirectMemorySize(from, to, RADV_PS5_PAGE_BYTES, &start, &bytes) != 0 || bytes == 0 ||
++          start < from || start >= to || bytes > (uint64_t)(to - start))
++         return;
++      const int64_t end = start + (int64_t)bytes;
++      sum->bytes += bytes;
++      sum->largest = MAX2(sum->largest, bytes);
++      sum->count++;
++      if (start - from < to - end) {
++         radv_ps5_free_blocks_add(from, start, sum);
++         from = end;
++      } else {
++         radv_ps5_free_blocks_add(end, to, sum);
++         to = start;
++      }
++   }
++}
++
++/* A title asks for its memory budget from the threads that draw, and counting
++ * some 1,500 blocks there would show. A thread of its own counts them instead,
++ * when a budget is asked for and the last count has aged. */
++#define RADV_PS5_FREE_AGE_NS UINT64_C(500000000)
++#define RADV_PS5_FREE_LOG_NS UINT64_C(30000000000)
++static mtx_t radv_ps5_free_lock;
++static cnd_t radv_ps5_free_wanted;
++static bool radv_ps5_free_pending;
++static once_flag radv_ps5_free_once = ONCE_FLAG_INIT;
++static uint64_t radv_ps5_free_bytes;
++static uint64_t radv_ps5_free_counted_ns;
++static bool radv_ps5_free_threaded;
++extern uint64_t radv_ps5_allocated_bytes; /* what the driver holds: radv_ps5_bo.c */
++
++static void
++radv_ps5_free_count(void)
++{
++   static uint64_t logged_ns;
++   const uint64_t started = os_time_get_nano();
++   struct radv_ps5_free_blocks sum = {0};
++   radv_ps5_free_blocks_add(0, sceKernelGetDirectMemorySize(), &sum);
++   const uint64_t now = os_time_get_nano();
++   p_atomic_set(&radv_ps5_free_bytes, sum.bytes);
++   p_atomic_set(&radv_ps5_free_counted_ns, now);
++   if (logged_ns == 0 || now - logged_ns >= RADV_PS5_FREE_LOG_NS) {
++      logged_ns = now;
++      fprintf(stderr, "radv/ps5 memory: free_mib=%" PRIu64 " driver_mib=%" PRIu64 " blocks=%u largest_mib=%" PRIu64 " count_us=%" PRIu64 "\n",
++              sum.bytes >> 20, p_atomic_read(&radv_ps5_allocated_bytes) >> 20, sum.count, sum.largest >> 20, (now - started) / 1000);
++   }
++}
++
++static int
++radv_ps5_free_body(void *unused)
++{
++   (void)unused;
++   mtx_lock(&radv_ps5_free_lock);
++   for (;;) {
++      while (!radv_ps5_free_pending)
++         cnd_wait(&radv_ps5_free_wanted, &radv_ps5_free_lock);
++      mtx_unlock(&radv_ps5_free_lock);
++      radv_ps5_free_count();
++      mtx_lock(&radv_ps5_free_lock);
++      radv_ps5_free_pending = false;
++   }
++   return 0;
++}
++
++static void
++radv_ps5_free_start(void)
++{
++   mtx_init(&radv_ps5_free_lock, mtx_plain);
++   cnd_init(&radv_ps5_free_wanted);
++   radv_ps5_free_count();
++   thrd_t thread;
++   radv_ps5_free_threaded = thrd_create(&thread, radv_ps5_free_body, NULL) == thrd_success;
++   if (radv_ps5_free_threaded)
++      thrd_detach(thread);
++}
++
+ uint64_t
+ radv_ps5_memory_available_bytes(void)
+ {
+-   const int64_t pool = sceKernelGetDirectMemorySize();
+-   int64_t start = -1;
+-   size_t available = 0;
+-   if (pool <= 0 || sceKernelAvailableDirectMemorySize(0, pool, RADV_PS5_PAGE_BYTES, &start, &available) != 0)
+-      return 0;
+-   return available;
++   call_once(&radv_ps5_free_once, radv_ps5_free_start);
++   /* Never waited for: a title may suspend the thread that holds the lock. */
++   if (os_time_get_nano() - p_atomic_read(&radv_ps5_free_counted_ns) > RADV_PS5_FREE_AGE_NS &&
++       mtx_trylock(&radv_ps5_free_lock) == thrd_success) {
++      if (!radv_ps5_free_threaded) {
++         radv_ps5_free_count();
++      } else if (!radv_ps5_free_pending) {
++         radv_ps5_free_pending = true;
++         cnd_signal(&radv_ps5_free_wanted);
++      }
++      mtx_unlock(&radv_ps5_free_lock);
++   }
++   return p_atomic_read(&radv_ps5_free_bytes);
+ }
+ 
+ static bool radv_ps5_map_fixed(uint8_t *at, uint64_t bytes, int64_t physical);
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_platform.h
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_platform.h
+@@ -101,7 +101,8 @@ bool radv_ps5_vrange_bind(void *at, uint64_t bytes, const struct radv_ps5_memory
+ bool radv_ps5_vrange_unbind(void *at, uint64_t bytes);
+ uint64_t radv_ps5_vrange_space_bytes(void);
+ 
+-/* The direct-memory pool, which the CPU draws on too, and what it has left. */
++/* The direct-memory pool, which the CPU draws on too, and what it has left in
++ * all its free blocks together, as counted within the last second or so. */
+ uint64_t radv_ps5_memory_pool_bytes(void);
+ uint64_t radv_ps5_memory_available_bytes(void);
+ 
