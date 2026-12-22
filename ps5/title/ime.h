@@ -11,7 +11,8 @@
 #define IME_MAX_TEXT 512
 
 /* What changed since the last ime_poll: delete `erase` characters before the
- * caret, then type the `length` characters of text; then Enter if enter. */
+ * caret, then type the `length` characters of text; then Enter if enter.
+ * With cancel (Circle), erase takes back what was typed since it opened. */
 struct ime_edit
 {
     unsigned erase;

@@ -1170,7 +1170,8 @@ static int keyboard_open(void)
  * focus; Wine passes that on from its own thread. A box selected with the pad
  * opens the PS5 keyboard. Voice chat opens WoW's chat box itself, and nobody
  * typing on a USB keyboard wants the screen covered. WoW also enables it as it
- * exits: it has to go on reading input for a moment first. */
+ * exits: it has to go on reading input for a moment first. L1 and R1 switch
+ * chat tabs, each with its own box: that is not selecting one. */
 #define TEXT_FOCUS_PRESS_US 1000000
 #define TEXT_FOCUS_SETTLE_US 100000
 static atomic_int text_focused;
@@ -1184,7 +1185,7 @@ void pw_title_text_input(int active, int source)
 {
     static atomic_uint logged[4];
     if (source < 1 || source > 3) return;
-    if (atomic_fetch_add(&logged[source], 1) < 40)
+    if (atomic_fetch_add(&logged[source], 1) < 500)
         io_log("title text input source=%d active=%d", source, !!active);
     if (source != 1) return;
     if (!active) atomic_store(&text_focus_managed, 1);
@@ -1206,6 +1207,7 @@ static void text_focus_tick(void)
     handled = selected;
     if (atomic_load(&text_focus_managed) && user >= 0 && !ime_is_open() && !keyboard_typed &&
         !voice_chat_open && !voice_pending.active && voice_hold.phase == VOICE_IDLE &&
+        !(pad_pressed & (PAD_L1 | PAD_R1)) &&
         pad_changed_at && selected <= pad_changed_at + TEXT_FOCUS_PRESS_US)
         text_keyboard = !keyboard_open();
 }
@@ -1234,6 +1236,10 @@ static void corner_keys(int pressed)
         corner_key = 0;
     }
 }
+
+#define KEYBOARD_CLOSE_US 300000
+static uint64_t keyboard_seen;
+static int keyboard_closing;
 
 static void route_pad(const struct input_event *event, uint64_t now, void *context)
 {
@@ -1326,7 +1332,12 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
         chord_previous = chord_pending = chord_swallowed = chord_taps = 0;
         buttons = 0;
     }
-    if (ime_is_open())
+    /* The press that closes the keyboard is not for WoW: Circle would leave
+     * the chat. The PS5 can hand the controller back before its release. */
+    if (ime_is_open()) keyboard_seen = now;
+    keyboard_closing = (code & (PAD_CIRCLE | PAD_R2)) &&
+                       (keyboard_closing || now - keyboard_seen < KEYBOARD_CLOSE_US);
+    if (ime_is_open() || keyboard_closing)
     {
         state = (struct input_event){.connected = state.connected};
         state.lx = state.ly = state.rx = state.ry = 128;
@@ -1408,6 +1419,13 @@ static void route_ime(const struct ime_edit *edit)
         return;
     }
 
+    if (edit->cancel)
+    {
+        /* One batch: a long message would overflow the key queue. */
+        struct ps5_desktop_voice_edit back = {.header = {PS5_DESKTOP_VOICE_EDIT, sizeof(back)}, .erase = edit->erase};
+        for (unsigned tries = 0; back.erase && !voice_admit(&back) && tries < 20; tries++) usleep(100);
+        return;
+    }
     for (unsigned i = 0; i < edit->erase; i++) tap_key(0x2a);
     if (edit->length)
     {
@@ -1418,7 +1436,7 @@ static void route_ime(const struct ime_edit *edit)
         enqueue(text);
     }
     /* Confirmation is ordered after the final text frame so Return submits
-     * the text that the user just committed. Cancellation leaves enter clear. */
+     * the text that the user just committed. */
     if (edit->enter) tap_key(0x28);
 }
 

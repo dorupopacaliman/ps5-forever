@@ -136,7 +136,8 @@ until WoW has switched text input off once, during voice chat, and after any
 physical keyboard key. WoW also switches it on as it exits, so the keyboard
 waits until WoW has read input for another 100 ms. In the game it opens on the
 half of the screen away from the cursor and keeps its last text, so Backspace
-can correct it.
+can correct it. Boxes selected with L1 or R1 (chat tabs) do not open it. The
+Circle or R2 press that closes it is kept from WoW until released.
 
 Unclear speech can make Whisper repeat the end of the English prompt ("gg,
 brb."). A preview that is only a piece of the prompt is dropped. A final one is

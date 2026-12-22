@@ -4,12 +4,12 @@
  * imports, and the module is loaded by path before the first call, from the
  * title's sandbox (/system/... is ENOENT in a title). Its parameter block is
  * PS4's SceImeParam; sceImeUpdate calls the handler with events whose id is
- * at +0: 0 open, 1 text changed (the text buffer already updated), 4 Done,
- * 5 the panel's confirm/close button (firmware-5.50 probe and B1 run 60),
- * 6 Enter, and 7 aborted. While the panel is up it has the controller, so
- * confirm is the way to close it. The keyboard edits its own copy of the
+ * at +0: 0 open, 1 text changed (the text buffer already updated), 4 Circle,
+ * 5 R2 (both seen in WoW on 2026-12-22), 6 Enter, and 7 aborted. While the
+ * panel is up it has the controller. The keyboard edits its own copy of the
  * text; the program gets the difference: characters removed from the end as
- * Backspaces, new ones as text, and Return after a confirmed close. */
+ * Backspaces, new ones as text, and Return after a confirmed close. Circle
+ * takes back what was typed since it opened. */
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -45,9 +45,9 @@ int sceImeOpen(const struct ime_param *param, const void *extended);
 int sceImeUpdate(void (*handler)(void *, const void *));
 int sceImeClose(void);
 
-enum { EVENT_OPEN = 0, EVENT_TEXT = 1, EVENT_DONE = 4, EVENT_CLOSE = 5, EVENT_ENTER = 6, EVENT_ABORT = 7 };
+enum { EVENT_OPEN = 0, EVENT_TEXT = 1, EVENT_CANCEL = 4, EVENT_CONFIRM = 5, EVENT_ENTER = 6, EVENT_ABORT = 7 };
 
-static uint16_t buffer[IME_MAX_TEXT + 1], shown[IME_MAX_TEXT + 1];
+static uint16_t buffer[IME_MAX_TEXT + 1], shown[IME_MAX_TEXT + 1], opened[IME_MAX_TEXT + 1];
 static uint8_t work[0x40000] __attribute__((aligned(0x4000)));
 /* Not "open": the B1 import audit rejects a native definition of libc's name. */
 static int loaded, showing, changed, entered, canceled, ended;
@@ -62,6 +62,15 @@ static void note(const char *what, int value)
     sceKernelDebugOutText(0, line);
 }
 
+/* Only removes text: the box may no longer hold what was deleted from it. */
+static void take_back(void)
+{
+    size_t same = 0;
+    while (same < IME_MAX_TEXT && opened[same] && buffer[same] == opened[same]) same++;
+    memset(buffer + same, 0, sizeof(buffer) - same * sizeof(*buffer));
+    changed = 1;
+}
+
 static void on_event(void *arg, const void *event)
 {
     (void)arg;
@@ -69,9 +78,9 @@ static void on_event(void *arg, const void *event)
     switch (*(const uint32_t *)event)
     {
     case EVENT_TEXT: changed = 1; break;
-    case EVENT_DONE:
-    case EVENT_CLOSE:
+    case EVENT_CONFIRM:
     case EVENT_ENTER: entered = 1; ended = 1; break;
+    case EVENT_CANCEL: take_back(); canceled = 1; ended = 1; break;
     case EVENT_ABORT: canceled = 1; ended = 1; break;
     }
 }
@@ -120,6 +129,7 @@ static int show_keyboard(int user, int show, int preserve, int left)
         memset(buffer, 0, sizeof(buffer));
         memset(shown, 0, sizeof(shown));
     }
+    memcpy(opened, buffer, sizeof(opened));
     param.user = user;
     param.max_length = IME_MAX_TEXT;
     param.text = buffer;
@@ -210,6 +220,7 @@ void ime_clear_text(void)
 {
     memset(buffer, 0, sizeof(buffer));
     memset(shown, 0, sizeof(shown));
+    memset(opened, 0, sizeof(opened));
 }
 
 size_t ime_copy_text(char *text, size_t size)

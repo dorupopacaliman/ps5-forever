@@ -72,7 +72,7 @@ int main(void)
     assert(loads == 1 && param_inits == 1 && opens == 1);
     buffer[0] = 'h';
     buffer[1] = 'i';
-    schedule(EVENT_TEXT, EVENT_CLOSE);
+    schedule(EVENT_TEXT, EVENT_CONFIRM);
     assert(ime_poll(&edit));
     assert(!edit.erase && edit.length == 2 && edit.text[0] == 'h' && edit.text[1] == 'i');
     assert(edit.enter && closes == 1 && !ime_is_open());
@@ -88,8 +88,8 @@ int main(void)
     assert(!edit.enter && edit.cancel && closes == 2 && !ime_is_open());
 
     assert(!ime_show(77, 1) && ime_is_open());
-    schedule(EVENT_DONE, UINT32_MAX);
-    assert(ime_poll(&edit) && edit.enter);
+    schedule(EVENT_CONFIRM, UINT32_MAX);
+    assert(ime_poll(&edit) && edit.enter && !edit.cancel);
     assert(closes == 3 && !ime_is_open());
 
     assert(!ime_show(77, 1) && ime_is_open());
@@ -111,7 +111,7 @@ int main(void)
     buffer[1] = buffer[2] = 0;
     schedule(EVENT_TEXT, UINT32_MAX);
     assert(ime_poll(&edit) && edit.erase == 2 && !edit.length && !edit.enter);
-    schedule(EVENT_CLOSE, UINT32_MAX);
+    schedule(EVENT_CONFIRM, UINT32_MAX);
     assert(ime_poll(&edit) && edit.enter && closes == 5 && !ime_is_open());
 
     {
@@ -130,16 +130,34 @@ int main(void)
     assert(!ime_show(77, 1) && opened_x == 1480.0f);
     buffer[0] = 'a';
     buffer[1] = 'b';
-    schedule(EVENT_TEXT, EVENT_CLOSE);
+    schedule(EVENT_TEXT, EVENT_CONFIRM);
     assert(ime_poll(&edit) && edit.length == 2 && edit.enter);
     assert(!ime_resume(77, 1) && opened_x == 440.0f && buffer[1] == 'b');
     buffer[1] = 0;
-    schedule(EVENT_TEXT, EVENT_CLOSE);
+    schedule(EVENT_TEXT, EVENT_CONFIRM);
     assert(ime_poll(&edit) && edit.erase == 1 && !edit.length);
     assert(!ime_resume(77, 0) && opened_x == 1480.0f);
     buffer[0] = 0;
-    schedule(EVENT_TEXT, EVENT_CLOSE);
+    schedule(EVENT_TEXT, EVENT_CONFIRM);
     assert(ime_poll(&edit) && edit.erase == 1 && !edit.length && !ime_is_open());
+
+    /* Circle takes back what was typed since it opened, and never submits. */
+    assert(!ime_show_text(77, "ab"));
+    buffer[2] = 'c'; buffer[3] = 'd';
+    schedule(EVENT_TEXT, UINT32_MAX);
+    assert(ime_poll(&edit) && edit.length == 2);
+    schedule(EVENT_CANCEL, UINT32_MAX);
+    assert(ime_poll(&edit) && edit.cancel && !edit.enter && edit.erase == 2 && !edit.length && !ime_is_open());
+    assert(buffer[1] == 'b' && !buffer[2]);
+    /* It adds nothing: earlier text that was deleted stays deleted. */
+    assert(!ime_resume(77, 0));
+    buffer[1] = 'x';
+    schedule(EVENT_TEXT, EVENT_CANCEL);
+    assert(ime_poll(&edit) && edit.cancel && edit.erase == 1 && !edit.length);
+    /* Nothing typed: nothing but the close. */
+    assert(!ime_resume(77, 0));
+    schedule(EVENT_CANCEL, UINT32_MAX);
+    assert(ime_poll(&edit) && edit.cancel && !edit.enter && !edit.erase && !edit.length);
 
     puts("title IME confirm/cancel mapping: PASS");
     return 0;

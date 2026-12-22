@@ -70,7 +70,7 @@ its own sign-in token, so you stay signed in.
 | --- | --- |
 | **Options**, or **F12** on a keyboard | Opens the Forever menu (over Battle.net) |
 | **L2** | Escape in Battle.net (closes dialogs and dropdowns) |
-| **L3 + R3**, briefly | On-screen keyboard (in WoW it also opens when you select a text box with the controller) |
+| **L3 + R3**, briefly | On-screen keyboard (in WoW it also opens when you select a text box with the controller). **R2** confirms; **Circle** closes it and removes what you typed |
 | Hold **L3 + R3** | Voice-to-Text into WoW chat |
 | Touchpad, one finger | Moves the mouse; press to click or drag |
 | Touchpad, two-finger tap (or tap a second finger) | Right-click |
