@@ -13,7 +13,10 @@ changing either. Battle.net retains its pointer in all four combinations.
 | Controller | Touchpad mouse on (default) | Touchpad mouse off |
 | --- | --- | --- |
 | XInput | Mouse gestures and click | Touchpad corners send numpad 7, 9, 1, 3 |
-| DualSense | Mouse gestures and click, HID contacts suppressed | WoW receives the touchpad button and up to two contacts |
+| DualSense | Mouse gestures and click, HID contacts suppressed; a two-finger press is WoW's touchpad button | WoW receives the touchpad button and up to two contacts |
+
+WoW binds the touchpad button (PADBACK) to Focus UI. The PS5 keeps **Create**
+for its capture menu, so WoW never sees that button.
 
 The settings live in `C:\wineps5-mouse.txt` as `dualsense` and
 `touchpad_mouse`. Both default to on. A missing file or an older file with

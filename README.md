@@ -75,6 +75,7 @@ its own sign-in token, so you stay signed in.
 | Touchpad, one finger | Moves the mouse; press to click or drag |
 | Touchpad, two-finger tap (or tap a second finger) | Right-click |
 | Touchpad, two-finger swipe | Scrolls |
+| Touchpad, press with two fingers | WoW's own touchpad button: Focus UI (**DualSense** mode) |
 
 In WoW the controller uses WoW's own gamepad mode, on by default.
 
@@ -101,8 +102,9 @@ Open it over Battle.net with **Options** or **F12**. From it you can:
   try `/console GamePadBackend 1` and restart WoW, or switch to **XInput**
   in the menu before the next launch.
 - leave **Touchpad mouse in WoW** on for mouse gestures and clicks with
-  either controller mode. Turn it off to give WoW and add-ons both touch
-  contacts and the touchpad button in DualSense mode. Battle.net keeps its
+  either controller mode. Turn it off for add-ons that use the touchpad
+  themselves: in DualSense mode WoW and add-ons then get both touch
+  contacts and every touchpad press. Battle.net keeps its
   mouse controls either way. In XInput mode with the mouse off, a touchpad
   press holds numpad **7 / 9 / 1 / 3** for the
   top-left / top-right / bottom-left / bottom-right quarter, the keys Steam

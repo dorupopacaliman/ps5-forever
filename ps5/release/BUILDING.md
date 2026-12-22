@@ -110,14 +110,34 @@ In the game parent, Voice-to-Text is held on the debounced L3+R3 chord (40 ms
 release debounce). A release before 400 ms, timed to the physical release,
 opens the on-screen keyboard as before; holding 400 ms starts recording, and
 that release only finishes it. With voice off, every chord release opens the
-keyboard. The touchpad never defers: a press is an immediate left button.
+keyboard. The touchpad never defers: a press is an immediate left button,
+except that in DualSense mode a press with two fingers down is WoW's own
+touchpad button (PADBACK) and moves nothing. The PS5 keeps Create to itself.
 Without a press, two fingers scroll one wheel detent per 60 touch units of
 vertical travel (fingers moving up scroll down). A two-finger phase that ends
 within 250 ms without a press, a detent or more than 40 units of travel is a
 right click, sent when the first of the two fingers lifts: both fingers tapped
 together, or a second finger tapped beside one that moved the cursor and rests.
 Single-finger motion resumes 80 ms after such a tap and not at all in a touch
-that scrolled; a held press drags with any number of fingers.
+that scrolled; a held left press drags with any number of fingers.
+
+The cursor trails the finger by 8 touch units (about 0.25 mm), so the wobble of
+a resting finger moves nothing; klog reports the largest wobble absorbed as
+`title touch rest window_s=10 span=N`. WoW can warp the cursor to the middle of
+the screen on a click. If the cursor lands on the centre column within 400 ms
+of an unmoved left click, the game parent puts it back 50 ms after the release
+and logs `title cursor centred by the game`.
+
+Wine reports WoW's text input to the game parent through `wineTextInput`
+(`title text input source=N active=N` in klog: 1 the input context, 2 the IME's
+open status, 3 its position). Source 1 opens the PS5 keyboard within a second
+of a controller button, and closes it again only if it opened it. It is ignored
+until WoW has switched text input off once, during voice chat, and after any
+physical keyboard key.
+
+Unclear speech can make Whisper repeat the end of the English prompt ("gg,
+brb."). A preview that is only a piece of the prompt is dropped. A final one is
+decoded again without the prompt and kept only if half of its words return.
 
 The native game-parent present bridge draws a centred red-dot **Listening**
 cue only while the recording hold is active. It reuses the compositor's 5x7

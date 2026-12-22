@@ -334,9 +334,79 @@ void voice_clean_text(char *text, int latin)
     text[used] = 0;
 }
 
+static const char english[] = "LFG for the raid? Need a tank and a healer, then we pull. gg, brb.";
+
+/* The next word at or after *at and its length, or 0 at the end. */
+static size_t next_word(const char **at)
+{
+    const char *p = *at;
+    size_t length = 0;
+#define WORD_BYTE(c) (((c) >= 'a' && (c) <= 'z') || ((c) >= 'A' && (c) <= 'Z') || \
+                      ((c) >= '0' && (c) <= '9') || (c) == '\'' || (unsigned char)(c) >= 0x80)
+    while (*p && !WORD_BYTE(*p)) p++;
+    while (p[length] && WORD_BYTE(p[length])) length++;
+#undef WORD_BYTE
+    *at = p;
+    return length;
+}
+
+static int same_word(const char *a, size_t a_length, const char *b, size_t b_length)
+{
+    if (a_length != b_length) return 0;
+    for (size_t i = 0; i < a_length; i++)
+    {
+        char x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') x += 'a' - 'A';
+        if (y >= 'A' && y <= 'Z') y += 'a' - 'A';
+        if (x != y) return 0;
+    }
+    return 1;
+}
+
+int voice_prompt_echo(const char *prompt, const char *text)
+{
+    const char *start = prompt, *end;
+    size_t start_length;
+    if (!prompt || strncmp(prompt, english, sizeof(english) - 1)) return 0;
+    end = prompt + sizeof(english) - 1;
+    for (; (start_length = next_word(&start)) && start < end; start += start_length)
+    {
+        const char *hint = start, *said = text;
+        unsigned words = 0;
+        for (;;)
+        {
+            size_t said_length = next_word(&said), hint_length = next_word(&hint);
+            if (!said_length)
+            {
+                if (words >= 2) return 1;
+                break;
+            }
+            if (!same_word(said, said_length, hint, hint_length)) break;
+            said += said_length;
+            hint += hint_length;
+            words++;
+        }
+    }
+    return 0;
+}
+
+int voice_words_agree(const char *text, const char *other)
+{
+    unsigned words = 0, found = 0;
+    size_t length;
+    for (; (length = next_word(&text)); text += length)
+    {
+        const char *at = other;
+        size_t other_length;
+        words++;
+        for (; (other_length = next_word(&at)); at += other_length)
+            if (same_word(text, length, at, other_length)) { found++; break; }
+    }
+    return words && found * 2 >= words;
+}
+
 size_t voice_prompt(enum voice_language language, const char *words, char *out, size_t size)
 {
-    static const char english[] = "LFG for the raid? Need a tank and a healer, then we pull. gg, brb.";
     size_t used = 0, entries = 0;
     if (!out || !size) return 0;
     out[0] = 0;

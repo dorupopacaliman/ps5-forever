@@ -162,6 +162,7 @@ void input_poll(void (*handler)(const struct input_event *, void *), void *conte
 int ime_start(int id) { assert(id == 1); osk_calls++; return 0; }
 int ime_resume(int id) { assert(id == 1); osk_calls++; osk_open = 1; return 0; }
 int ime_is_open(void) { return osk_open; }
+int ime_show(int id, int show) { assert(id == 1); osk_calls++; osk_open = show; return 0; }
 int ime_poll(struct ime_edit *edit) { (void)edit; return 0; }
 int ime_show_text(int id, const char *text)
 {
@@ -481,7 +482,7 @@ static void test_voice_routing(void)
     expect_voice(PS5_DESKTOP_VOICE_ENTER_BEFORE, 0, "");
     pad.touches = 1; pad.touch_id = 4; pad.touch_x = pad.touch_y = 100;
     route_pad(&pad, now + 950000, NULL);
-    pad.touch_x = 110;
+    pad.touch_x = 118; /* 8 of the 18 units are the resting radius */
     route_pad(&pad, now + 951000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 20, 0, 0);
     pad.touches = 0;
@@ -627,7 +628,7 @@ static void test_voice_routing(void)
     pad.code = PAD_TOUCHPAD; route_pad(&pad, now + 2400000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 1, 0, 0, 0);
     pad.touch_x = 181; route_pad(&pad, now + 2500000, NULL);
-    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 162, 0, 0);
+    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 146, 0, 0); /* 81 units less the radius */
     pad.code = 0; pad.touches = 0; route_pad(&pad, now + 2501000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 0, 0, 0, 0);
     expect_no_input();
@@ -696,7 +697,7 @@ static void test_touchpad_gestures(void)
     pad.touches = 1; pad.touch_id = 10; pad.touch_x = 500; pad.touch_y = 400;
     route_pad(&pad, now + 600000, NULL);
     pad.touch_x = 560; route_pad(&pad, now + 650000, NULL);
-    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 120, 0, 0);
+    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 104, 0, 0); /* 8 units of rest radius */
     pad.touch_x = 600; route_pad(&pad, now + 1000000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 80, 0, 0);
     pad.touches = 2; pad.touch_x = 601;
@@ -710,7 +711,7 @@ static void test_touchpad_gestures(void)
     pad.touch_x = 610; route_pad(&pad, now + 1250000, NULL);
     expect_no_input();
     pad.touch_x = 620; route_pad(&pad, now + 1300000, NULL);
-    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 20, 0, 0);
+    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 4, 0, 0);
     /* A second-finger touch longer than a tap is not a click. */
     pad.touches = 2; route_pad(&pad, now + 1400000, NULL);
     pad.touches = 1; route_pad(&pad, now + 1400000 + TOUCH_TAP_US + 1, NULL);
@@ -758,8 +759,8 @@ static void test_touchpad_gestures(void)
 
     pad.touches = 1; pad.touch_id = 7; pad.touch_x = 500; pad.touch_y = 400;
     route_pad(&pad, now + 5000000, NULL);
-    pad.touch_x = 505; pad.touch_y = 390; route_pad(&pad, now + 5010000, NULL);
-    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 10, -20, 0);
+    pad.touch_x = 530; pad.touch_y = 360; route_pad(&pad, now + 5010000, NULL);
+    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 50, -68, 0); /* 42 of the 50 units, same direction */
     pad.touches = 0; route_pad(&pad, now + 5020000, NULL);
     expect_no_input();
 
@@ -768,51 +769,79 @@ static void test_touchpad_gestures(void)
     pad.code = PAD_TOUCHPAD; route_pad(&pad, now + 6000000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 1, 0, 0, 0);
     pad.touch_y = 300; route_pad(&pad, now + 6010000, NULL);
-    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 0, -200, 0);
+    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 0, -184, 0);
     pad.code = 0; route_pad(&pad, now + 6020000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 0, 0, 0, 0);
     pad.touches = 0; route_pad(&pad, now + 6030000, NULL);
     expect_no_input();
 
+    /* A resting finger wobbles without moving the cursor, in any direction
+     * and for as long as it rests. */
+    pad.touches = 1; pad.touch_id = 11; pad.touch_x = 500; pad.touch_y = 400;
+    route_pad(&pad, now + 7100000, NULL);
+    for (unsigned i = 0; i < 400; i++)
+    {
+        static const int wobble[8][2] = {{0,0},{5,0},{4,4},{0,-6},{-5,2},{-7,0},{3,-3},{0,7}};
+        pad.touch_x = 500 + wobble[i % 8][0]; pad.touch_y = 400 + wobble[i % 8][1];
+        route_pad(&pad, now + 7100000 + i * 2000, NULL);
+    }
+    expect_no_input();
+    assert(touch_rest.span == 13);
+    /* Slow movement still gets through one or two pixels at a time, and a
+     * long slide loses only the radius. */
+    int total = 0;
+    pad.touch_x = 500; pad.touch_y = 400; route_pad(&pad, now + 7950000, NULL);
+    for (unsigned i = 1; i <= 100; i++)
+    {
+        pad.touch_x = 500 + i; route_pad(&pad, now + 7950000 + i * 100, NULL);
+        if (!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)) continue;
+        assert(event.mouse.x > 0 && event.mouse.x <= 2 && !event.mouse.y);
+        total += event.mouse.x;
+    }
+    assert(total == 184);
+    pad.touches = 0; route_pad(&pad, now + 7970000, NULL);
+    expect_no_input();
+
     /* A press keeps every move already delivered, even the last few
      * pixels of a flick. Only switch wobble and release roll are held. */
-    pad.touches = 1; pad.touch_id = 11; pad.touch_x = 500; pad.touch_y = 400;
+    pad.touches = 1; pad.touch_id = 12; pad.touch_x = 500; pad.touch_y = 400;
     route_pad(&pad, now + 8000000, NULL);
-    pad.touch_x = 504; route_pad(&pad, now + 8100000, NULL);
+    pad.touch_x = 512; route_pad(&pad, now + 8100000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 8, 0, 0);
-    pad.touch_x = 508; pad.touch_y = 403; route_pad(&pad, now + 8130000, NULL);
-    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 8, 6, 0);
-    pad.touch_x = 512; pad.touch_y = 405; route_pad(&pad, now + 8160000, NULL);
-    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 8, 4, 0);
+    pad.touch_x = 516; route_pad(&pad, now + 8130000, NULL);
+    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 8, 0, 0);
     pad.touch_x = 514; pad.touch_y = 408;
     pad.code = PAD_TOUCHPAD; route_pad(&pad, now + 8170000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 1, 0, 0, 0);
     expect_no_input();
-    pad.touch_x = 530; pad.touch_y = 420; route_pad(&pad, now + 8200000, NULL);
+    pad.touch_x = 534; pad.touch_y = 420; route_pad(&pad, now + 8200000, NULL);
     expect_no_input();
     pad.touch_x = 520; pad.code = 0; route_pad(&pad, now + 8300000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 0, 0, 0, 0);
     expect_no_input();
     pad.touch_x = 540; route_pad(&pad, now + 8350000, NULL);
     expect_no_input();
+    /* The hold is over, but a finger settling again stays inside the radius. */
     pad.touch_x = 545; route_pad(&pad, now + 8300000 + TOUCH_RELEASE_HOLD_US, NULL);
+    expect_no_input();
+    pad.touch_x = 553; route_pad(&pad, now + 8400000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 10, 0, 0);
     /* Leaving the slop while pressed is a drag that starts there, not a jump. */
     pad.code = PAD_TOUCHPAD; route_pad(&pad, now + 9000000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 1, 0, 0, 0);
-    pad.touch_x = 560; route_pad(&pad, now + 9050000, NULL);
+    pad.touch_x = 577; route_pad(&pad, now + 9050000, NULL);
     expect_no_input();
-    pad.touch_x = 570; route_pad(&pad, now + 9060000, NULL);
-    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 20, 0, 0);
-    pad.touch_x = 590; route_pad(&pad, now + 9070000, NULL);
+    pad.touch_x = 590; route_pad(&pad, now + 9060000, NULL);
+    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 10, 0, 0);
+    pad.touch_x = 610; route_pad(&pad, now + 9070000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 40, 0, 0);
     /* Moving on right after the release is not held back. */
     pad.code = 0; route_pad(&pad, now + 9080000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 0, 0, 0, 0);
-    pad.touch_x = 630; route_pad(&pad, now + 9090000, NULL);
-    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 80, 0, 0);
+    pad.touch_x = 650; route_pad(&pad, now + 9090000, NULL);
+    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 64, 0, 0);
     /* A fast flick into a press is kept, not undone. */
-    pad.touch_x = 690; route_pad(&pad, now + 9500000, NULL);
+    pad.touch_x = 710; route_pad(&pad, now + 9500000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 120, 0, 0);
     pad.code = PAD_TOUCHPAD; route_pad(&pad, now + 9510000, NULL);
     expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 1, 0, 0, 0);
@@ -826,8 +855,8 @@ static void test_touchpad_gestures(void)
     for (unsigned i = 0; i < 4; i++)
     {
         uint64_t at = now + 9610000 + i * 45000;
-        pad.touch_x += 28; route_pad(&pad, at, NULL);
-        expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 56, 0, 0);
+        pad.touch_x += 40; route_pad(&pad, at, NULL);
+        expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 64, 0, 0);
         pad.code = PAD_TOUCHPAD; pad.touch_y += 4; route_pad(&pad, at + 5000, NULL);
         expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 1, 0, 0, 0);
         pad.code = 0; pad.touch_y -= 4; route_pad(&pad, at + 30000, NULL);
@@ -1066,6 +1095,119 @@ static void test_touchpad_mouse_off(void)
     voice_test_setting = NULL;
 }
 
+static int read_at(union ps5_title_input *event, int x, int y)
+{
+    return pw_title_read_input(event, sizeof(*event), x, y, PS5_DESKTOP_WIDTH, PS5_DESKTOP_HEIGHT);
+}
+
+/* WoW warps the cursor to the middle on some clicks. Only an unmoved click
+ * brings it back, once, after the button is up. */
+static void test_click_warp(void)
+{
+    union ps5_title_input event;
+    struct input_event click = {.kind = INPUT_MOUSE_BUTTON, .code = MOUSE_LEFT, .down = 1};
+    while (read_at(&event, 300, 200)) {}
+    for (unsigned moved = 0; moved < 2; moved++)
+    {
+        relative_motion(5, 0);
+        click.down = 1; on_input(&click, NULL);
+        assert(read_at(&event, 300, 200) && event.mouse.kind == (PS5_DESKTOP_MOUSE_MOVE | PS5_TITLE_MOUSE_RELATIVE));
+        assert(read_at(&event, 305, 200) && event.mouse.down);
+        assert(!read_at(&event, 305, 200));     /* home, before WoW sees the press */
+        assert(!read_at(&event, 960, 648));     /* warped; the button is still down */
+        if (moved) { relative_motion(3, 0); assert(read_at(&event, 960, 648)); }
+        click.down = 0; on_input(&click, NULL);
+        assert(read_at(&event, 960, 648) && !event.mouse.down);
+        assert(!read_at(&event, 960, 648));     /* WoW may still restore it itself */
+        if (click_watch.released) click_watch.released -= CLICK_WARP_SETTLE_US;
+        assert(read_at(&event, 960, 648) == !moved);
+        if (!moved) assert(event.header.type == PS5_DESKTOP_MOUSE && event.mouse.kind == PS5_DESKTOP_MOUSE_MOVE &&
+                           event.mouse.x == 305 && event.mouse.y == 200);
+        assert(!read_at(&event, 960, 648) && click_watch.state == CLICK_IDLE);
+    }
+    /* No warp, or a jump elsewhere: left alone, and the watch expires. */
+    click.down = 1; on_input(&click, NULL); assert(read_at(&event, 300, 200) && !read_at(&event, 300, 200));
+    click.down = 0; on_input(&click, NULL); assert(read_at(&event, 300, 200) && !read_at(&event, 1500, 900));
+    click_watch.released -= CLICK_WARP_WATCH_US + 1;
+    assert(!read_at(&event, 1500, 900) && click_watch.state == CLICK_IDLE);
+}
+
+/* A text box selected with the pad opens the keyboard, once per selection. */
+static void test_text_focus(void)
+{
+    struct input_event pad = {.kind = INPUT_PAD, .connected = 1, .code = PAD_TOUCHPAD,
+        .lx = 128, .ly = 128, .rx = 128, .ry = 128};
+    uint64_t now = input_now_us() + 1700000000;
+    int calls = osk_calls, saved_user = user;
+    user = 1; osk_open = 0; keyboard_typed = 0;
+    route_pad(&pad, now - 100000, NULL);
+    pad.code = 0; route_pad(&pad, now - 50000, NULL);
+    pw_title_text_input(1, 1); text_focus_tick(now);       /* start-up default, never off yet */
+    assert(osk_calls == calls && !osk_open);
+    pw_title_text_input(0, 1); text_focus_tick(now + 2000000);
+    pw_title_text_input(1, 1); text_focus_tick(now + 2000000); /* nobody pressed anything */
+    assert(osk_calls == calls && !osk_open);
+    pw_title_text_input(0, 1); text_focus_tick(now + 2000000);
+    now += 3000000;
+    pad.code = PAD_TOUCHPAD; route_pad(&pad, now, NULL);
+    pad.code = 0; route_pad(&pad, now + 100000, NULL);     /* a click selects the box */
+    pw_title_text_input(1, 2); text_focus_tick(now + 140000); /* other signals are only logged */
+    assert(osk_calls == calls && !osk_open);
+    pw_title_text_input(1, 1); text_focus_tick(now + 150000);
+    assert(osk_calls == calls + 1 && osk_open);
+    osk_open = 0;                                          /* the player closes it */
+    pw_title_text_input(1, 1); text_focus_tick(now + 160000); /* still the same box */
+    assert(osk_calls == calls + 1);
+    pw_title_text_input(0, 1); pw_title_text_input(1, 1);        /* straight to another box */
+    text_focus_tick(now + 200000);
+    assert(osk_calls == calls + 2 && osk_open);
+    pw_title_text_input(0, 1); text_focus_tick(now + 300000); /* the box went away */
+    assert(osk_calls == calls + 3 && !osk_open);
+    /* One opened with L3 + R3 is not ours to close. */
+    osk_open = 1; pw_title_text_input(1, 1); text_focus_tick(now + 310000);
+    pw_title_text_input(0, 1); text_focus_tick(now + 320000);
+    assert(osk_calls == calls + 3 && osk_open);
+    osk_open = 0;
+    /* Neither voice chat nor somebody typing on a real keyboard wants it. */
+    voice_chat_open = 1; pw_title_text_input(1, 1); text_focus_tick(now + 330000);
+    voice_chat_open = 0; pw_title_text_input(0, 1); text_focus_tick(now + 340000);
+    keyboard_typed = 1; pw_title_text_input(1, 1); text_focus_tick(now + 350000);
+    keyboard_typed = 0; pw_title_text_input(0, 1); text_focus_tick(now + 360000);
+    assert(osk_calls == calls + 3 && !osk_open);
+    union ps5_title_input event;
+    while (pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)) {}
+    osk_calls = calls; user = saved_user;
+}
+
+/* DualSense with the touchpad mouse on: a two-finger press is WoW's. */
+static void test_game_press(void)
+{
+    struct input_event pad = {.kind = INPUT_PAD, .connected = 1, .lx = 128, .ly = 128, .rx = 128, .ry = 128,
+        .touches = 2, .touch_id = 40, .touch_x = 500, .touch_y = 400, .touch2_id = 41, .touch2_x = 900, .touch2_y = 400};
+    uint8_t input[64];
+    uint64_t now = input_now_us() + 1800000000;
+    assert(dualsense && touchpad_mouse && !osk_open);
+    route_pad(&pad, now, NULL);
+    pad.code = PAD_TOUCHPAD; route_pad(&pad, now + 10000, NULL);
+    assert(!pw_pad_exchange(input, NULL) && input[10] == 2 && input[33] == 128 && input[37] == 128);
+    /* It stays WoW's when a finger lifts or slides, and moves nothing. */
+    pad.touches = 1; pad.touch_x = 700; route_pad(&pad, now + 20000, NULL);
+    pad.touch_x = 800; route_pad(&pad, now + 30000, NULL);
+    assert(!pw_pad_exchange(input, NULL) && input[10] == 2);
+    pad.code = 0; route_pad(&pad, now + 40000, NULL);
+    assert(!pw_pad_exchange(input, NULL) && !input[10]);
+    pad.touches = 0; route_pad(&pad, now + 50000, NULL);
+    expect_no_input();
+    /* One finger is still a click, also when a second lands during it. */
+    pad.touches = 1; pad.touch_id = 42; pad.code = PAD_TOUCHPAD; route_pad(&pad, now + 900000, NULL);
+    expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 1, 0, 0, 0);
+    pad.touches = 2; route_pad(&pad, now + 910000, NULL);
+    assert(!pw_pad_exchange(input, NULL) && !input[10]);
+    pad.touches = 0; pad.code = 0; route_pad(&pad, now + 920000, NULL);
+    expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 0, 0, 0, 0);
+    expect_no_input();
+}
+
 static void test_dualsense(void)
 {
     struct wine_ps5_gamepad_state state;
@@ -1087,6 +1229,8 @@ static void test_dualsense(void)
     mode_result = 0;
     gamepad_update(&sample, sample.code);
     assert(!pw_pad_exchange(input, NULL) && !input[10] && input[33] == 128 && input[37] == 128);
+    osk_open = 0;
+    test_game_press();
     usb_sequence = 0;
     mouse_test_setting = "dualsense=on touchpad_mouse=off";
     assert(pw_title_input_start() == EAGAIN && pw_dualsense_enabled() && !touchpad_mouse);
@@ -1381,7 +1525,7 @@ int main(void)
         route_pad(&device, now + 3, NULL);
         assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
         assert(event.mouse.kind == (PS5_DESKTOP_MOUSE_MOVE | PS5_TITLE_MOUSE_RELATIVE));
-        assert(event.mouse.x == 80 && !event.mouse.y);
+        assert(event.mouse.x == 64 && !event.mouse.y);
         device.touches = 0;
         route_pad(&device, now + 4, NULL);
         assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
@@ -1391,11 +1535,11 @@ int main(void)
         device.touch_id = 2; device.touch_x = 100; device.touch_y = 100;
         route_pad(&device, now + 6, NULL); /* Replacement finger also rebases. */
         assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
-        device.touch_x -= 7; device.touch_y += 3;
+        device.touch_x -= 70; device.touch_y += 30;
         route_pad(&device, now + 7, NULL);
         assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
         assert(event.mouse.kind == (PS5_DESKTOP_MOUSE_MOVE | PS5_TITLE_MOUSE_RELATIVE));
-        assert(event.mouse.x == -14 && event.mouse.y == 6);
+        assert(event.mouse.x == -126 && event.mouse.y == 53);
         route_pad(&device, now + 8, NULL); /* Replaying the cached sample must not move. */
         assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
         device.code = PAD_CROSS; device.touches = 0;
@@ -1413,7 +1557,7 @@ int main(void)
         route_pad(&device, now + 11, NULL);
         assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
         assert(event.mouse.kind == (PS5_DESKTOP_MOUSE_MOVE | PS5_TITLE_MOUSE_RELATIVE));
-        assert(event.mouse.x == 80 && event.mouse.y == -40);
+        assert(event.mouse.x == 65 && event.mouse.y == -33);
         device.touches = 0; device.code = PAD_CROSS;
         route_pad(&device, now + 12, NULL);
         assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0) && !event.mouse.down);
@@ -1422,11 +1566,11 @@ int main(void)
         device.touches = 1; device.touch_id = 3; device.touch_x = 500; device.touch_y = 500;
         route_pad(&device, now + 1000001, NULL);
         assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
-        device.touch_x += 2; device.touch_y += 4;
+        device.touch_x += 20; device.touch_y += 40;
         route_pad(&device, now + 1000002, NULL);
         assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
         assert(event.mouse.kind == (PS5_DESKTOP_MOUSE_MOVE | PS5_TITLE_MOUSE_RELATIVE));
-        assert(event.mouse.x == 4 && event.mouse.y == 8); /* Also relative outside XInput mode. */
+        assert(event.mouse.x == 32 && event.mouse.y == 65); /* Also relative outside XInput mode. */
         device.touches = 0;
         pw_title_get_gamepad(0, &state, 1);
         lease = atomic_load(&gamepad_poll_us);
@@ -1508,6 +1652,8 @@ int main(void)
     test_voice_routing();
     test_touchpad_gestures();
     test_touchpad_mouse_off();
+    test_click_warp();
+    test_text_focus();
     test_dualsense();
     puts("runtime GPU input queue/routing/XInput/IME: PASS");
     return 0;
