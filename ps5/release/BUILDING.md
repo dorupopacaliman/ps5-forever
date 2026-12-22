@@ -5,8 +5,9 @@ No console, shared SDK, remote RADV build, prefix, installed game, or Mac build
 output is used. The only network inputs during the build are pinned tool and
 source downloads; source repositories are supplied by the caller.
 
-See [DualSense testing and freeze diagnostics](virtual-dualsense-notes.md) for
-controller routing, known issues and console verification steps.
+See [DualSense in WoW](virtual-dualsense-notes.md) for controller routing, known
+issues and console verification steps, and [WoW freezes and the voice chat
+crash](freeze-notes.md) for diagnosing a freeze or crash.
 
 ## Source layout and command
 
