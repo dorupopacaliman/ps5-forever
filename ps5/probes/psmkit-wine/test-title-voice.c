@@ -103,16 +103,22 @@ static void pending(void)
         voice_pending_update(&state, 0, 0, 0);
     }
     voice_pending_begin(&state);
-    for (unsigned i = 1; i <= 7; i++)
+    static const char *const channels[] = {"/y", "/p", "/raid", "/i", "/g", "/r",
+        "/1", "/2", "/3", "/4", "/5", "/s", "/y"};
+    for (unsigned i = 0; i < 13; i++)
     {
         struct voice_pending_result out = voice_pending_update(&state, PAD_R1 | PAD_UP, 0, 0);
-        assert(out.consumed == PAD_R1 && out.count == 4 && state.active && state.prefix == i % 7);
+        assert(out.consumed == PAD_R1 && out.count == 4 && state.active &&
+            !strcmp(voice_prefix(state.prefix), channels[i]));
         assert(out.actions[0] == VOICE_ESCAPE && out.actions[1] == VOICE_ENTER &&
             out.actions[2] == VOICE_PREFIX && out.actions[3] == VOICE_RETYPE);
         voice_pending_update(&state, 0, 0, 0);
     }
     voice_pending_update(&state, PAD_L1, 0, 0);
-    assert(state.prefix == 6 && !strcmp(voice_prefix(state.prefix), "/r"));
+    assert(!strcmp(voice_prefix(state.prefix), "/s"));
+    voice_pending_update(&state, 0, 0, 0);
+    voice_pending_update(&state, PAD_L1, 0, 0);
+    assert(!strcmp(voice_prefix(state.prefix), "/5"));
     voice_pending_update(&state, 0, 1, 0);
     assert(!state.active);
     voice_pending_begin(&state);
@@ -121,13 +127,30 @@ static void pending(void)
     voice_pending_listen(&state);
     voice_pending_update(&state, 0, 0, 0);
     struct voice_pending_result out = voice_pending_update(&state, PAD_L1 | PAD_CROSS, 0, 0);
-    assert(out.consumed == PAD_L1 && out.count == 4 && state.prefix == 6);
+    assert(out.consumed == PAD_L1 && out.count == 4 && !strcmp(voice_prefix(state.prefix), "/5"));
     voice_pending_begin(&state);
     out = voice_pending_update(&state, PAD_L1, 0, 0);
-    assert(!out.count && out.consumed == PAD_L1 && state.prefix == 6);
+    assert(!out.count && out.consumed == PAD_L1 && !strcmp(voice_prefix(state.prefix), "/5"));
     voice_pending_update(&state, 0, 0, 0);
     voice_pending_listen(&state);
-    assert(!state.prefix && !state.active);
+    assert(!state.prefix && !state.active); /* Selected, but never sent. */
+    voice_pending_sent(&state, NULL);
+    assert(!state.sent);
+    voice_pending_update(&state, PAD_R1, 0, 0);
+    voice_pending_sent(&state, NULL);
+    voice_pending_end(&state);
+    voice_pending_update(&state, 0, 0, 0);
+    voice_pending_listen(&state);
+    assert(!strcmp(voice_prefix(state.prefix), "/y")); /* The next recording starts there... */
+    voice_pending_update(&state, PAD_R1, 0, 0);
+    assert(!strcmp(voice_prefix(state.prefix), "/p")); /* ...and the first press moves on. */
+    voice_pending_update(&state, 0, 0, 0);
+    voice_pending_listen(&state);
+    assert(!strcmp(voice_prefix(state.prefix), "/y"));
+    voice_pending_sent(&state, "/raid pull in 5"); /* Edited by hand. */
+    assert(!strcmp(voice_prefix(state.sent), "/raid"));
+    voice_pending_sent(&state, "/ra pull"); voice_pending_sent(&state, "hello"); voice_pending_sent(&state, "");
+    assert(!strcmp(voice_prefix(state.sent), "/raid"));
     voice_pending_end(&state);
     assert(!voice_pending_update(&state, PAD_R1, 0, 0).consumed);
 }

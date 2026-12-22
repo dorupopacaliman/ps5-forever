@@ -1103,6 +1103,12 @@ static void voice_tick(uint64_t now)
         }
         else if (voice_control == VOICE_CONTROL_SEND || voice_control == VOICE_CONTROL_CANCEL)
         {
+            if (voice_control == VOICE_CONTROL_SEND)
+            {
+                char text[VOICE_TEXT_BYTES];
+                if (voice_ime) voice_utf8(voice_target, voice_target_length, text, sizeof(text));
+                voice_pending_sent(&voice_pending, voice_ime ? text : NULL);
+            }
             voice_chat_open = voice_final = voice_ime = 0;
             voice_typed_length = voice_target_length = 0;
         }
@@ -1192,7 +1198,8 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
             (voice_chat_open ? PS5_DESKTOP_VOICE_ESCAPE_BEFORE : 0);
         voice_chat_open = 1;
         voice_ime = voice_final = voice_dirty = 0;
-        voice_retype = 0;
+        /* Open on the last sent channel right away, before any text. */
+        voice_retype = voice_pending.prefix != 0;
         voice_control = VOICE_CONTROL_NONE;
         voice_typed_length = voice_target_length = 0;
         pw_voice_start();

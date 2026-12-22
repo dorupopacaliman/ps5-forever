@@ -80,8 +80,10 @@ In WoW the controller uses WoW's own gamepad mode, on by default.
 
 **Voice-to-Text:** hold L3 + R3 and speak into the DualSense microphone. A red
 **Listening** panel shows while it records. Use **L1/R1** to change the channel
-(**/s /p /i /g /raid /r**) while speaking, while waiting for the text, or
-before sending. Short messages appear after you release the sticks. Once the
+while speaking, while waiting for the text, or before sending: Say, Yell,
+Party, Raid, Instance, Guild, Reply, then channels 1 to 5 (General, Trade...).
+The next recording starts on the channel you last sent to. Reply stays as
+"/r" text if nobody has whispered you yet. Short messages appear after you release the sticks. Once the
 text is ready, **Cross** sends, **Circle** cancels, and **Square** opens the
 keyboard to edit. The DualSense **Mute** button stops it from typing.
 To help it spell names, list them in `C:\Forever\voice-words.txt` (one per line

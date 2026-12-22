@@ -375,19 +375,34 @@ size_t voice_prompt(enum voice_language language, const char *words, char *out, 
 void voice_pending_listen(struct voice_pending *state)
 {
     state->listening = 1;
-    state->active = state->prefix = 0;
+    state->active = 0;
+    state->prefix = state->sent;
 }
 void voice_pending_begin(struct voice_pending *state)
 {
-    if (!state->listening) state->prefix = 0;
+    if (!state->listening) state->prefix = state->sent;
     state->listening = 0;
     state->active = 1;
 }
 void voice_pending_end(struct voice_pending *state) { state->active = state->listening = 0; }
-const char *voice_prefix(unsigned index)
+/* Say, Yell, Party, Raid, Instance, Guild, Reply, then the numbered channels.
+ * WoW leaves /r as plain text until someone has whispered, so keep it away
+ * from the ends, where one press from Say would reach it. */
+static const char *const prefixes[] = {"", "/s", "/y", "/p", "/raid", "/i", "/g", "/r",
+    "/1", "/2", "/3", "/4", "/5"};
+#define PREFIX_COUNT (sizeof(prefixes) / sizeof(*prefixes))
+const char *voice_prefix(unsigned index) { return prefixes[index % PREFIX_COUNT]; }
+void voice_pending_sent(struct voice_pending *state, const char *text)
 {
-    static const char *const prefixes[] = {"", "/s", "/p", "/i", "/g", "/raid", "/r"};
-    return prefixes[index % 7];
+    if (text)
+    {
+        /* A hand-written command or target is not one of these channels. */
+        if (*text != '/') return;
+        size_t length = strcspn(text, " ");
+        for (unsigned i = 1; i < PREFIX_COUNT; i++)
+            if (strlen(prefixes[i]) == length && !memcmp(prefixes[i], text, length)) state->sent = i;
+    }
+    else if (state->prefix) state->sent = state->prefix;
 }
 struct voice_pending_result voice_pending_update(struct voice_pending *state, unsigned buttons,
     int keyboard, int new_hold)
@@ -410,7 +425,10 @@ struct voice_pending_result voice_pending_update(struct voice_pending *state, un
     else if (bit & PAD_SQUARE) { out.actions[out.count++] = VOICE_EDIT; state->active = 0; }
     else
     {
-        state->prefix = (state->prefix + ((bit & PAD_R1) ? 1 : 6)) % 7;
+        /* Without a selection WoW is normally on Say: step away from it, so
+         * the first press always changes the channel. */
+        const unsigned channels = PREFIX_COUNT - 1, current = state->prefix ? state->prefix - 1 : 0;
+        state->prefix = 1 + (current + ((bit & PAD_R1) ? 1 : channels - 1)) % channels;
         out.actions[out.count++] = VOICE_ESCAPE;
         out.actions[out.count++] = VOICE_ENTER;
         out.actions[out.count++] = VOICE_PREFIX;

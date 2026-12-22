@@ -528,7 +528,7 @@ static void test_voice_routing(void)
     assert(!voice_finishes && pw_title_voice_overlay());
     assert(voice_pending.swallowed == PAD_R1 && !voice_pending.active);
     voice_tick(now + 1000000);
-    expect_voice(PS5_DESKTOP_VOICE_ESCAPE_BEFORE | PS5_DESKTOP_VOICE_ENTER_BEFORE, 0, "/s helloworld");
+    expect_voice(PS5_DESKTOP_VOICE_ESCAPE_BEFORE | PS5_DESKTOP_VOICE_ENTER_BEFORE, 0, "/y helloworld");
     pad.code = 0; route_pad(&pad, now + 1020000, NULL);
     route_pad(&pad, now + 1040000, NULL);
     assert(voice_finishes == 1);
@@ -547,23 +547,23 @@ static void test_voice_routing(void)
     route_pad(&pad, now + 1041100, NULL);
     voice_tick(now + 1041100);
     expect_voice(PS5_DESKTOP_VOICE_ESCAPE_BEFORE | PS5_DESKTOP_VOICE_ENTER_BEFORE, 0, "/p help");
-    assert(voice_pending.active && voice_pending.prefix == 2);
+    assert(voice_pending.active && !strcmp(voice_prefix(voice_pending.prefix), "/p"));
     route_pad(&pad, now + 1041200, NULL);
     voice_tick(now + 1041200);
     expect_no_input();
     assert(!pw_title_voice_overlay()); /* Pending text is never a visible cue. */
     pad.code = PAD_L1; route_pad(&pad, now + 1042000, NULL);
     voice_tick(now + 1042000);
-    expect_voice(PS5_DESKTOP_VOICE_ESCAPE_BEFORE | PS5_DESKTOP_VOICE_ENTER_BEFORE, 0, "/s help");
+    expect_voice(PS5_DESKTOP_VOICE_ESCAPE_BEFORE | PS5_DESKTOP_VOICE_ENTER_BEFORE, 0, "/y help");
     ime_show_result = -1;
     pad.code = PAD_SQUARE; route_pad(&pad, now + 1043000, NULL);
     voice_tick(now + 1043000);
-    assert(!voice_ime && !osk_open && voice_pending.active && voice_pending.prefix == 1);
+    assert(!voice_ime && !osk_open && voice_pending.active && !strcmp(voice_prefix(voice_pending.prefix), "/y"));
     pad.code = 0; route_pad(&pad, now + 1043100, NULL);
     ime_show_result = 0;
     pad.code = PAD_SQUARE; route_pad(&pad, now + 1043200, NULL);
     voice_tick(now + 1043200);
-    assert(voice_ime && osk_open && !strcmp(ime_initial_text, "/s help"));
+    assert(voice_ime && osk_open && !strcmp(ime_initial_text, "/y help"));
     struct ime_edit capacity_edit = {.length = VOICE_TEXT_UNITS};
     memset(ime_initial_text, 'a', VOICE_TEXT_UNITS);
     assert(!pw_title_voice_overlay());
@@ -575,10 +575,10 @@ static void test_voice_routing(void)
     route_ime(&capacity_edit); voice_tick(now + 1043400);
     expect_voice(0, 2, "\xf0\x9f\x98\x80");
     assert(voice_typed_length == VOICE_TEXT_UNITS && voice_typed[511] == 0xde00);
-    strcpy(ime_initial_text, "/s help");
+    strcpy(ime_initial_text, "/y help");
     route_ime(&capacity_edit); voice_tick(now + 1043500);
-    expect_voice(0, 511, "/s help");
-    strcpy(ime_initial_text, "/s hel!");
+    expect_voice(0, 511, "/y help");
+    strcpy(ime_initial_text, "/y hel!");
     struct ime_edit edit = {.erase = 1, .length = 1, .text = {'!'}, .enter = 1};
     route_ime(&edit); voice_tick(now + 1044000);
     expect_voice(PS5_DESKTOP_VOICE_ENTER_AFTER, 1, "!");
@@ -590,7 +590,7 @@ static void test_voice_routing(void)
      * before the initial Enter, or leak a held shoulder after cancellation. */
     pad.code |= PAD_L1;
     route_pad(&pad, now + 1600000, NULL); voice_tick(now + 1600000);
-    expect_voice(PS5_DESKTOP_VOICE_ENTER_BEFORE, 0, "/r ");
+    expect_voice(PS5_DESKTOP_VOICE_ENTER_BEFORE, 0, "/s "); /* Back from the sent /y. */
     voice_result = (struct pw_voice_result){.final = 1, .muted = 1};
     voice_result_ready = 1; voice_tick(now + 1601000);
     expect_voice(PS5_DESKTOP_VOICE_ESCAPE_AFTER, 0, "");
@@ -603,7 +603,8 @@ static void test_voice_routing(void)
      * Escape is allowed to clobber the user's text, including queued edits. */
     pad.code = chord; route_pad(&pad, now + 1800000, NULL);
     route_pad(&pad, now + 2200000, NULL); voice_tick(now + 2200000);
-    expect_voice(PS5_DESKTOP_VOICE_ENTER_BEFORE, 0, "");
+    /* A cancelled /s does not replace the last sent channel. */
+    expect_voice(PS5_DESKTOP_VOICE_ENTER_BEFORE, 0, "/y ");
     voice_result = (struct pw_voice_result){.text = "hello"};
     voice_result_ready = 1; voice_tick(now + 2201000);
     assert(voice_count == 1);
