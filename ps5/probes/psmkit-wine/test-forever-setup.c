@@ -1047,10 +1047,10 @@ static int apply_wow(const char *preset, const char *config, const char *expecte
 {
     static char output[4096], again[4096];
     size_t size = 0, size_again = 0;
-    const int changed = forever_wow_apply(preset, strlen(preset), config, strlen(config), output, sizeof(output), &size);
+    const int changed = forever_wow_apply(preset, strlen(preset), config, strlen(config), 0, output, sizeof(output), &size);
     assert(changed >= 0 && size == strlen(expected) && !memcmp(output, expected, size));
     /* What it wrote needs no further change, so a start normally writes nothing. */
-    assert(!forever_wow_apply(preset, strlen(preset), output, size, again, sizeof(again), &size_again));
+    assert(!forever_wow_apply(preset, strlen(preset), output, size, 0, again, sizeof(again), &size_again));
     assert(size_again == size && !memcmp(again, output, size));
     return changed;
 }
@@ -1079,9 +1079,9 @@ static void test_wow_settings(void)
                      "SET GxApi \"D3D12\"\r\nSET mine \"1\"\r\nSET RenderScale \"0.5\"\r\n"
                      "SET gxMonitor \"Main Screen\"\r\n") == 2);
     assert(apply_wow(preset, "", same) == 3);
-    assert(forever_wow_apply(preset, strlen(preset), "SET a \"\0\"\n", 10, output, sizeof(output), &size) == -EINVAL);
+    assert(forever_wow_apply(preset, strlen(preset), "SET a \"\0\"\n", 10, 0, output, sizeof(output), &size) == -EINVAL);
     for (size_t capacity = 0; capacity < strlen(same); capacity++)
-        assert(forever_wow_apply(preset, strlen(preset), "SET GxApi \"auto\"\n", 17, output, capacity, &size) == -EFBIG);
+        assert(forever_wow_apply(preset, strlen(preset), "SET GxApi \"auto\"\n", 17, 0, output, capacity, &size) == -EFBIG);
 
     /* The real preset: only graphics go back. The player's picture, sound,
      * controls and accessibility stay, whether changed or left out by WoW. */
@@ -1102,19 +1102,25 @@ static void test_wow_settings(void)
             assert((end = memchr(line, '\n', (size_t)(real + bytes - line))));
             settings += forever_wow_setting(line, (size_t)(end - line), &setting);
         }
-        graphics = forever_wow_apply(real, (size_t)bytes, player, strlen(player), result, sizeof(result), &size);
+        graphics = forever_wow_apply(real, (size_t)bytes, player, strlen(player), 0, result, sizeof(result), &size);
         assert(size > strlen(player) && !memcmp(result, player, strlen(player)));
-        assert(graphics == forever_wow_apply(real, (size_t)bytes, "", 0, empty, sizeof(empty), &size));
+        assert(graphics == forever_wow_apply(real, (size_t)bytes, "", 0, 0, empty, sizeof(empty), &size));
         /* Changed the preset? A setting that is not about graphics belongs in
          * forever_wow_setting_kept and in the list above. */
         assert(settings == 116 && graphics == 98);
+        /* A reset puts all of them back, except WoW's own version. */
+        assert(forever_wow_apply(real, (size_t)bytes, player, strlen(player), 1, result, sizeof(result), &size) == 115);
+        result[size] = 0;
+        assert(strstr(result, "SET Brightness \"50\"\n") && strstr(result, "SET HDROutput \"1\"\n") &&
+               strstr(result, "SET GamePadEnable \"1\"\n") && strstr(result, "SET videoOptionsVersion \"99\"\n"));
+        assert(!forever_wow_apply(real, (size_t)bytes, result, size, 1, empty, sizeof(empty), &size));
     }
 
     path(share, "settings/share");
     path(prefix, "settings/prefix");
-    assert(forever_apply_wow_config(share, prefix) == -ENOENT); /* no preset */
+    assert(forever_apply_wow_config(share, prefix, 0) == -ENOENT); /* no preset */
     put("settings/share/Config.wtf", preset);
-    assert(forever_apply_wow_config(share, prefix) == 0); /* no WoW */
+    assert(forever_apply_wow_config(share, prefix, 0) == 0); /* no WoW */
     for (unsigned i = 0; i < 3; i++)
     {
         snprintf(relative, sizeof(relative), "settings/prefix/drive_c/Program Files (x86)/World of Warcraft/%s/%s", files[i],
@@ -1122,17 +1128,17 @@ static void test_wow_settings(void)
         put(relative, "MZ");
     }
 #define WOW_SETTINGS(folder) "settings/prefix/drive_c/Program Files (x86)/World of Warcraft/" folder "/WTF/Config.wtf"
-    assert(forever_apply_wow_config(share, prefix) == 0); /* installing the preset is the other function's */
+    assert(forever_apply_wow_config(share, prefix, 0) == 0); /* installing the preset is the other function's */
     /* A file too large to be WoW's is reported and left alone, not the others. */
     memset(large, 'x', sizeof(large) - 1);
     put(WOW_SETTINGS("_forever_"), "SET GxApi \"auto\"\n");
     put(WOW_SETTINGS("_retail_"), large);
     put(WOW_SETTINGS("_classic_beta_"), "SET GxApi \"auto\"\n");
-    assert(forever_apply_wow_config(share, prefix) == -EFBIG);
+    assert(forever_apply_wow_config(share, prefix, 0) == -EFBIG);
     assert(text_is(WOW_SETTINGS("_forever_"), same) && text_is(WOW_SETTINGS("_classic_beta_"), same));
     put(WOW_SETTINGS("_retail_"), "SET GxApi \"auto\"\n");
-    assert(forever_apply_wow_config(share, prefix) == 3 && text_is(WOW_SETTINGS("_retail_"), same));
-    assert(forever_apply_wow_config(share, prefix) == 0);
+    assert(forever_apply_wow_config(share, prefix, 0) == 3 && text_is(WOW_SETTINGS("_retail_"), same));
+    assert(forever_apply_wow_config(share, prefix, 0) == 0);
 #undef WOW_SETTINGS
 }
 

@@ -591,6 +591,7 @@ static uint32_t mouse_button(uint32_t code)
 #define KEY_LEFT 0x50u
 #define KEY_DOWN 0x51u
 #define KEY_UP 0x52u
+static uint64_t menu_page_shown_at;
 static void render_menu(void);
 static int physical_input_neutral(void);
 static void close_menu(void);
@@ -628,6 +629,7 @@ static void on_pointer(const struct pointer_event *event, void *context)
         {
             if (event->code == MOUSE_LEFT)
             {
+                if (forever_menu_click_guarded(&menu, now_us() - menu_page_shown_at)) return;
                 pointer_position(&x, &y);
                 apply_menu_result(forever_menu_click_line(&menu, compositor_menu_line_at(x, y)));
             }
@@ -972,7 +974,13 @@ static void menu_diag_dump(void)
 
 static void render_menu(void)
 {
+    static enum forever_menu_page shown = FOREVER_MENU_CLOSED;
     char text[FOREVER_MENU_TEXT_BYTES];
+    if (menu.page != shown)
+    {
+        shown = menu.page;
+        menu_page_shown_at = now_us();
+    }
     forever_menu_render(&menu, text, sizeof(text));
     compositor_menu(text);
 }
@@ -1146,6 +1154,22 @@ static void apply_menu_result(struct forever_menu_result result)
         else
             snprintf(status, sizeof(status), "Could not start the operation (error %d).", -error);
         forever_menu_notice(&menu, status);
+        render_menu();
+        return;
+    }
+    if (result.command == FOREVER_MENU_COMMAND_RESET_SETTINGS)
+    {
+        struct forever_menu_values values = menu.values;
+        error = forever_title_menu_action(result.command, 0);
+        /* Also after an error: show what the files say now. */
+        forever_title_menu_load(&values);
+        menu.values = values;
+        pointer_set_invert_scroll(values.invert_scroll);
+        if (error)
+            snprintf(status, sizeof(status), "Could not reset every setting (error %d). Try again.", -error);
+        else
+            snprintf(status, sizeof(status), "All settings are back to the defaults.");
+        forever_menu_status(&menu, status);
         render_menu();
         return;
     }

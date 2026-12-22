@@ -586,7 +586,9 @@ The Config.wtf preset is the only app-supplied channel-local file. It is copied
 where a channel has none. `forever_apply_wow_config` puts its graphics values
 back into an existing one at every start; `forever_wow_setting_kept` lists the
 settings that are not graphics and stay the player's. Failing at that is logged,
-never fatal.
+never fatal. The menu's "Reset all settings" (`forever_menu_reset_settings`)
+puts all of them back except `videoOptionsVersion`, and writes the menu's own
+`wineps5-*.txt` files anew; it leaves `wineps5-tune.txt` alone.
 
 The combined private test build `allwow-a344643a.zip` rendered Retail
 (`_retail_/Wow.exe`) through direct selection at 90 fps. An unavailable `_ptr_`

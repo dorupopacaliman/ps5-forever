@@ -25,10 +25,11 @@
 #define FOREVER_MENU_LINE_PROXIMITY_VOICE 9
 #define FOREVER_MENU_LINE_DUALSENSE 10
 #define FOREVER_MENU_LINE_ADDONS 11
-#define FOREVER_MENU_LINE_REINSTALL 13
-#define FOREVER_MENU_LINE_UNINSTALL 14
-#define FOREVER_MENU_LINE_CLOSE 16
-#define FOREVER_MENU_LINE_EXIT 17
+#define FOREVER_MENU_LINE_RESET_SETTINGS 13
+#define FOREVER_MENU_LINE_REINSTALL 14
+#define FOREVER_MENU_LINE_UNINSTALL 15
+#define FOREVER_MENU_LINE_CLOSE 17
+#define FOREVER_MENU_LINE_EXIT 18
 #define FOREVER_MENU_LINE_CANCEL 7
 #define FOREVER_MENU_LINE_CONFIRM 8
 #define FOREVER_MENU_LINE_ADDON_TABS 2
@@ -39,6 +40,7 @@ enum forever_menu_page
 {
     FOREVER_MENU_CLOSED,
     FOREVER_MENU_MAIN,
+    FOREVER_MENU_CONFIRM_RESET_SETTINGS,
     FOREVER_MENU_CONFIRM_REINSTALL,
     FOREVER_MENU_CONFIRM_UNINSTALL,
     FOREVER_MENU_CONFIRM_EXIT,
@@ -60,6 +62,7 @@ enum forever_menu_item
     FOREVER_MENU_VOICE_LANGUAGE,
     FOREVER_MENU_DUALSENSE,
     FOREVER_MENU_ADDONS,
+    FOREVER_MENU_RESET_SETTINGS,
     FOREVER_MENU_REINSTALL,
     FOREVER_MENU_UNINSTALL,
     FOREVER_MENU_CLOSE,
@@ -96,6 +99,7 @@ enum forever_menu_command
     FOREVER_MENU_COMMAND_SET_VOICE_LANGUAGE,
     FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE,
     FOREVER_MENU_COMMAND_SET_DUALSENSE,
+    FOREVER_MENU_COMMAND_RESET_SETTINGS,
 };
 
 enum forever_frame_generation
@@ -238,6 +242,10 @@ void forever_menu_addon_error(struct forever_menu_state *menu, const char *text)
 int forever_menu_addon_pause(struct forever_menu_state *menu, const char *text);
 struct forever_menu_result forever_menu_back(struct forever_menu_state *menu);
 struct forever_menu_result forever_menu_click_line(struct forever_menu_state *menu, int line);
+/* Longer than a double click, whose second half must not answer the question
+ * that the first one opened: Confirm can appear right under the pointer. */
+#define FOREVER_MENU_CLICK_GUARD_US 700000
+int forever_menu_click_guarded(const struct forever_menu_state *menu, unsigned long long shown_us);
 void forever_menu_commit(struct forever_menu_state *menu, enum forever_menu_command command, int enabled);
 void forever_menu_status(struct forever_menu_state *menu, const char *text);
 int forever_menu_find_set_query(struct forever_menu_state *menu, const char *query);

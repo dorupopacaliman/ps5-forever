@@ -1942,9 +1942,9 @@ static int pw_forever_start(void)
     }
 
     /* WoW also runs with the settings it has: never stop over these. */
-    result = forever_apply_wow_config(FOREVER_APP_SHARE, FOREVER_PREFIX);
+    result = forever_apply_wow_config(FOREVER_APP_SHARE, FOREVER_PREFIX, 0);
     if (forever_permission_error(result) && !pw_forever_restart_broker(FOREVER_PREFIX))
-        result = forever_apply_wow_config(FOREVER_APP_SHARE, FOREVER_PREFIX);
+        result = forever_apply_wow_config(FOREVER_APP_SHARE, FOREVER_PREFIX, 0);
     io_log("forever: WoW settings %s=%d", result < 0 ? "error" : "reapplied", result < 0 ? -result : result);
     return 0;
 }
@@ -2978,6 +2978,12 @@ int forever_title_menu_action(enum forever_menu_command command, int enabled)
                "/wineps5-hdr-output.txt value=hdr=%s result=%d",
                enabled ? "on" : "off", result);
 #endif
+        return result;
+    case FOREVER_MENU_COMMAND_RESET_SETTINGS:
+        result = forever_menu_reset_settings(FOREVER_DRIVE_C, FOREVER_APP_SHARE, FOREVER_PREFIX);
+        io_log("forever: all settings reset result=%d", result);
+        permission_message = forever_setting_permission_message(result);
+        if (permission_message) forever_say(permission_message);
         return result;
     case FOREVER_MENU_COMMAND_REINSTALL:
     case FOREVER_MENU_COMMAND_UNINSTALL:

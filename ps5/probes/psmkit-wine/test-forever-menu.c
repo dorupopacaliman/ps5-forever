@@ -994,6 +994,105 @@ static void test_hdr_config(void)
     assert(forever_menu_hdr_runtime_enabled(flag)); /* existing HDR-on profile is the fallback */
 }
 
+static void test_reset_settings(void)
+{
+#define RESET_WOW(folder, file) "reset/prefix/drive_c/Program Files (x86)/World of Warcraft/" folder "/" file
+    char share[512], prefix[512], drive_c[512], paths[5][1024];
+    static const char *const names[] = {"wineps5-fg.txt", "wineps5-hdr-output.txt", "wineps5-hud.txt",
+                                        "wineps5-mouse.txt", "wineps5-voice.txt"};
+    struct forever_menu_values values;
+    int english, pad, touchpad;
+    make_path(share, sizeof(share), "reset/share");
+    make_path(prefix, sizeof(prefix), "reset/prefix");
+    make_path(drive_c, sizeof(drive_c), "reset/prefix/drive_c");
+    for (unsigned i = 0; i < 5; i++) snprintf(paths[i], sizeof(paths[i]), "%s/%s", drive_c, names[i]);
+    put("reset/share/Config.wtf", "SET RenderScale \"0.5\"\nSET Brightness \"50\"\nSET HDROutput \"1\"\n");
+    put(RESET_WOW("_forever_", "Wow.exe"), "MZ");
+    put(RESET_WOW("_retail_", "Wow.exe"), "MZ"); /* has no settings yet */
+    put(RESET_WOW("_forever_", "WTF/Config.wtf"),
+        "SET uiScale \"0.9\"\nSET HDROutput \"0\"\nSET Brightness \"60\"\nSET RenderScale \"1\"\n");
+    /* Everything changed, one file damaged and one with a value set by hand. */
+    put("reset/prefix/drive_c/wineps5-fg.txt", "fg=off fg=on mult=4\n");
+    put("reset/prefix/drive_c/wineps5-hdr-output.txt", "hdr=off\n");
+    put("reset/prefix/drive_c/wineps5-hud.txt", "hud=on pos=br scale=4\n");
+    put("reset/prefix/drive_c/wineps5-mouse.txt", "invert_scroll=off\ndualsense=off\ntouchpad_mouse=off\n");
+    put("reset/prefix/drive_c/wineps5-voice.txt", "voice=on\nvoice_language=en\n");
+    put("reset/prefix/drive_c/wineps5-tune.txt", "log=on\n");
+    for (unsigned pass = 0; pass < 2; pass++) /* again changes nothing */
+    {
+        assert(!forever_menu_reset_settings(drive_c, share, prefix));
+        assert(!forever_menu_read_settings(paths[0], paths[1], paths[2], paths[3], paths[4], &values.frame_generation,
+                                           &values.hdr, &values.hud, &values.invert_scroll, &values.voice));
+        assert(!forever_menu_read_voice_language(paths[4], &english));
+        assert(!forever_menu_read_switch(paths[3], "dualsense", 0, &pad));
+        assert(!forever_menu_read_switch(paths[3], "touchpad_mouse", 0, &touchpad));
+        assert(values.frame_generation == FOREVER_FG_ON && values.hdr && !values.hud && values.invert_scroll &&
+               !values.voice && !english && pad && touchpad);
+        assert(text_is("reset/prefix/drive_c/wineps5-fg.txt", FOREVER_FG_DEFAULT));
+        assert(text_is("reset/prefix/drive_c/wineps5-hud.txt", FOREVER_HUD_DEFAULT));
+        assert(text_is("reset/prefix/drive_c/wineps5-tune.txt", "log=on\n"));
+        assert(text_is(RESET_WOW("_forever_", "WTF/Config.wtf"),
+                       "SET uiScale \"0.9\"\nSET HDROutput \"1\"\nSET Brightness \"50\"\nSET RenderScale \"0.5\"\n"));
+        assert(text_is(RESET_WOW("_retail_", "WTF/Config.wtf"),
+                       "SET RenderScale \"0.5\"\nSET Brightness \"50\"\nSET HDROutput \"1\"\n"));
+    }
+    /* What cannot be written is reported, and the rest is still reset. */
+    put("reset/prefix/drive_c/wineps5-hud.txt", "hud=on\n");
+    assert(!unlink(paths[0]) && !mkdir(paths[0], 0755));
+    assert(forever_menu_reset_settings(drive_c, share, prefix) < 0);
+    assert(text_is("reset/prefix/drive_c/wineps5-hud.txt", FOREVER_HUD_DEFAULT));
+#undef RESET_WOW
+}
+
+static void test_reset_menu(void)
+{
+    static struct forever_menu_state menu;
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 1, 0, 1, 1};
+    char text[FOREVER_MENU_TEXT_BYTES];
+    unsigned line = 0;
+    forever_menu_init(&menu);
+    forever_menu_open(&menu, &values);
+    forever_menu_render(&menu, text, sizeof(text));
+    assert(strstr(text, "Reset all settings...\n"));
+    for (const char *at = text; at < strstr(text, "Reset all settings..."); at++) line += *at == '\n';
+    assert(line == FOREVER_MENU_LINE_RESET_SETTINGS && FOREVER_MENU_LINE_REINSTALL == line + 1);
+    assert(!forever_menu_click_guarded(&menu, 0)); /* only questions are guarded */
+
+    /* Pressing the row, and pressing it twice, changes nothing. */
+    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_RESET_SETTINGS).command == FOREVER_MENU_COMMAND_NONE);
+    assert(menu.page == FOREVER_MENU_CONFIRM_RESET_SETTINGS && !menu.confirmation_selected);
+    forever_menu_render(&menu, text, sizeof(text));
+    assert(strstr(text, "Reset all settings?") && strstr(text, "This cannot be undone.") &&
+           strstr(text, "Voice-to-Text turns off") && strstr(text, "> Cancel\n") && strstr(text, "  Reset all settings\n"));
+    line = 0;
+    for (const char *at = text; at < strstr(text, "> Cancel"); at++) line += *at == '\n';
+    assert(line == FOREVER_MENU_LINE_CANCEL);
+    assert(forever_menu_click_guarded(&menu, 0) && forever_menu_click_guarded(&menu, 500000)); /* a double click */
+    assert(!forever_menu_click_guarded(&menu, FOREVER_MENU_CLICK_GUARD_US));
+    assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_NONE);
+    assert(menu.page == FOREVER_MENU_MAIN && menu.selected == FOREVER_MENU_RESET_SETTINGS);
+
+    /* Back also leaves, with Confirm chosen; the next question starts on Cancel. */
+    forever_menu_select(&menu);
+    forever_menu_move(&menu, 1);
+    assert(menu.confirmation_selected);
+    assert(forever_menu_back(&menu).command == FOREVER_MENU_COMMAND_NONE);
+    assert(menu.page == FOREVER_MENU_MAIN && menu.selected == FOREVER_MENU_RESET_SETTINGS);
+    forever_menu_select(&menu);
+    assert(!menu.confirmation_selected);
+
+    /* Only moving to Confirm and pressing it, or clicking it, resets. */
+    forever_menu_move(&menu, 1);
+    assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_RESET_SETTINGS);
+    assert(menu.page == FOREVER_MENU_MAIN && menu.selected == FOREVER_MENU_RESET_SETTINGS);
+    forever_menu_select(&menu);
+    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_CONFIRM).command == FOREVER_MENU_COMMAND_RESET_SETTINGS);
+
+    menu.voice_downloading = 1; /* like every setting, waits for the model download */
+    forever_menu_click_line(&menu, FOREVER_MENU_LINE_RESET_SETTINGS);
+    assert(menu.page == FOREVER_MENU_MAIN);
+}
+
 static void test_deletion_scope(void)
 {
     char prefix[512], path[1024];
@@ -1465,6 +1564,7 @@ static void test_wago_menu(void)
 int main(void)
 {
     test_voice_language_menu();
+    test_reset_menu();
     char command[320];
     snprintf(root, sizeof(root), "/tmp/forever-menu-test-%ld", (long)getpid());
     test_key_rewrite();
@@ -1475,6 +1575,7 @@ int main(void)
     test_touchpad_mouse_menu();
     test_voice_menu();
     test_hdr_config();
+    test_reset_settings();
     test_deletion_scope();
     test_state_machine();
     test_exit_menu();

@@ -556,6 +556,29 @@ static void test_menu_overlay(void)
     check(image[(size_t)panel.top * DISPLAY_WIDTH + panel.left - 1] == BACKGROUND,
           "menu drawing changes nothing outside its panel");
     write_menu_preview();
+    menu.selected = FOREVER_MENU_RESET_SETTINGS;
+    forever_menu_status(&menu, FOREVER_MENU_VOICE_UPDATE_TEXT);
+    forever_menu_render(&menu, text, sizeof(text));
+    compositor_menu(text);
+    compositor_compose();
+    check(menu_rect.top >= 0 && menu_rect.bottom <= DISPLAY_HEIGHT,
+          "main menu with its longest message fits on screen");
+    write_addon_preview("reset-settings-row");
+    forever_menu_status(&menu, "");
+    assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_NONE);
+    forever_menu_render(&menu, text, sizeof(text));
+    compositor_menu(text);
+    compositor_compose();
+    check(compositor_menu_text_supported(text) && compositor_menu_title_fits() &&
+          menu_rect.top >= 0 && menu_rect.bottom <= DISPLAY_HEIGHT,
+          "Reset all settings question fits on screen");
+    for (unsigned i = 0; i < menu_line_count; i++)
+        check(menu_lines[i].rows == 1, "every line of the Reset question fits the panel");
+    check(compositor_menu_line_bounds(FOREVER_MENU_LINE_CANCEL, &cancel) &&
+          image[(size_t)(cancel.top + 2) * DISPLAY_WIDTH + cancel.left + 2] == MENU_SELECTION,
+          "Reset question highlights Cancel by default");
+    write_addon_preview("reset-settings-question");
+    forever_menu_back(&menu);
     menu.selected = FOREVER_MENU_EXIT;
     forever_menu_render(&menu, text, sizeof(text));
     compositor_menu(text);
