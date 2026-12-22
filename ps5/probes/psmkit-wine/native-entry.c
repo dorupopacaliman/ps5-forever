@@ -1711,8 +1711,7 @@ static int pw_forever_sync_managed(void)
 /* Every start, before Wine: put the user's data in /data/forever (moving an
  * older in-app prefix there once), write default settings files the user does
  * not have yet, bring the prefix files the app owns up to this version, and
- * put WoW's preset Config.wtf in place or its values back into the one there
- * is. 0 to continue, -1 to stop. */
+ * install WoW's preset Config.wtf once. 0 to continue, -1 to stop. */
 static int pw_forever_start(void)
 {
     static const char *const legacy[] = {
@@ -1940,12 +1939,6 @@ static int pw_forever_start(void)
         forever_say(message);
         return -1;
     }
-
-    /* WoW also runs with the settings it has: never stop over these. */
-    result = forever_apply_wow_config(FOREVER_APP_SHARE, FOREVER_PREFIX, 0);
-    if (forever_permission_error(result) && !pw_forever_restart_broker(FOREVER_PREFIX))
-        result = forever_apply_wow_config(FOREVER_APP_SHARE, FOREVER_PREFIX, 0);
-    io_log("forever: WoW settings %s=%d", result < 0 ? "error" : "reapplied", result < 0 ? -result : result);
     return 0;
 }
 

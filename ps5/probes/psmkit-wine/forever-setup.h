@@ -952,33 +952,14 @@ static inline int forever_wow_setting_is(const struct forever_wow_setting *setti
 {
     return setting->name_size == size && !strncasecmp(setting->name, name, size);
 }
-/* The preset only starts these off, for a WoW without settings: after that they
- * are the player's (picture, sound, controls, accessibility), the menu's (its
- * switch sets HDROutput) or WoW's own notes. All others are graphics. Only the
- * menu's "Reset all settings" puts these back too. */
-static inline int forever_wow_setting_kept(const struct forever_wow_setting *setting, int reset)
-{
-    static const char *const names[] = {
-        "HDROutput", "HDRFactor", "Gamma", "Brightness", "Contrast",
-        "Sound_OutputDriverName", "Sound_EnableErrorSpeech",
-        "GamePadEnable", "InputDeviceInterfaceStyle", "GamepadDisableTooltips", "GamePadOverlapMouseMs", "mouseSpeed",
-        "showPhotosensitivityWarning", "showScreenNarrationDialog", "accessibilityScreenNarrationEnabled",
-        "hasSelectedExperiencePreset", "hideFastLoginLoadingScreen",
-    };
-    if (forever_wow_setting_is(setting, "videoOptionsVersion", 19)) return 1; /* never a player's choice */
-    if (reset) return 0;
-    for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++)
-        if (forever_wow_setting_is(setting, names[i], strlen(names[i]))) return 1;
-    return 0;
-}
-
-/* config with the preset's graphics settings, or all on reset: changed where they differ, added
- * where they are missing (WoW leaves out what equals its own default), every
- * other byte as it was. Returns the number of settings changed or added. */
+/* config with the preset's values: changed where they differ, added where they
+ * are missing (WoW leaves out what equals its own default), every other byte as
+ * it was. videoOptionsVersion stays: WoW counts its own changes in it. Returns
+ * the number of settings changed or added. */
 #define FOREVER_WOW_CONFIG_BYTES 65536
 #define FOREVER_WOW_PRESET_SETTINGS 256
 static inline int forever_wow_apply(const char *preset, size_t preset_size, const char *config, size_t config_size,
-                                    int reset, char *output, size_t capacity, size_t *output_size)
+                                    char *output, size_t capacity, size_t *output_size)
 {
     unsigned char seen[FOREVER_WOW_PRESET_SETTINGS] = {0};
     const char *newline = memchr(config, '\n', config_size);
@@ -1000,7 +981,7 @@ static inline int forever_wow_apply(const char *preset, size_t preset_size, cons
         for (end = start; end < config_size && config[end] != '\n'; ++end) ;
         const size_t size = end - start;
         if (end < config_size) ++end;
-        if (forever_wow_setting(line, size, &mine) && !forever_wow_setting_kept(&mine, reset))
+        if (forever_wow_setting(line, size, &mine) && !forever_wow_setting_is(&mine, "videoOptionsVersion", 19))
         {
             unsigned index = 0;
             for (size_t from = 0, to; from < preset_size; from = to + 1)
@@ -1028,7 +1009,7 @@ static inline int forever_wow_apply(const char *preset, size_t preset_size, cons
         for (to = from; to < preset_size && preset[to] != '\n'; ++to) ;
         if (!forever_wow_setting(preset + from, to - from, &wanted)) continue;
         if (index >= FOREVER_WOW_PRESET_SETTINGS) return -E2BIG;
-        if (seen[index++] || forever_wow_setting_kept(&wanted, reset)) continue;
+        if (seen[index++] || forever_wow_setting_is(&wanted, "videoOptionsVersion", 19)) continue;
         if (used && output[used - 1] != '\n') FOREVER_WOW_PUT(crlf ? "\r\n" : "\n", crlf ? 2 : 1);
         FOREVER_WOW_PUT("SET ", 4);
         FOREVER_WOW_PUT(wanted.name, wanted.name_size);
@@ -1043,9 +1024,7 @@ static inline int forever_wow_apply(const char *preset, size_t preset_size, cons
     return changed;
 }
 
-/* Before every start of WoW, so that everyone plays with the graphics settings
- * that are tested here. Changes made to them in WoW last until then. */
-struct forever_wow_apply_context { const char *preset; size_t preset_size; int reset, changed, error; };
+struct forever_wow_apply_context { const char *preset; size_t preset_size; int changed, error; };
 static inline int forever_wow_apply_visit(const struct wow_channel *channel, void *opaque)
 {
     static char config[FOREVER_WOW_CONFIG_BYTES], output[FOREVER_WOW_CONFIG_BYTES + 16384];
@@ -1060,7 +1039,7 @@ static inline int forever_wow_apply_visit(const struct wow_channel *channel, voi
     if (read_size == -ENOENT) return 0; /* forever_install_wow_config's */
     if (read_size < 0) { result = (int)read_size; goto done; }
     result = forever_wow_apply(context->preset, context->preset_size, config, (size_t)read_size,
-                               context->reset, output, sizeof(output), &size);
+                               output, sizeof(output), &size);
     if (result > 0)
     {
         const int error = forever_write_file(path, output, size);
@@ -1072,11 +1051,13 @@ done:
     if (result < 0 && !context->error) context->error = result;
     return 0;
 }
-/* The settings changed in all installed versions, or the first error. */
-static inline int forever_apply_wow_config(const char *share, const char *prefix, int reset)
+/* Only the menu's "Reset all settings" does this: players may change anything,
+ * also for a PS5 Pro. The settings changed in all installed versions, or the
+ * first error. */
+static inline int forever_apply_wow_config(const char *share, const char *prefix)
 {
     static char preset[16384];
-    struct forever_wow_apply_context context = {preset, 0, reset, 0, 0};
+    struct forever_wow_apply_context context = {preset, 0, 0, 0};
     char source[WOW_PATH_BYTES];
     ssize_t size;
     int error = wow_join(source, sizeof(source), share, "Config.wtf");
