@@ -32,8 +32,9 @@ size_t ime_copy_text(char *text, size_t size);
 void ime_clear_text(void);
 /* Opens the keyboard, or closes it when it is open (the pad's L3+R3). */
 int ime_start(int user);
-/* GPU shortcut: open again with the last inline text for corrections. */
-int ime_resume(int user);
+/* In the game: open again with the last inline text for corrections, on the
+ * left half of the screen or the right. */
+int ime_resume(int user, int left);
 int ime_is_open(void);
 /* Each frame, on the thread that called ime_start: runs the keyboard and
  * fills edit; nonzero when there is something to send. */

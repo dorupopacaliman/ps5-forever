@@ -1156,6 +1156,16 @@ vibration:
     vibration_tick(now);
 }
 
+/* Away from the cursor, which is usually on the text box. */
+static int keyboard_open(void)
+{
+    int x;
+    pthread_mutex_lock(&input_lock);
+    x = cursor_x;
+    pthread_mutex_unlock(&input_lock);
+    return ime_resume(user, x >= PS5_DESKTOP_WIDTH / 2);
+}
+
 /* WoW enables Windows' IME on its window while one of its text boxes has the
  * focus; Wine passes that on from its own thread. A box selected with the pad
  * opens the PS5 keyboard. Voice chat opens WoW's chat box itself, and nobody
@@ -1197,7 +1207,7 @@ static void text_focus_tick(void)
     if (atomic_load(&text_focus_managed) && user >= 0 && !ime_is_open() && !keyboard_typed &&
         !voice_chat_open && !voice_pending.active && voice_hold.phase == VOICE_IDLE &&
         pad_changed_at && selected <= pad_changed_at + TEXT_FOCUS_PRESS_US)
-        text_keyboard = !ime_show(user, 1);
+        text_keyboard = !keyboard_open();
 }
 
 /* Keypad 7, 9, 1, 3 (HID usages): top left, top right, bottom left, bottom right. */
@@ -1308,7 +1318,7 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
     if (chord_released && voice.ended != VOICE_RECORDING)
     {
         io_log("title pad chord action=osk");
-        if (user >= 0) ime_resume(user);
+        if (user >= 0) keyboard_open();
     }
     buttons = gamepad_chord(event->code & ~voice_pending.swallowed, now);
     if (!event->connected)

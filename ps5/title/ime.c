@@ -93,7 +93,7 @@ static int load(void)
     return 0;
 }
 
-static int show_keyboard(int user, int show, int preserve)
+static int show_keyboard(int user, int show, int preserve, int left)
 {
     struct ime_param param;
     int r;
@@ -123,9 +123,10 @@ static int show_keyboard(int user, int show, int preserve)
     param.user = user;
     param.max_length = IME_MAX_TEXT;
     param.text = buffer;
-    /* Right of the centre, beside Battle.net's centred login window; centre
-     * alignment is where the panel was seen (probe run imeinline-4). */
-    param.x = 1480.0f;
+    /* Right of the centre, beside Battle.net's centred login window, or as
+     * far to the left; centre alignment is where the panel was seen (probe
+     * run imeinline-4). */
+    param.x = left ? 440.0f : 1480.0f;
     param.y = 540.0f;
     param.halign = 1;
     param.valign = 1;
@@ -141,7 +142,7 @@ static int show_keyboard(int user, int show, int preserve)
 
 int ime_show(int user, int show)
 {
-    return show_keyboard(user, show, 0);
+    return show_keyboard(user, show, 0, 0);
 }
 
 static size_t utf8_to_utf16(const char *input, uint16_t *output, size_t capacity)
@@ -202,7 +203,7 @@ int ime_show_text(int user, const char *text)
     length = utf8_to_utf16(text, buffer, IME_MAX_TEXT);
     buffer[length] = 0;
     memcpy(shown, buffer, sizeof(shown));
-    return show_keyboard(user, 1, 1);
+    return show_keyboard(user, 1, 1, 0);
 }
 
 void ime_clear_text(void)
@@ -258,9 +259,9 @@ size_t ime_copy_text(char *text, size_t size)
     return used;
 }
 
-int ime_resume(int user)
+int ime_resume(int user, int left)
 {
-    return show_keyboard(user, 1, 1);
+    return show_keyboard(user, 1, 1, left);
 }
 
 int ime_is_open(void)
