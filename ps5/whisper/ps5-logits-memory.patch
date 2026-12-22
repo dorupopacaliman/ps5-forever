@@ -1,0 +1,12 @@
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -3562,7 +3562,8 @@
+         WHISPER_LOG_INFO("%s: ANEForge encoder loaded\n", __func__);
+     }
+ 
+-    state->logits.reserve(ctx->vocab.n_vocab * ctx->model.hparams.n_text_ctx);
++    // state->logits grows to what a prompt needs: room for all of n_text_ctx
++    // is 89 MiB, and on the PS5 reserved memory is really taken
+ 
+     state->batch = whisper_batch_init(ctx->model.hparams.n_text_ctx, WHISPER_MAX_DECODERS);
+ 

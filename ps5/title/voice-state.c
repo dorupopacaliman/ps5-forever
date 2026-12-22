@@ -112,6 +112,11 @@ unsigned voice_max_tokens(size_t samples)
     size_t seconds = samples / 16000 + !!(samples % 16000);
     return seconds >= 21 ? 224 : (unsigned)(16 + 10 * seconds);
 }
+int voice_model_unload(uint64_t idle_us, uint64_t free_bytes)
+{
+    if (free_bytes < VOICE_MODEL_LOW_BYTES) return 1;
+    return idle_us >= (free_bytes < VOICE_MODEL_SHORT_BYTES ? VOICE_MODEL_SHORT_IDLE_US : VOICE_MODEL_IDLE_US);
+}
 int voice_pcm_nonzero(const int16_t *samples, size_t count)
 {
     for (size_t i = 0; i < count; i++) if (samples[i]) return 1;

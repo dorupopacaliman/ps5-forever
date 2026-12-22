@@ -33,7 +33,7 @@ TITLE_DESKTOP := ../../title/main.c ../../title/hub.c ../../title/compositor.c \
 	../../title/input.c ../../title/pointer.c ../../title/ime.c
 TITLE_VOICE := ../../title/voice.cpp ../../title/voice.h ../../title/voice-state.c \
 	../../title/voice-state.h ../../title/stubs/libSceAudioIn_stub.c
-TITLE_VOICE += ../../title/voice-model.h forever-download.h
+TITLE_VOICE += ../../title/voice-model.h ../../title/voice-file.h forever-download.h
 TITLE_VOICE += ../../title/voice-transcribe.cpp ../../title/voice-transcribe.h
 TITLE_VOICE += ../../title/voice-overlay-raster.c ../../title/voice-overlay-raster.h \
 	../../title/voice-overlay-vulkan.c ../../title/voice-overlay-vulkan.h ../../title/bitmap-font.h
@@ -401,7 +401,7 @@ $(HOST_OUT)/test-title-ime: test-title-ime.c ../../title/ime.c ../../title/ime.h
 	mkdir -p $(HOST_OUT)
 	$(HOST_CC) -std=gnu11 -O2 -g -Wall -Wextra -Werror $< -o $@
 
-$(HOST_OUT)/test-title-voice: test-title-voice.c ../../title/voice-state.c ../../title/voice-state.h ../../title/input.h \
+$(HOST_OUT)/test-title-voice: test-title-voice.c ../../title/voice-state.c ../../title/voice-state.h ../../title/voice-file.h ../../title/input.h \
 		forever-menu-settings.h forever-setup.h $(PREFIX_INIT_HEADER) ../../title/forever-menu.h
 	mkdir -p $(HOST_OUT)
 	$(HOST_CC) -std=gnu11 -O2 -g -Wall -Wextra -Werror $(PREFIX_INIT_INCLUDES) test-title-voice.c ../../title/voice-state.c -o $@

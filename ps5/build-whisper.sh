@@ -80,6 +80,7 @@ while IFS=$'\t' read -r name commit sha url; do
 done <<< "$pins"
 patch --batch --fuzz=0 -p1 -d "$work/src/ggml-0.26.0" < "$here/whisper/ps5-buffer-limits.patch"
 patch --batch --fuzz=0 -p1 -d "$work/src/whisper.cpp-1.9.5" < "$here/whisper/reuse-language-encoder.patch"
+patch --batch --fuzz=0 -p1 -d "$work/src/whisper.cpp-1.9.5" < "$here/whisper/ps5-logits-memory.patch"
 ln -s "$spirv_headers" "$work/obj/include-shim/spirv/unified1"
 cmake -S "$here/whisper" -B "$work/obj" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$here/whisper/toolchain.cmake" \
