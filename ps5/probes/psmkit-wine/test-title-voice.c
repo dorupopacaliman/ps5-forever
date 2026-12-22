@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../../title/voice-state.h"
+#include "../../title/voice-file.h"
 #include "../../title/input.h"
 
 static void holds(void)
@@ -354,8 +355,48 @@ static void prompt_echo(void)
     assert(voice_words_agree("gg, brb.", "GG, be right back.") && voice_words_agree("Need a tank", "need a tank!"));
     assert(!voice_words_agree("gg, brb.", "Thank you.") && !voice_words_agree("gg, brb.", "") && !voice_words_agree("", "gg"));
 }
+static void model_memory(void)
+{
+    const uint64_t gib = UINT64_C(1) << 30, second = 1000000;
+    /* Low, or unknown: at once. Short: after half a minute. Plenty: after five. */
+    assert(voice_model_unload(0, 0) && voice_model_unload(0, gib - 1) && !voice_model_unload(0, gib));
+    assert(!voice_model_unload(30 * second - 1, 2 * gib - 1) && voice_model_unload(30 * second, 2 * gib - 1));
+    assert(!voice_model_unload(300 * second - 1, 2 * gib) && voice_model_unload(300 * second, 2 * gib));
+}
+static void model_file(void)
+{
+    /* Sizes around the buffer and the piece, over a file that ends inside one. */
+    static unsigned char all[9 * 1024 * 1024 + 4321], out[sizeof(all) + 64];
+    static const size_t sizes[] = {4, 1, 1u << 20, 4, (1u << 20) - 1, 3, (4u << 20) + 5, 77};
+    for (size_t i = 0; i < sizeof(all); i++) all[i] = (unsigned char)(i * 2654435761u >> 24);
+    char path[] = "/tmp/forever-voice-file-XXXXXX";
+    const int fd = mkstemp(path);
+    assert(fd >= 0 && write(fd, all, sizeof(all)) == (ssize_t)sizeof(all) && !close(fd));
+    struct voice_file file;
+    assert(voice_file_open(&file, path));
+    size_t at = 0;
+    for (unsigned i = 0; at < sizeof(all); i++)
+    {
+        const size_t size = sizes[i % 8], want = size < sizeof(all) - at ? size : sizeof(all) - at;
+        memset(out, 0xa5, size);
+        assert(voice_file_read(&file, out, size) == want && !memcmp(out, all + at, want));
+        for (size_t k = want; k < size; k++) assert(!out[k]);
+        /* As std::ios::eofbit: only once a read asked for more than there was. */
+        assert(file.ended == (want < size));
+        at += want;
+    }
+    assert(voice_file_read(&file, out, 8) == 0 && file.ended && file.calls < 40);
+    voice_file_close(&file); voice_file_close(&file); /* whisper closes it too */
+    /* The end reached exactly is not yet past it. */
+    assert(voice_file_open(&file, path) && voice_file_read(&file, out, sizeof(all)) == sizeof(all) && !file.ended);
+    assert(!memcmp(out, all, sizeof(all)) && voice_file_read(&file, out, 1) == 0 && file.ended);
+    voice_file_close(&file);
+    assert(!unlink(path) && !voice_file_open(&file, path) && !file.buffer);
+}
+
 int main(void)
 {
+    model_memory(); model_file();
     prompt_echo();
     holds(); pending(); text();
     assert(!voice_setting_enabled(NULL) && !voice_setting_enabled("") && !voice_setting_enabled("voice=off"));

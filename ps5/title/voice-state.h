@@ -46,6 +46,15 @@ enum voice_language voice_setting_language(const char *text);
 unsigned voice_audio_ctx(size_t samples);
 unsigned voice_max_tokens(size_t samples);
 int voice_pcm_nonzero(const int16_t *samples, size_t count);
+/* Whether to give back the memory of a model nobody is speaking to. WoW and
+ * the graphics driver draw on the same pool, and WoW hangs when it runs out:
+ * the less is free, the sooner. A crowd coming into view can take 1.5 GiB in
+ * seconds. free_bytes 0 (unknown) counts as low. */
+#define VOICE_MODEL_IDLE_US UINT64_C(300000000)
+#define VOICE_MODEL_SHORT_IDLE_US UINT64_C(30000000)
+#define VOICE_MODEL_SHORT_BYTES (UINT64_C(2) << 30)
+#define VOICE_MODEL_LOW_BYTES (UINT64_C(1) << 30)
+int voice_model_unload(uint64_t idle_us, uint64_t free_bytes);
 /* Only matching words from successive previews of this hold reach chat.
  * The final transcript always replaces the draft independently. */
 struct voice_preview { char previous[VOICE_TEXT_BYTES]; size_t shown; };

@@ -1,6 +1,17 @@
 --- a/src/ggml-backend.cpp
 +++ b/src/ggml-backend.cpp
-@@ -2600,6 +2600,11 @@
+@@ -2043,7 +2043,9 @@
+     sched->debug_graph_size = 0;
+     sched->debug_prev_graph_size = 0;
+ 
+-    sched->context_buffer_size = ggml_sched_max_splits*GGML_SCHED_MAX_SPLIT_INPUTS*2*sizeof(struct ggml_tensor) + ggml_graph_overhead_custom(graph_size, false);
++    // On the PS5 every byte of a heap block is really taken, touched or not, and the bound for 30 inputs in each
++    // of graph_size splits is 101 MiB a scheduler. Whisper needs 6 tensors of it: leave room for one a graph node.
++    sched->context_buffer_size = graph_size*ggml_tensor_overhead() + ggml_graph_overhead_custom(graph_size, false);
+     sched->context_buffer = (char *) malloc(sched->context_buffer_size);
+ 
+     const int initial_splits_capacity = 16;
+@@ -2600,6 +2602,11 @@
      GGML_UNUSED(buft);
  }
  
@@ -12,7 +23,7 @@
  static ggml_backend_buffer_t ggml_backend_cpu_buffer_type_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
      void * data = ggml_aligned_malloc(size);
  
-@@ -2630,7 +2635,7 @@
+@@ -2630,7 +2637,7 @@
              /* .alloc_buffer        = */ ggml_backend_cpu_buffer_type_alloc_buffer,
              /* .alloc_buffer_n      = */ NULL,
              /* .get_alignment       = */ ggml_backend_cpu_buffer_type_get_alignment,

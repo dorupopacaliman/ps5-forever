@@ -1,6 +1,7 @@
 /* Local-only transcription. Audio lives in memory until this hold ends;
  * diagnostics never include audio, token IDs, model output or exception text. */
 #include "voice.h"
+#include "voice-file.h"
 #include "voice-model.h"
 #include "voice-transcribe.h"
 #include "whisper.h"
@@ -24,6 +25,8 @@ extern "C" int sceAudioInInit(void);
 extern "C" int sceAudioInOpen(int, unsigned, unsigned, unsigned, unsigned, unsigned);
 extern "C" int sceAudioInInput(int, void *);
 extern "C" int sceAudioInClose(int);
+/* The driver's count of free direct memory, which everything here shares. */
+extern "C" uint64_t radv_ps5_memory_available_bytes(void);
 
 namespace {
 pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -48,6 +51,15 @@ uint64_t now_us()
     timespec time{};
     clock_gettime(CLOCK_MONOTONIC, &time);
     return uint64_t(time.tv_sec) * 1000000 + time.tv_nsec / 1000;
+}
+/* With the lock held; at most this long, and less when something changes. */
+void wait_ms(unsigned ms)
+{
+    timespec until{};
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_nsec += long(ms) * 1000000;
+    if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
+    pthread_cond_timedwait(&changed, &lock, &until);
 }
 void note(const char *event, unsigned id, size_t samples, int status, size_t units, uint64_t us)
 {
@@ -122,10 +134,39 @@ void *record(void *)
     return nullptr;
 }
 
+void note_model(const char *event, unsigned id, unsigned calls, uint64_t read_us, uint64_t us)
+{
+    char line[192];
+    std::snprintf(line, sizeof(line), "voice event=%s session=%u free_mib=%llu reads=%u read_ms=%llu elapsed_ms=%llu\n",
+        event, id, static_cast<unsigned long long>(radv_ps5_memory_available_bytes() >> 20), calls,
+        static_cast<unsigned long long>(read_us / 1000), static_cast<unsigned long long>(us / 1000));
+    sceKernelDebugOutText(0, line);
+}
 bool model_file(const char *path, uint64_t bytes)
 {
     struct stat st{};
     return !stat(path, &st) && static_cast<uint64_t>(st.st_size) == bytes;
+}
+struct model_reader { voice_file file; uint64_t us; };
+whisper_context *open_model(const char *path, const whisper_context_params &params, model_reader &reader)
+{
+    if (!voice_file_open(&reader.file, path)) return nullptr;
+    whisper_model_loader loader{};
+    loader.context = &reader;
+    loader.read = [](void *context, void *out, size_t size) {
+        auto &from = *static_cast<model_reader *>(context);
+        const uint64_t start = now_us();
+        const size_t got = voice_file_read(&from.file, out, size);
+        from.us += now_us() - start;
+        return got;
+    };
+    loader.eof = [](void *context) { return static_cast<model_reader *>(context)->file.ended; };
+    loader.close = [](void *context) { voice_file_close(&static_cast<model_reader *>(context)->file); };
+    whisper_context *ctx = nullptr;
+    try { ctx = whisper_init_with_params(&loader, params); }
+    catch (...) { voice_file_close(&reader.file); throw; }
+    voice_file_close(&reader.file);
+    return ctx;
 }
 whisper_context *load_model(unsigned id)
 {
@@ -138,6 +179,7 @@ whisper_context *load_model(unsigned id)
     const char *path = previous ? FOREVER_VOICE_PREVIOUS_MODEL_PATH : FOREVER_VOICE_MODEL_PATH;
     const uint64_t start = now_us();
     whisper_context *ctx = nullptr;
+    model_reader reader{};
     try
     {
         ggml_backend_reg_t vk = ggml_backend_vk_reg();
@@ -147,12 +189,12 @@ whisper_context *load_model(unsigned id)
             auto params = whisper_context_default_params();
             params.use_gpu = true;
             params.gpu_device = 0;
-            ctx = whisper_init_from_file_with_params(path, params);
+            ctx = open_model(path, params, reader);
             if (ctx && !selected_vulkan.load(std::memory_order_relaxed)) { whisper_free(ctx); ctx = nullptr; }
         }
     }
     catch (...) { ctx = nullptr; }
-    if (ctx) note("model_loaded", id, 0, previous, 0, now_us() - start); /* status 1: previous model */
+    if (ctx) note_model(previous ? "previous_model_loaded" : "model_loaded", id, reader.file.calls, reader.us, now_us() - start);
     else if (!reported_load_error) { note("model_failed", id, 0, -1, 0, now_us() - start); reported_load_error = true; }
     return ctx;
 }
@@ -210,14 +252,33 @@ void *decode(void *)
     voice_preview preview{};
     size_t preview_end = 0;
     constexpr size_t preview_min = 2 * 16000, preview_step = 8000;
-    uint64_t next = 0;
+    uint64_t next = 0, used = 0;
     try { frames.resize(4096); }
     catch (...) {}
     pthread_mutex_lock(&lock);
     while (!stopping)
     {
         const uint64_t now = now_us();
+        if (active || !ctx) used = now;
         bool final = finishing && capture_closed;
+        /* A loaded model holds most of a gigabyte that WoW may need. The next
+         * hold loads it again, while the recorder already listens. */
+        if (ctx && !active && !requested)
+        {
+            if (!voice_model_unload(now - used, radv_ps5_memory_available_bytes()))
+            {
+                wait_ms(500);
+                continue;
+            }
+            const unsigned id = generation;
+            pthread_mutex_unlock(&lock);
+            note_model("model_unloaded", id, 0, 0, now - used);
+            try { whisper_free(ctx); }
+            catch (...) {}
+            ctx = nullptr;
+            pthread_mutex_lock(&lock);
+            continue;
+        }
         if (!active || (finishing && !capture_closed))
         {
             pthread_cond_wait(&changed, &lock);
@@ -225,11 +286,7 @@ void *decode(void *)
         }
         if (!final && configured == generation && now < next)
         {
-            timespec until{};
-            clock_gettime(CLOCK_REALTIME, &until);
-            until.tv_nsec += 50000000;
-            if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
-            pthread_cond_timedwait(&changed, &lock, &until);
+            wait_ms(50);
             continue;
         }
         const unsigned id = generation;
