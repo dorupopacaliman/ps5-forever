@@ -288,9 +288,11 @@ $(HOST_OUT)/test-registry-save: build-registry-save-test.py test-registry-save.c
 		$(WINE_SRC)/server/file.c $(WINE_SRC)/programs/wineboot/ps5-crypto.h \
 		$(WINE_SRC)/include/wine/ps5_prefix_init.h
 	python3 build-registry-save-test.py --wine "$(WINE_SRC)" --output "$@" --cc "$(HOST_CC)"
-$(HOST_OUT)/test-forever-setup: test-forever-setup.c forever-setup.h $(PREFIX_INIT_HEADER) wow-channels.h sha256.h
+$(HOST_OUT)/test-forever-setup: test-forever-setup.c forever-setup.h $(PREFIX_INIT_HEADER) wow-channels.h sha256.h \
+		../../release/defaults/Config.wtf
 	mkdir -p $(HOST_OUT)
-	$(HOST_CC) -std=c11 -O2 -g -Wall -Wextra -Werror $(PREFIX_INIT_INCLUDES) $< -o $@
+	$(HOST_CC) -std=c11 -O2 -g -Wall -Wextra -Werror $(PREFIX_INIT_INCLUDES) \
+		-DFOREVER_WOW_PRESET='"$(abspath ../../release/defaults/Config.wtf)"' $< -o $@
 
 $(HOST_OUT)/test-forever-exit: test-forever-exit.c build-forever-exit-test.py \
 		build-desktop-surface-test.py native-entry.c ../../title/forever-menu.h
