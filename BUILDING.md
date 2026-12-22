@@ -122,7 +122,8 @@ Wine reports WoW's text input to the game parent through `wineTextInput`
 open status, 3 its position). Source 1 opens the PS5 keyboard within a second
 of a controller button, and closes it again only if it opened it. It is ignored
 until WoW has switched text input off once, during voice chat, and after any
-physical keyboard key.
+physical keyboard key. WoW also switches it on as it exits, so the keyboard
+waits until WoW has read input for another 100 ms.
 
 Unclear speech can make Whisper repeat the end of the English prompt ("gg,
 brb."). A preview that is only a piece of the prompt is dropped. A final one is
