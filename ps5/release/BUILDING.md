@@ -121,12 +121,12 @@ together, or a second finger tapped beside one that moved the cursor and rests.
 Single-finger motion resumes 80 ms after such a tap and not at all in a touch
 that scrolled; a held left press drags with any number of fingers.
 
-The cursor trails the finger by 8 touch units (about 0.25 mm), so the wobble of
-a resting finger moves nothing; klog reports the largest wobble absorbed as
-`title touch rest window_s=10 span=N`. WoW can warp the cursor to the middle of
-the screen on a click. If the cursor lands on the centre column within 400 ms
-of an unmoved left click, the game parent puts it back 50 ms after the release
-and logs `title cursor centred by the game`.
+The cursor follows a finger only after 8 touch units (about 0.25 mm) of slack,
+so the wobble of a resting finger moves nothing. A press, and the 60 ms after
+its release, get 20 units until the finger leaves them. Cursor moves of more
+than 48 pixels that the launcher didn't send are logged, not corrected:
+`title cursor jumped from=X,Y to=X,Y pressed=N two_finger=N since_ms=N`, with
+the last controller button pressed and the time since any last changed.
 
 Wine reports WoW's text input to the game parent through `wineTextInput`
 (`title text input source=N active=N` in klog: 1 the input context, 2 the IME's
