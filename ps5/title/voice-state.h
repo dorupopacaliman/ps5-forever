@@ -68,6 +68,12 @@ void voice_clean_text(char *text, int latin);
  * follow in either mode. Returns the length; whole entries only. */
 #define VOICE_PROMPT_BYTES 640
 size_t voice_prompt(enum voice_language language, const char *words, char *out, size_t size);
+/* Unclear speech can make Whisper repeat part of the prompt instead, usually
+ * its end. True when text is only such a piece, of two words or more, starting
+ * in the built-in English part: the user's own words are likely real speech. */
+int voice_prompt_echo(const char *prompt, const char *text);
+/* True when at least half of the words of text are also in other. */
+int voice_words_agree(const char *text, const char *other);
 
 /* Pending controls emit an ordered action list. Buttons are ScePad bits. */
 enum voice_pending_action { VOICE_SEND, VOICE_CANCEL, VOICE_EDIT, VOICE_ESCAPE,

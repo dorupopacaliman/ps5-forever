@@ -4,13 +4,9 @@
 #include <cstdint>
 #include <cstring>
 
-int voice_transcribe(whisper_context *ctx, const voice_decode *request, char *text, size_t size,
-                     int *language_id)
+static int decode(whisper_context *ctx, const voice_decode *request, const char *prompt,
+                  char *text, size_t size)
 {
-    if (language_id) *language_id = -1;
-    if (!size) return -1;
-    text[0] = 0;
-    if (!ctx || !request || request->count > INT32_MAX) return -1;
     const bool final = request->final;
     auto params = whisper_full_default_params(final ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
     params.n_threads = 2;
@@ -25,7 +21,7 @@ int voice_transcribe(whisper_context *ctx, const voice_decode *request, char *te
     /* Captions such as [Music] or (laughs) are never chat text. */
     params.suppress_blank = true;
     params.suppress_nst = true;
-    params.initial_prompt = request->prompt && *request->prompt ? request->prompt : nullptr;
+    params.initial_prompt = prompt && *prompt ? prompt : nullptr;
     params.max_tokens = voice_max_tokens(request->count);
     if (final)
     {
@@ -54,6 +50,30 @@ int voice_transcribe(whisper_context *ctx, const voice_decode *request, char *te
     text[used] = 0;
     voice_clean_text(text, request->language == VOICE_LANGUAGE_ENGLISH);
     voice_trim_repetition(text);
+    return 0;
+}
+
+int voice_transcribe(whisper_context *ctx, const voice_decode *request, char *text, size_t size,
+                     int *language_id)
+{
+    if (language_id) *language_id = -1;
+    if (!size) return -1;
+    text[0] = 0;
+    if (!ctx || !request || request->count > INT32_MAX) return -1;
+    if (const int rc = decode(ctx, request, request->prompt, text, size)) return rc;
+    if (voice_prompt_echo(request->prompt, text))
+    {
+        /* Someone may really have said it: listen again without the prompt
+         * and keep the text only if that hears much the same words. */
+        char unprompted[VOICE_TEXT_BYTES] = "";
+        if (request->final)
+            if (const int rc = decode(ctx, request, nullptr, unprompted, sizeof(unprompted)))
+            {
+                text[0] = 0;
+                return rc;
+            }
+        if (!voice_words_agree(text, unprompted)) text[0] = 0;
+    }
     if (language_id) *language_id = whisper_full_lang_id(ctx);
     return 0;
 }

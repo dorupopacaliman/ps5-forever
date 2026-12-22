@@ -221,7 +221,7 @@ static int osk_chord_active, osk_chord_dropping;
 static uint64_t osk_chord_drop_at;
 static int touch_active;
 static uint8_t touch_id;
-static uint16_t touch_x, touch_y;
+static uint16_t touch_y;
 /* Menu "Touchpad mouse in WoW". Off leaves the touchpad to add-ons: no
  * motion or clicks; a press holds the numpad key of the quarter the finger
  * is in (7 9 / 1 3), as Steam Input's touchpad-corner layouts send it,
@@ -231,6 +231,12 @@ static int touchpad_mouse = 1;
 static int dualsense;
 static uint8_t usb_input[64] = {1, 128, 128, 128, 128, 0, 0, 0, 8, [33] = 128, [37] = 128};
 static uint32_t usb_sequence;
+
+/* What the current touchpad press is, decided as it goes down. With the
+ * touchpad mouse on, a two-finger press in DualSense mode is WoW's own
+ * touchpad button (PADBACK, its Focus UI). The PS5 keeps Create to itself. */
+enum { TOUCH_PRESS_NONE, TOUCH_PRESS_CLICK, TOUCH_PRESS_GAME };
+static int touch_press;
 
 int pw_dualsense_enabled(void) { return dualsense; }
 #define TOUCHPAD_MID_X 960 /* DualSense touchpad: 1920 x 1080 */
@@ -305,7 +311,7 @@ static void pack_dualsense(const struct input_event *s, unsigned buttons)
         (buttons & PAD_L2 ? 4 : 0) | (buttons & PAD_R2 ? 8 : 0) |
         (buttons & PAD_CREATE ? 16 : 0) | (buttons & PAD_OPTIONS ? 32 : 0) |
         (buttons & PAD_L3 ? 64 : 0) | (buttons & PAD_R3 ? 128 : 0);
-    p[10] = !touchpad_mouse && (buttons & PAD_TOUCHPAD) ? 2 : 0;
+    p[10] = (!touchpad_mouse || touch_press == TOUCH_PRESS_GAME) && (buttons & PAD_TOUCHPAD) ? 2 : 0;
     for (unsigned i = 0; i < 3; i++)
     {
         pack_sensor(p + 16 + 2*i, s->angular_velocity[i] * (16.f * 57.29578f));
@@ -544,10 +550,69 @@ static int voice_admit(const struct ps5_desktop_voice_edit *edit)
     return 1;
 }
 
+/* WoW can warp the cursor to the middle of the screen on a click, for
+ * example when it hands control back to the gamepad. If nothing else moved
+ * the cursor since the press, put it back once the button is up. A camera
+ * drag never gets here: it moves, and WoW restores the cursor itself. */
+#define CLICK_WARP_DISTANCE 48
+#define CLICK_WARP_SETTLE_US 50000
+#define CLICK_WARP_WATCH_US 400000
+static struct click_watch
+{
+    enum { CLICK_IDLE, CLICK_PRESSED, CLICK_WATCHED } state;
+    int x, y, seen;
+    uint64_t pressed, released;
+} click_watch;
+
+static void click_watch_event(const union ps5_title_input *event)
+{
+    const struct ps5_desktop_mouse *mouse = &event->mouse;
+    if (event->header.type != PS5_DESKTOP_MOUSE && event->header.type != PS5_TITLE_INPUT_RESET) return;
+    if (event->header.type == PS5_TITLE_INPUT_RESET || mouse->button != PS5_DESKTOP_BUTTON_LEFT ||
+        (mouse->kind & ~PS5_TITLE_MOUSE_RELATIVE) != PS5_DESKTOP_MOUSE_BUTTON)
+        click_watch.state = CLICK_IDLE;
+    else if (mouse->down)
+        click_watch = (struct click_watch){.state = CLICK_PRESSED, .pressed = input_now_us()};
+    else click_watch.released = input_now_us();
+}
+
+/* Called with the queue drained. Returns 1 with the move back in out. */
+static int click_watch_idle(union ps5_title_input *out, int *seen)
+{
+    uint64_t now;
+    if (click_watch.state == CLICK_IDLE) return 0;
+    if (click_watch.state == CLICK_PRESSED)
+    {
+        /* Wine has every earlier move, and WoW has not seen the press yet. */
+        click_watch.x = cursor_x;
+        click_watch.y = cursor_y;
+        click_watch.state = CLICK_WATCHED;
+        return 0;
+    }
+    now = input_now_us();
+    if (abs(cursor_x - PS5_DESKTOP_WIDTH / 2) > 4 ||
+        (abs(cursor_x - click_watch.x) <= CLICK_WARP_DISTANCE &&
+         abs(cursor_y - click_watch.y) <= CLICK_WARP_DISTANCE))
+    {
+        if (click_watch.released && now - click_watch.released > CLICK_WARP_WATCH_US)
+            click_watch.state = CLICK_IDLE;
+        return 0;
+    }
+    *seen = !click_watch.seen;
+    click_watch.seen = 1;
+    if (!click_watch.released || now - click_watch.released < CLICK_WARP_SETTLE_US) return 0;
+    out->mouse = (struct ps5_desktop_mouse){.header = {PS5_DESKTOP_MOUSE, sizeof(out->mouse)},
+        .kind = PS5_DESKTOP_MOUSE_MOVE, .x = click_watch.x, .y = click_watch.y};
+    click_watch.state = CLICK_IDLE;
+    return 1;
+}
+
 int pw_title_read_input(union ps5_title_input *out, unsigned capacity,
                         int x, int y, int width, int height)
 {
-    int result = 0;
+    int result = 0, seen = 0, restored = 0;
+    struct click_watch watch;
+    static unsigned logged;
     if (capacity < sizeof(*out)) return 0;
     pthread_mutex_lock(&input_lock);
     if (atomic_exchange(&voice_queue_reset, 0)) voice_first = voice_count = 0;
@@ -589,7 +654,19 @@ int pw_title_read_input(union ps5_title_input *out, unsigned capacity,
         result = 1;
         atomic_fetch_add(&stat_read, 1);
     }
+    if (result) click_watch_event(out);
+    else result = restored = click_watch_idle(out, &seen);
+    watch = click_watch;
+    x = cursor_x;
+    y = cursor_y;
     pthread_mutex_unlock(&input_lock);
+    if ((seen || restored) && logged < 64)
+    {
+        logged++;
+        io_log("title cursor centred by the game home=%d,%d at=%d,%d since_press_ms=%u down=%d restored=%d",
+               watch.x, watch.y, x, y, (unsigned)((input_now_us() - watch.pressed) / 1000),
+               !watch.released, restored);
+    }
     return result;
 }
 
@@ -640,9 +717,20 @@ static struct touch_session
     uint16_t origin_x, origin_y;
 } touch_session;
 
+/* A finger at rest still wobbles by a few units. The cursor trails the
+ * finger by this radius (about 0.25 mm, as libinput's hysteresis does), so
+ * wobble inside the circle moves nothing. In sixteenths of a touch unit. */
+#define TOUCH_FINE 16
+#define TOUCH_REST_RADIUS (8 * TOUCH_FINE)
+static struct { int x, y; } touch_follow;
+
+/* The largest wobble absorbed under a finger resting half a second, for the
+ * 10 s klog line. */
+static struct { uint64_t since; int left, top, right, bottom, span; } touch_rest;
+
 /* Ignore fingertip roll at the switch and briefly on release. Never
  * reverse motion already sent to Wine, even on a second click. */
-#define TOUCH_PRESS_SLOP 20
+#define TOUCH_PRESS_SLOP 24
 #define TOUCH_RELEASE_HOLD_US 60000
 static struct touch_still
 {
@@ -679,17 +767,71 @@ static int touch_still_holds(const struct input_event *event, uint64_t now)
     return 1;
 }
 
-static void touch_motion(const struct input_event *event, int dx, int dy, uint64_t now)
+static void touch_rebase(const struct input_event *event)
 {
-    if (touch_still_holds(event, now) || (!dx && !dy)) return;
-    relative_motion(dx * 2, dy * 2);
+    touch_follow.x = event->touch_x * TOUCH_FINE;
+    touch_follow.y = event->touch_y * TOUCH_FINE;
+    touch_rest.since = 0;
+}
+
+static void touch_rested(const struct input_event *event, uint64_t now)
+{
+    int x = event->touch_x, y = event->touch_y;
+    if (!touch_rest.since)
+    {
+        touch_rest.since = now;
+        touch_rest.left = touch_rest.right = x;
+        touch_rest.top = touch_rest.bottom = y;
+    }
+    if (x < touch_rest.left) touch_rest.left = x;
+    if (x > touch_rest.right) touch_rest.right = x;
+    if (y < touch_rest.top) touch_rest.top = y;
+    if (y > touch_rest.bottom) touch_rest.bottom = y;
+    if (now - touch_rest.since < 500000) return;
+    x = touch_rest.right - touch_rest.left;
+    y = touch_rest.bottom - touch_rest.top;
+    if (x > touch_rest.span) touch_rest.span = x;
+    if (y > touch_rest.span) touch_rest.span = y;
+}
+
+static int integer_root(unsigned value)
+{
+    unsigned root = 0;
+    for (unsigned bit = 1u << 15; bit; bit >>= 1)
+        if ((root + bit) * (root + bit) <= value) root += bit;
+    return root;
+}
+
+/* Two cursor pixels per touch unit. */
+static void touch_motion(const struct input_event *event, uint64_t now)
+{
+    int x = touch_follow.x, y = touch_follow.y, dx, dy, distance;
+    if (touch_still_holds(event, now))
+    {
+        touch_rebase(event);
+        return;
+    }
+    dx = event->touch_x * TOUCH_FINE - x;
+    dy = event->touch_y * TOUCH_FINE - y;
+    distance = integer_root(dx * dx + dy * dy);
+    if (distance <= TOUCH_REST_RADIUS)
+    {
+        touch_rested(event, now);
+        return;
+    }
+    touch_rest.since = 0;
+    touch_follow.x += dx * (distance - TOUCH_REST_RADIUS) / distance;
+    touch_follow.y += dy * (distance - TOUCH_REST_RADIUS) / distance;
+    dx = touch_follow.x / (TOUCH_FINE / 2) - x / (TOUCH_FINE / 2);
+    dy = touch_follow.y / (TOUCH_FINE / 2) - y / (TOUCH_FINE / 2);
+    if (dx || dy) relative_motion(dx, dy);
 }
 
 static void touchpad_gesture(const struct input_event *event, uint64_t now)
 {
     unsigned touches = event->connected ? event->touches : 0;
     int pressed = event->connected && (event->code & PAD_TOUCHPAD);
-    int same, dx = 0, dy = 0;
+    int same, dy = 0;
     if (!touches)
     {
         /* During quick clicks the switch can close before the contact
@@ -722,11 +864,8 @@ static void touchpad_gesture(const struct input_event *event, uint64_t now)
     /* As WoWPS5 does, raw relative motion makes the game see a mouse rather
      * than a cursor warp. Lifting/replacing a finger rebases without motion. */
     same = touch_active && touch_id == event->touch_id;
-    if (same)
-    {
-        dx = (int)event->touch_x - touch_x;
-        dy = (int)event->touch_y - touch_y;
-    }
+    if (same) dy = (int)event->touch_y - touch_y;
+    else touch_rebase(event);
     if (touches >= 2)
     {
         if (!touch_session.two)
@@ -749,8 +888,9 @@ static void touchpad_gesture(const struct input_event *event, uint64_t now)
             if (ox * ox + oy * oy > TOUCH_TAP_MOVE * TOUCH_TAP_MOVE) touch_session.two_moved = 1;
         }
         if (pressed) touch_session.two_pressed = 1;
-        if (pressed) touch_motion(event, dx, dy, now);
-        else
+        if (pressed && touch_press != TOUCH_PRESS_GAME) touch_motion(event, now);
+        else touch_rebase(event);
+        if (!pressed)
         {
             touch_session.scroll += dy;
             while (touch_session.scroll >= TOUCH_SCROLL_UNITS || touch_session.scroll <= -TOUCH_SCROLL_UNITS)
@@ -766,11 +906,12 @@ static void touchpad_gesture(const struct input_event *event, uint64_t now)
     {
         int settling = touch_session.two_ended && now - touch_session.two_ended < TOUCH_LIFT_GRACE_US;
         touch_session.scroll = 0;
-        if (pressed || (!touch_session.scrolled && !settling)) touch_motion(event, dx, dy, now);
+        if (pressed ? touch_press != TOUCH_PRESS_GAME : !touch_session.scrolled && !settling)
+            touch_motion(event, now);
+        else touch_rebase(event);
     }
     touch_active = 1;
     touch_id = event->touch_id;
-    touch_x = event->touch_x;
     touch_y = event->touch_y;
 }
 
@@ -1119,6 +1260,48 @@ vibration:
     vibration_tick(now);
 }
 
+/* WoW enables Windows' IME on its window while one of its text boxes has the
+ * focus; Wine passes that on from its own thread. A box selected with the pad
+ * opens the PS5 keyboard. Voice chat opens WoW's chat box itself, and nobody
+ * typing on a USB keyboard wants the screen covered. */
+#define TEXT_FOCUS_PRESS_US 1000000
+static atomic_int text_focused;
+static atomic_uint text_focus_count;
+static atomic_int text_focus_managed; /* seen it switched off: not just the default */
+static int keyboard_typed, text_keyboard;
+static unsigned pad_previous;
+static uint64_t pad_button_at;
+
+/* source 1 is that signal. The others (2 the IME's open status, 3 its
+ * position) are only logged, to show what else WoW reports. */
+void pw_title_text_input(int active, int source)
+{
+    static atomic_uint logged[4];
+    if (source < 1 || source > 3) return;
+    if (atomic_fetch_add(&logged[source], 1) < 40)
+        io_log("title text input source=%d active=%d", source, !!active);
+    if (source != 1) return;
+    if (!active) atomic_store(&text_focus_managed, 1);
+    if (atomic_exchange(&text_focused, !!active) == !!active) return;
+    if (active) atomic_fetch_add(&text_focus_count, 1);
+}
+
+static void text_focus_tick(uint64_t now)
+{
+    static unsigned handled;
+    unsigned selected = atomic_load(&text_focus_count);
+    if (!atomic_load(&text_focused))
+    {
+        if (text_keyboard && ime_is_open()) ime_show(user, 0);
+        text_keyboard = 0;
+    }
+    else if (selected != handled && atomic_load(&text_focus_managed) && user >= 0 && !ime_is_open() && !keyboard_typed &&
+             !voice_chat_open && !voice_pending.active && voice_hold.phase == VOICE_IDLE &&
+             pad_button_at && now - pad_button_at <= TEXT_FOCUS_PRESS_US)
+        text_keyboard = !ime_show(user, 1);
+    handled = selected;
+}
+
 /* Keypad 7, 9, 1, 3 (HID usages): top left, top right, bottom left, bottom right. */
 static unsigned corner_usage(void)
 {
@@ -1148,6 +1331,8 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
 {
     struct input_event pointer = *event, state = *event;
     unsigned buttons;
+    if (event->code != pad_previous) pad_button_at = now;
+    pad_previous = event->code;
     uint64_t released_at = osk_chord_drop_at;
     int chord_released = osk_chord_update(event->code, event->connected, now);
     int chord_down = osk_chord_active && !chord_released;
@@ -1236,6 +1421,10 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
         state.lx = state.ly = state.rx = state.ry = 128;
         buttons = 0;
     }
+    if (!event->connected || !(event->code & PAD_TOUCHPAD)) touch_press = TOUCH_PRESS_NONE;
+    else if (!touch_press)
+        touch_press = dualsense && touchpad_mouse && event->touches >= 2 && !ime_is_open() ?
+                      TOUCH_PRESS_GAME : TOUCH_PRESS_CLICK;
     gamepad_update(&state, buttons);
     if (!dualsense && !touchpad_mouse)
         corner_keys(event->connected && (event->code & PAD_TOUCHPAD) && !ime_is_open());
@@ -1249,14 +1438,11 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
         pointer.code = event->code & PAD_TOUCHPAD;
         pointer.lx = pointer.ly = pointer.rx = pointer.ry = 128;
     }
+    if (!touchpad_mouse || touch_press == TOUCH_PRESS_GAME) pointer.code &= ~PAD_TOUCHPAD;
     if (touchpad_mouse) touchpad_gesture(event, now);
-    else
-    {
-        pointer.code &= ~PAD_TOUCHPAD;
-        touch_active = 0;
-    }
+    else touch_active = 0;
     /* GPU touchpad motion is handled above, not the product's absolute
-     * trackpad/two-finger path. Zero touches makes every pad press a left
+     * trackpad/two-finger path. Zero touches makes every press left here a left
      * click; retaining PAD_TOUCHPAD also keeps that movie-skip escape hatch
      * active while XInput owns all the other pad buttons/sticks. */
     pointer.touches = 0;
@@ -1275,6 +1461,7 @@ static void on_input(const struct input_event *event, void *context)
     }
     if (event->kind == INPUT_KEY)
     {
+        keyboard_typed = 1;
         if (voice_chat_open || voice_pending.active ||
             voice_hold.phase == VOICE_DEFERRED || voice_hold.phase == VOICE_RECORDING) voice_abandon();
         else voice_controls(voice_pending.previous, 1, 0);
@@ -1387,6 +1574,9 @@ static void *poll_devices(void *unused)
                 if (multi)
                     io_log("title pad records window_s=10 multi=%u reordered=%u", multi, reordered);
             }
+            if (touch_rest.span)
+                io_log("title touch rest window_s=10 span=%d", touch_rest.span);
+            touch_rest.span = 0;
             for (unsigned slot = 0; slot < input_keyboard_diagnostic_count(); slot++)
             {
                 struct input_keyboard_diagnostics diagnostic;
@@ -1438,6 +1628,7 @@ static void *poll_devices(void *unused)
         }
         if (ime_poll(&edit)) route_ime(&edit);
         voice_tick(input_now_us());
+        text_focus_tick(input_now_us());
         usleep(4000);
     }
     return NULL;

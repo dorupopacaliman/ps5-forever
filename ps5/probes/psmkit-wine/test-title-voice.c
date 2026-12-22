@@ -331,8 +331,32 @@ static void prompts(void)
     assert(!strcmp(small, "Thrall."));
     assert(voice_prompt(VOICE_LANGUAGE_ENGLISH, "x", small, 0) == 0);
 }
+static void prompt_echo(void)
+{
+    char english[VOICE_PROMPT_BYTES], words[VOICE_PROMPT_BYTES], automatic[VOICE_PROMPT_BYTES];
+    voice_prompt(VOICE_LANGUAGE_ENGLISH, NULL, english, sizeof(english));
+    voice_prompt(VOICE_LANGUAGE_ENGLISH, "Thrall, Jaina Proudmoore", words, sizeof(words));
+    voice_prompt(VOICE_LANGUAGE_AUTO, "Thrall, Jaina Proudmoore", automatic, sizeof(automatic));
+    /* Seen in the accent tests: only the prompt's end. */
+    const char *echo[] = {"gg, brb.", "GG BRB", "then we pull. gg, brb.", "Need a tank and a healer"};
+    /* One word alone, more than the prompt, or another order is speech. */
+    const char *speech[] = {"", "gg", "brb.", "gg, brb in five", "brb gg", "need a healer", "gg, brb. gg"};
+    for (unsigned i = 0; i < sizeof(echo) / sizeof(*echo); i++)
+        assert(voice_prompt_echo(english, echo[i]) && voice_prompt_echo(words, echo[i]) &&
+               !voice_prompt_echo(automatic, echo[i]) && !voice_prompt_echo(NULL, echo[i]) &&
+               !voice_prompt_echo("", echo[i]));
+    for (unsigned i = 0; i < sizeof(speech) / sizeof(*speech); i++)
+        assert(!voice_prompt_echo(english, speech[i]) && !voice_prompt_echo(words, speech[i]));
+    /* It can run on into the user's words, which alone are never an echo. */
+    assert(voice_prompt_echo(words, "gg, brb. Thrall") && !voice_prompt_echo(english, "gg, brb. Thrall"));
+    assert(!voice_prompt_echo(words, "Jaina Proudmoore") && !voice_prompt_echo(automatic, "Jaina Proudmoore"));
+    /* Kept only when a second pass without the prompt hears it too. */
+    assert(voice_words_agree("gg, brb.", "GG, be right back.") && voice_words_agree("Need a tank", "need a tank!"));
+    assert(!voice_words_agree("gg, brb.", "Thank you.") && !voice_words_agree("gg, brb.", "") && !voice_words_agree("", "gg"));
+}
 int main(void)
 {
+    prompt_echo();
     holds(); pending(); text();
     assert(!voice_setting_enabled(NULL) && !voice_setting_enabled("") && !voice_setting_enabled("voice=off"));
     assert(voice_setting_enabled("other=on\nvoice=on\t") && !voice_setting_enabled("voice=one"));
