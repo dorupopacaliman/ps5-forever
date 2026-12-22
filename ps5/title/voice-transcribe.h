@@ -16,6 +16,7 @@ struct voice_decode
 };
 /* Writes cleaned text and returns 0, or -1 when Whisper fails. language_id
  * receives the language decoded (detected in Auto), or -1. */
+/* 0, or a negative error: -1 for bad arguments, else whisper_full's own code. */
 int voice_transcribe(struct whisper_context *, const struct voice_decode *,
                      char *text, size_t size, int *language_id);
 #endif

@@ -43,7 +43,7 @@ int voice_transcribe(whisper_context *ctx, const voice_decode *request, char *te
         params.temperature = params.temperature_inc = 0;
         params.greedy.best_of = 1;
     }
-    if (whisper_full(ctx, params, request->pcm, static_cast<int>(request->count))) return -1;
+    if (const int rc = whisper_full(ctx, params, request->pcm, static_cast<int>(request->count))) return rc;
     size_t used = 0;
     for (int i = 0; i < whisper_full_n_segments(ctx); i++)
     {

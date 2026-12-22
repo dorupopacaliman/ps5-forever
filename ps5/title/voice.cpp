@@ -10,9 +10,11 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <new>
 #include <pthread.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <system_error>
 #include <time.h>
 #include <vector>
 
@@ -188,6 +190,14 @@ void note_speech(unsigned id, const voice_span &span, int language)
         id, span.end - span.begin, span.speech, static_cast<unsigned>(span.gain * 10), language);
     sceKernelDebugOutText(0, line);
 }
+/* Codes only: exception text can quote library state. */
+void note_decode_error(unsigned id, bool final, const char *kind, int code, bool retry)
+{
+    char line[160];
+    std::snprintf(line, sizeof(line), "voice event=decode_error session=%u final=%d kind=%s code=%d retry=%d\n",
+        id, final, kind, code, retry);
+    sceKernelDebugOutText(0, line);
+}
 void *decode(void *)
 {
     scePthreadSetprio(pthread_self(), 767);
@@ -196,7 +206,7 @@ void *decode(void *)
     whisper_context *ctx = nullptr;
     std::vector<float> snapshot, frames;
     session_settings settings{};
-    unsigned loaded_attempt = 0, configured = 0;
+    unsigned loaded_attempt = 0, configured = 0, reloaded = 0;
     voice_preview preview{};
     size_t preview_end = 0;
     constexpr size_t preview_min = 2 * 16000, preview_step = 8000;
@@ -266,7 +276,7 @@ void *decode(void *)
         pthread_mutex_unlock(&lock);
         uint64_t start = now_us();
         /* A partial with nothing new to show keeps the text already typed. */
-        bool publish = true;
+        bool publish = true, broken = false;
         if (!result.failed && !result.muted)
         {
             voice_span span{0, snapshot.size(), 1.0f, 1};
@@ -279,13 +289,39 @@ void *decode(void *)
             {
                 const voice_decode request{snapshot.data() + span.begin, span.end - span.begin, final,
                     settings.language, settings.prompt, decode_cancelled};
-                try { result.failed = voice_transcribe(ctx, &request, result.text, sizeof(result.text), &detected) != 0; }
-                catch (...) { result.failed = true; }
+                const char *kind = nullptr; /* the exception type */
+                int code = 0;
+                try { code = voice_transcribe(ctx, &request, result.text, sizeof(result.text), &detected); }
+                catch (const std::system_error &e) { kind = "system"; code = e.code().value(); result.failed = true; }
+                catch (const std::bad_alloc &) { kind = "memory"; result.failed = true; }
+                catch (...) { kind = "other"; result.failed = true; }
+                if (code) result.failed = true;
+                /* A release or a new press stops a pass on purpose; an
+                 * exception never does. */
+                broken = result.failed && (kind || !decode_cancelled(nullptr));
+                if (broken) note_decode_error(id, final, kind ? kind : "whisper", code, reloaded != id);
                 if (!final)
                 {
                     preview_end = span.end;
                     if (result.failed) publish = false;
                     else voice_preview_update(&preview, result.text);
+                }
+            }
+            if (broken)
+            {
+                /* Never reuse a context after a failed pass: its graphs and
+                 * buffers may be half built. Reload once per recording, which
+                 * also lets a failed final pass deliver its text after all. */
+                try { whisper_free(ctx); }
+                catch (...) {}
+                ctx = nullptr;
+                if (reloaded != id)
+                {
+                    reloaded = id;
+                    loaded_attempt = 0;
+                    pthread_mutex_lock(&lock);
+                    next = 0;
+                    continue;
                 }
             }
             if (final) note_speech(id, span, detected);
