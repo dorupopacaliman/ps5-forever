@@ -1122,7 +1122,16 @@ static void test_cursor_jump(void)
     assert(!read_at(&event, 960, 540));
 }
 
-/* A text box selected with the pad opens the keyboard, once per selection. */
+/* A text box selected with the pad opens the keyboard, once per selection.
+ * WoW reports the box at `at` and last reads input `reading` us later. */
+static void text_box(int active, uint64_t at, uint64_t reading)
+{
+    pw_title_text_input(active, 1);
+    if (active) text_focus_at = at;
+    input_read_at = at + reading;
+    text_focus_tick();
+}
+
 static void test_text_focus(void)
 {
     struct input_event pad = {.kind = INPUT_PAD, .connected = 1, .code = PAD_TOUCHPAD,
@@ -1130,40 +1139,51 @@ static void test_text_focus(void)
     uint64_t now = input_now_us() + 1700000000;
     int calls = osk_calls, saved_user = user;
     user = 1; osk_open = 0; keyboard_typed = 0;
-    route_pad(&pad, now - 100000, NULL);
-    pad.code = 0; route_pad(&pad, now - 50000, NULL);
-    pw_title_text_input(1, 1); text_focus_tick(now);       /* start-up default, never off yet */
+    route_pad(&pad, now, NULL);
+    pad.code = 0; route_pad(&pad, now + 100000, NULL);
+    text_box(1, now + 150000, 200000);                      /* start-up default, never off yet */
     assert(osk_calls == calls && !osk_open);
-    pw_title_text_input(0, 1); text_focus_tick(now + 2000000);
-    pw_title_text_input(1, 1); text_focus_tick(now + 2000000); /* nobody pressed anything */
+    text_box(0, now + 200000, 0);
+    text_box(1, now + 2000000, 200000);                     /* nobody pressed anything */
     assert(osk_calls == calls && !osk_open);
-    pw_title_text_input(0, 1); text_focus_tick(now + 2000000);
+    text_box(0, now + 2300000, 0);
     now += 3000000;
     pad.code = PAD_TOUCHPAD; route_pad(&pad, now, NULL);
-    pad.code = 0; route_pad(&pad, now + 100000, NULL);     /* a click selects the box */
-    pw_title_text_input(1, 2); text_focus_tick(now + 140000); /* other signals are only logged */
+    pw_title_text_input(1, 2); text_focus_tick();           /* other signals are only logged */
+    /* Leaving WoW enables the IME too, and then WoW reads no more input. */
+    text_box(1, now + 10000, 0);
+    text_focus_tick();
     assert(osk_calls == calls && !osk_open);
-    pw_title_text_input(1, 1); text_focus_tick(now + 150000);
+    text_box(0, now + 20000, 200000);
+    assert(osk_calls == calls);
+    /* A click selects the box as it goes down; the release comes after. */
+    text_box(1, now + 30000, 50000);
+    assert(osk_calls == calls && !osk_open);
+    pad.code = 0; route_pad(&pad, now + 100000, NULL);
+    input_read_at = now + 30000 + TEXT_FOCUS_SETTLE_US; text_focus_tick();
     assert(osk_calls == calls + 1 && osk_open);
-    osk_open = 0;                                          /* the player closes it */
-    pw_title_text_input(1, 1); text_focus_tick(now + 160000); /* still the same box */
+    osk_open = 0;                                           /* the player closes it */
+    pw_title_text_input(1, 1); text_focus_tick();           /* still the same box */
     assert(osk_calls == calls + 1);
-    pw_title_text_input(0, 1); pw_title_text_input(1, 1);        /* straight to another box */
-    text_focus_tick(now + 200000);
+    pw_title_text_input(0, 1);                              /* straight to another box */
+    text_box(1, now + 200000, 200000);
     assert(osk_calls == calls + 2 && osk_open);
-    pw_title_text_input(0, 1); text_focus_tick(now + 300000); /* the box went away */
+    text_box(0, now + 500000, 0);                           /* the box went away */
     assert(osk_calls == calls + 3 && !osk_open);
     /* One opened with L3 + R3 is not ours to close. */
-    osk_open = 1; pw_title_text_input(1, 1); text_focus_tick(now + 310000);
-    pw_title_text_input(0, 1); text_focus_tick(now + 320000);
+    osk_open = 1; text_box(1, now + 510000, 200000); text_box(0, now + 720000, 0);
     assert(osk_calls == calls + 3 && osk_open);
     osk_open = 0;
     /* Neither voice chat nor somebody typing on a real keyboard wants it. */
-    voice_chat_open = 1; pw_title_text_input(1, 1); text_focus_tick(now + 330000);
-    voice_chat_open = 0; pw_title_text_input(0, 1); text_focus_tick(now + 340000);
-    keyboard_typed = 1; pw_title_text_input(1, 1); text_focus_tick(now + 350000);
-    keyboard_typed = 0; pw_title_text_input(0, 1); text_focus_tick(now + 360000);
+    voice_chat_open = 1; text_box(1, now + 730000, 200000);
+    voice_chat_open = 0; text_box(0, now + 740000, 0);
+    keyboard_typed = 1; text_box(1, now + 750000, 200000);
+    keyboard_typed = 0; text_box(0, now + 760000, 0);
     assert(osk_calls == calls + 3 && !osk_open);
+    text_box(1, now + 770000, 200000);                      /* and it still works afterwards */
+    assert(osk_calls == calls + 4 && osk_open);
+    text_box(0, now + 990000, 0);
+    assert(!osk_open);
     union ps5_title_input event;
     while (pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)) {}
     osk_calls = calls; user = saved_user;
