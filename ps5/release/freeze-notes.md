@@ -5,15 +5,15 @@ resume if one of them comes back:
 
 | Bug | What the player sees | Cause | Status on 2026-12-22 |
 | --- | --- | --- | --- |
-| [Gameplay freeze](#gameplay-freeze) | The picture stops during play or a loading screen and never recovers | Deadlock on the title heap | Cause known. Fixed in test builds |
-| [Exit freeze](#exit-freeze) | **Exit Game** never finishes | Stale upper bits in a one-byte syscall argument | Cause known. Fixed in test builds |
+| [Gameplay freeze](#gameplay-freeze) | The picture stops during play or a loading screen and never recovers | Deadlock on the title heap | Cause known, fixed |
+| [Exit freeze](#exit-freeze) | **Exit Game** never finishes | Stale upper bits in a one-byte syscall argument | Cause known, fixed |
 | [Voice chat crash](#voice-chat-crash) | The whole app closes with the PS5 error screen | Unknown. It followed a failed transcription | Recovery and logging added, not yet exercised |
 
-**The two freeze fixes are not in `main` yet.** `main` still pins Wine
-`33d0fe7`, which has both freeze bugs. See [Where the fixes are](#where-the-fixes-are).
+The fixes are in `main` and in releases after 01.000.025. Release 01.000.025
+and earlier have both freeze bugs. See [Where the fixes are](#where-the-fixes-are).
 
 Testing stopped by choice, not because it was finished. The last test build
-has all the fixes and ran one session of about 99 minutes with no freeze, no
+had all the fixes and ran one session of about 99 minutes with no freeze, no
 warning lines and a normal exit. The original target was five such sessions.
 The bugs were intermittent, so one clean session is encouraging but not proof.
 
@@ -48,8 +48,9 @@ The bugs were intermittent, so one clean session is encouraging but not proof.
 | None of these | Probably a new bug. Do not assume it is one of the three |
 
 The watchdog reports once no frame has been presented for 15 seconds.
-The `title hang server`, `callback`, `suspend` and `last` lines need the
-diagnostics commit `339eed1`. Other `title hang` lines are in the published Wine.
+The `title hang server`, `callback`, `suspend` and `last` lines are **not in
+normal builds**. They need the [extra diagnostics](#extra-diagnostics). The other
+`title hang` lines are always there.
 
 klog drops lines under load, and an incomplete log misled us more than once.
 A missing line is weak evidence.
@@ -89,7 +90,7 @@ short window. The DualSense work was suspected at first and is unrelated.
 
 ### Fix
 
-Wine `3c33e53`, in `server/main.c`. The in-process server gets its own heap and
+Wine `5717dce`, in `server/main.c`. The in-process server gets its own heap and
 no longer shares a lock with WoW's threads. Its first memory comes from the
 title heap, before requests start. After that it uses `mmap` first and falls
 back to the title heap. Freed memory is reused and, apart from blocks over
@@ -136,7 +137,7 @@ session exited normally, so play time alone does not trigger it.
 
 ### Fix
 
-Wine `a614062`. Any syscall argument narrower than 32 bits has this problem, so
+Wine `da755d0`. Any syscall argument narrower than 32 bits has this problem, so
 the fix covers all 46 affected syscalls: 39 in `ntdll` and 7 in `win32u`. Small
 wrappers take the full slot and truncate it to the real type. They are in
 `dlls/ntdll/unix/ps5_syscall_args.h` and `dlls/win32u/ps5_syscall_args.h`.
@@ -145,7 +146,7 @@ wrappers take the full slot and truncate it to the real type. They are in
 list from the compiler's debug info. Searching the source for `BOOLEAN` found
 only 36.
 
-Wine `c3648cf` is a safety net. After 15,000 identical queries, about five
+Wine `27f30d5` is a safety net. After 15,000 identical queries, about five
 seconds, it ends the listing and logs `title dirquery break`. It hides the
 symptom without fixing the cause. The clean 99-minute session never needed it.
 
@@ -199,7 +200,7 @@ and worked. It is also why the first recording after starting the game is slow.
   discarded, reloaded and tried again, once per recording. The failure is
   logged as `voice event=decode_error` with `kind` (`whisper`, `system`,
   `memory` or `other`), `code` and `retry`.
-- Wine `b9d8599`, not in `main`: a crash on a thread without Wine data logs
+- Wine `5b57b08`: a crash on a thread without Wine data logs
   `wine: title native thread fault` with the real address. The fault then
   repeats, so the PS5 crash report shows it too.
 
@@ -213,29 +214,31 @@ dump after its crash report.
 
 ## Where the fixes are
 
-The Wine commits sit on top of the published `33d0fe7`, on the branch
-`server-private-heap`. They are **not published**: they exist in the
-maintainer's build checkout, with a Git bundle and patch files in the
-`wine-freeze-fixes` folder next to the local builds.
+The Wine commits are on `main` of the Wine repository, on top of `33d0fe7`.
+`ps5/release/deps.json` and `ps5/wine-ps5.lock` pin the last one. The
+test builds used the same patches under other commit IDs, which appear in the
+saved logs and build folders.
 
-| Wine commit | Purpose | For a release |
+| Wine commit | ID in the test builds | Purpose |
 | --- | --- | --- |
-| `339eed1` | Extra hang diagnostics | Leave out |
-| `3c33e53` | Gameplay freeze fix | Include |
-| `c3648cf` | Loop safety net and reports | Undecided |
-| `a614062` | Exit freeze fix | Include |
-| `b9d8599` | Real address for native thread crashes | Include |
+| `5717dce` | `3c33e53` | Gameplay freeze fix |
+| `27f30d5` | `c3648cf` | Loop safety net and reports |
+| `da755d0` | `a614062` | Exit freeze fix |
+| `5b57b08` | `b9d8599` | Real address for native thread crashes |
 
-To bring them into `main`:
+`main` differs from the last test build only by leaving out the extra
+diagnostics below. That exact combination has not had a long play session.
 
-1. Put the chosen commits on `33d0fe7` in the Wine repository and push them.
-2. Update the Wine commit and `content_sha256` in `ps5/release/deps.json`, and the
-   commit in `ps5/wine-ps5.lock`.
-3. Remove the `ps5_heap_calloc` entry for `wineserver.so` from
-   `ps5/probes/psmkit-wine/runtime-import-policy-b1.json`. The private heap no
-   longer imports it.
-4. Build and test. Dropping the diagnostics makes this a different build from the
-   one that was tested.
+### Extra diagnostics
+
+Test commit `339eed1` records what the server is running and which
+instruction a suspend interrupted. That is how the gameplay freeze was solved. It
+is unpublished: the patch is in the `wine-freeze-fixes` folder with the
+maintainer's local builds. If a freeze returns and the normal log does not explain
+it, apply that patch to the pinned Wine, update the pin on a test branch and
+rebuild.
+
+### Test builds and logs
 
 The last test build is `voice-channels-09e637fd93`, from the local launcher branch
 `server-private-heap-test`. The captured logs are with the local builds:
