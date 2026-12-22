@@ -5,6 +5,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -232,11 +233,15 @@ static int dualsense;
 static uint8_t usb_input[64] = {1, 128, 128, 128, 128, 0, 0, 0, 8, [33] = 128, [37] = 128};
 static uint32_t usb_sequence;
 
-/* What the current touchpad press is, decided as it goes down. With the
- * touchpad mouse on, a two-finger press in DualSense mode is WoW's own
- * touchpad button (PADBACK, its Focus UI). The PS5 keeps Create to itself. */
-enum { TOUCH_PRESS_NONE, TOUCH_PRESS_CLICK, TOUCH_PRESS_GAME };
-static int touch_press;
+/* With the touchpad mouse on, a two-finger press in DualSense mode is WoW's
+ * own touchpad button (PADBACK, its Focus UI), decided as it goes down. The
+ * PS5 keeps Create to itself. */
+static atomic_int touch_game;
+
+/* The last pad button pressed, and when any last changed. */
+static unsigned pad_previous;
+static atomic_uint pad_pressed;
+static _Atomic uint64_t pad_changed_at;
 
 int pw_dualsense_enabled(void) { return dualsense; }
 #define TOUCHPAD_MID_X 960 /* DualSense touchpad: 1920 x 1080 */
@@ -311,7 +316,7 @@ static void pack_dualsense(const struct input_event *s, unsigned buttons)
         (buttons & PAD_L2 ? 4 : 0) | (buttons & PAD_R2 ? 8 : 0) |
         (buttons & PAD_CREATE ? 16 : 0) | (buttons & PAD_OPTIONS ? 32 : 0) |
         (buttons & PAD_L3 ? 64 : 0) | (buttons & PAD_R3 ? 128 : 0);
-    p[10] = (!touchpad_mouse || touch_press == TOUCH_PRESS_GAME) && (buttons & PAD_TOUCHPAD) ? 2 : 0;
+    p[10] = (!touchpad_mouse || touch_game) && (buttons & PAD_TOUCHPAD) ? 2 : 0;
     for (unsigned i = 0; i < 3; i++)
     {
         pack_sensor(p + 16 + 2*i, s->angular_velocity[i] * (16.f * 57.29578f));
@@ -550,71 +555,20 @@ static int voice_admit(const struct ps5_desktop_voice_edit *edit)
     return 1;
 }
 
-/* WoW can warp the cursor to the middle of the screen on a click, for
- * example when it hands control back to the gamepad. If nothing else moved
- * the cursor since the press, put it back once the button is up. A camera
- * drag never gets here: it moves, and WoW restores the cursor itself. */
-#define CLICK_WARP_DISTANCE 48
-#define CLICK_WARP_SETTLE_US 50000
-#define CLICK_WARP_WATCH_US 400000
-static struct click_watch
-{
-    enum { CLICK_IDLE, CLICK_PRESSED, CLICK_WATCHED } state;
-    int x, y, seen;
-    uint64_t pressed, released;
-} click_watch;
-
-static void click_watch_event(const union ps5_title_input *event)
-{
-    const struct ps5_desktop_mouse *mouse = &event->mouse;
-    if (event->header.type != PS5_DESKTOP_MOUSE && event->header.type != PS5_TITLE_INPUT_RESET) return;
-    if (event->header.type == PS5_TITLE_INPUT_RESET || mouse->button != PS5_DESKTOP_BUTTON_LEFT ||
-        (mouse->kind & ~PS5_TITLE_MOUSE_RELATIVE) != PS5_DESKTOP_MOUSE_BUTTON)
-        click_watch.state = CLICK_IDLE;
-    else if (mouse->down)
-        click_watch = (struct click_watch){.state = CLICK_PRESSED, .pressed = input_now_us()};
-    else click_watch.released = input_now_us();
-}
-
-/* Called with the queue drained. Returns 1 with the move back in out. */
-static int click_watch_idle(union ps5_title_input *out, int *seen)
-{
-    uint64_t now;
-    if (click_watch.state == CLICK_IDLE) return 0;
-    if (click_watch.state == CLICK_PRESSED)
-    {
-        /* Wine has every earlier move, and WoW has not seen the press yet. */
-        click_watch.x = cursor_x;
-        click_watch.y = cursor_y;
-        click_watch.state = CLICK_WATCHED;
-        return 0;
-    }
-    now = input_now_us();
-    if (abs(cursor_x - PS5_DESKTOP_WIDTH / 2) > 4 ||
-        (abs(cursor_x - click_watch.x) <= CLICK_WARP_DISTANCE &&
-         abs(cursor_y - click_watch.y) <= CLICK_WARP_DISTANCE))
-    {
-        if (click_watch.released && now - click_watch.released > CLICK_WARP_WATCH_US)
-            click_watch.state = CLICK_IDLE;
-        return 0;
-    }
-    *seen = !click_watch.seen;
-    click_watch.seen = 1;
-    if (!click_watch.released || now - click_watch.released < CLICK_WARP_SETTLE_US) return 0;
-    out->mouse = (struct ps5_desktop_mouse){.header = {PS5_DESKTOP_MOUSE, sizeof(out->mouse)},
-        .kind = PS5_DESKTOP_MOUSE_MOVE, .x = click_watch.x, .y = click_watch.y};
-    click_watch.state = CLICK_IDLE;
-    return 1;
-}
+/* The cursor sometimes jumps, mostly to the middle of the screen. Log every
+ * move that the last event given to Wine doesn't explain. */
+#define CURSOR_JUMP 48
+static int cursor_sent;
 
 int pw_title_read_input(union ps5_title_input *out, unsigned capacity,
                         int x, int y, int width, int height)
 {
-    int result = 0, seen = 0, restored = 0;
-    struct click_watch watch;
+    int result = 0, jumped = 0, from_x, from_y;
     static unsigned logged;
     if (capacity < sizeof(*out)) return 0;
     pthread_mutex_lock(&input_lock);
+    from_x = cursor_x;
+    from_y = cursor_y;
     if (atomic_exchange(&voice_queue_reset, 0)) voice_first = voice_count = 0;
     if (atomic_exchange(&reset_requested, 0))
     {
@@ -630,6 +584,7 @@ int pw_title_read_input(union ps5_title_input *out, unsigned capacity,
             cursor_x = next_x;
             cursor_y = next_y;
             cursor_changed = 1;
+            jumped = abs(next_x - from_x) + abs(next_y - from_y) > CURSOR_JUMP + cursor_sent;
         }
     }
     if (reset_pending)
@@ -654,18 +609,23 @@ int pw_title_read_input(union ps5_title_input *out, unsigned capacity,
         result = 1;
         atomic_fetch_add(&stat_read, 1);
     }
-    if (result) click_watch_event(out);
-    else result = restored = click_watch_idle(out, &seen);
-    watch = click_watch;
+    cursor_sent = 0;
+    if (result && out->header.type == PS5_DESKTOP_MOUSE)
+    {
+        /* Wine may accelerate relative moves, up to four times. */
+        if (out->mouse.kind == PS5_DESKTOP_MOUSE_MOVE) cursor_sent = PS5_DESKTOP_WIDTH + PS5_DESKTOP_HEIGHT;
+        else if (out->mouse.kind == (PS5_DESKTOP_MOUSE_MOVE | PS5_TITLE_MOUSE_RELATIVE))
+            cursor_sent = 4 * (abs(out->mouse.x) + abs(out->mouse.y));
+    }
     x = cursor_x;
     y = cursor_y;
     pthread_mutex_unlock(&input_lock);
-    if ((seen || restored) && logged < 64)
+    if (jumped && logged < 500)
     {
         logged++;
-        io_log("title cursor centred by the game home=%d,%d at=%d,%d since_press_ms=%u down=%d restored=%d",
-               watch.x, watch.y, x, y, (unsigned)((input_now_us() - watch.pressed) / 1000),
-               !watch.released, restored);
+        io_log("title cursor jumped from=%d,%d to=%d,%d pressed=%#x two_finger=%d since_ms=%u",
+               from_x, from_y, x, y, atomic_load(&pad_pressed), atomic_load(&touch_game),
+               (unsigned)((input_now_us() - atomic_load(&pad_changed_at)) / 1000));
     }
     return result;
 }
@@ -717,114 +677,59 @@ static struct touch_session
     uint16_t origin_x, origin_y;
 } touch_session;
 
-/* A finger at rest still wobbles by a few units. The cursor trails the
- * finger by this radius (about 0.25 mm, as libinput's hysteresis does), so
- * wobble inside the circle moves nothing. In sixteenths of a touch unit. */
-#define TOUCH_FINE 16
-#define TOUCH_REST_RADIUS (8 * TOUCH_FINE)
-static struct { int x, y; } touch_follow;
-
-/* The largest wobble absorbed under a finger resting half a second, for the
- * 10 s klog line. */
-static struct { uint64_t since; int left, top, right, bottom, span; } touch_rest;
-
-/* Ignore fingertip roll at the switch and briefly on release. Never
- * reverse motion already sent to Wine, even on a second click. */
-#define TOUCH_PRESS_SLOP 24
+/* The cursor follows the finger once it has moved past some slack, separately
+ * across and down, so the wobble of a resting finger (within about 0.25 mm)
+ * moves nothing. A press rolls the fingertip further: it gets more slack, as
+ * does the moment after its release, until the finger leaves it. */
+#define TOUCH_REST_SLACK 8
+#define TOUCH_PRESS_SLACK 20
 #define TOUCH_RELEASE_HOLD_US 60000
-static struct touch_still
+static struct
 {
-    int held, was_pressed;
-    uint16_t x, y;
-    uint64_t until; /* 0: held until the finger leaves the slop */
-} touch_still;
+    int x, y;
+    int pressed, held;
+    uint64_t until; /* 0: held until the finger leaves the slack */
+} touch_follow;
 
-static void touch_hold(const struct input_event *event, uint64_t until)
+static void touch_rebase(const struct input_event *event)
 {
-    touch_still.held = 1;
-    touch_still.x = event->touch_x;
-    touch_still.y = event->touch_y;
-    touch_still.until = until;
+    touch_follow.x = event->touch_x;
+    touch_follow.y = event->touch_y;
 }
 
 static void touch_press_edges(const struct input_event *event, int pressed, uint64_t now)
 {
-    if (pressed && !touch_still.was_pressed)
-        touch_hold(event, 0);
-    else if (!pressed && touch_still.was_pressed)
-        touch_hold(event, now + TOUCH_RELEASE_HOLD_US);
-    touch_still.was_pressed = pressed;
+    if (pressed == touch_follow.pressed) return;
+    touch_follow.pressed = pressed;
+    touch_follow.held = 1;
+    touch_follow.until = pressed ? 0 : now + TOUCH_RELEASE_HOLD_US;
+    touch_rebase(event);
 }
 
-static int touch_still_holds(const struct input_event *event, uint64_t now)
+static int touch_past(int distance, int slack)
 {
-    int ox, oy;
-    if (!touch_still.held) return 0;
-    if (touch_still.until && now >= touch_still.until) return touch_still.held = 0;
-    ox = (int)event->touch_x - touch_still.x;
-    oy = (int)event->touch_y - touch_still.y;
-    if (ox * ox + oy * oy > TOUCH_PRESS_SLOP * TOUCH_PRESS_SLOP) return touch_still.held = 0;
-    return 1;
-}
-
-static void touch_rebase(const struct input_event *event)
-{
-    touch_follow.x = event->touch_x * TOUCH_FINE;
-    touch_follow.y = event->touch_y * TOUCH_FINE;
-    touch_rest.since = 0;
-}
-
-static void touch_rested(const struct input_event *event, uint64_t now)
-{
-    int x = event->touch_x, y = event->touch_y;
-    if (!touch_rest.since)
-    {
-        touch_rest.since = now;
-        touch_rest.left = touch_rest.right = x;
-        touch_rest.top = touch_rest.bottom = y;
-    }
-    if (x < touch_rest.left) touch_rest.left = x;
-    if (x > touch_rest.right) touch_rest.right = x;
-    if (y < touch_rest.top) touch_rest.top = y;
-    if (y > touch_rest.bottom) touch_rest.bottom = y;
-    if (now - touch_rest.since < 500000) return;
-    x = touch_rest.right - touch_rest.left;
-    y = touch_rest.bottom - touch_rest.top;
-    if (x > touch_rest.span) touch_rest.span = x;
-    if (y > touch_rest.span) touch_rest.span = y;
-}
-
-static int integer_root(unsigned value)
-{
-    unsigned root = 0;
-    for (unsigned bit = 1u << 15; bit; bit >>= 1)
-        if ((root + bit) * (root + bit) <= value) root += bit;
-    return root;
+    return distance > slack ? distance - slack : distance < -slack ? distance + slack : 0;
 }
 
 /* Two cursor pixels per touch unit. */
 static void touch_motion(const struct input_event *event, uint64_t now)
 {
-    int x = touch_follow.x, y = touch_follow.y, dx, dy, distance;
-    if (touch_still_holds(event, now))
+    int x, y, dx, dy, slack;
+    if (touch_follow.until && now >= touch_follow.until)
     {
+        touch_follow.held = touch_follow.until = 0;
         touch_rebase(event);
-        return;
     }
-    dx = event->touch_x * TOUCH_FINE - x;
-    dy = event->touch_y * TOUCH_FINE - y;
-    distance = integer_root(dx * dx + dy * dy);
-    if (distance <= TOUCH_REST_RADIUS)
-    {
-        touch_rested(event, now);
-        return;
-    }
-    touch_rest.since = 0;
-    touch_follow.x += dx * (distance - TOUCH_REST_RADIUS) / distance;
-    touch_follow.y += dy * (distance - TOUCH_REST_RADIUS) / distance;
-    dx = touch_follow.x / (TOUCH_FINE / 2) - x / (TOUCH_FINE / 2);
-    dy = touch_follow.y / (TOUCH_FINE / 2) - y / (TOUCH_FINE / 2);
-    if (dx || dy) relative_motion(dx, dy);
+    slack = touch_follow.held ? TOUCH_PRESS_SLACK : TOUCH_REST_SLACK;
+    x = event->touch_x - touch_follow.x;
+    y = event->touch_y - touch_follow.y;
+    dx = touch_past(x, slack);
+    dy = touch_past(y, slack);
+    if (!dx && !dy) return;
+    touch_follow.held = touch_follow.until = 0;
+    touch_follow.x += touch_past(x, TOUCH_REST_SLACK);
+    touch_follow.y += touch_past(y, TOUCH_REST_SLACK);
+    relative_motion(dx * 2, dy * 2);
 }
 
 static void touchpad_gesture(const struct input_event *event, uint64_t now)
@@ -832,20 +737,9 @@ static void touchpad_gesture(const struct input_event *event, uint64_t now)
     unsigned touches = event->connected ? event->touches : 0;
     int pressed = event->connected && (event->code & PAD_TOUCHPAD);
     int same, dy = 0;
-    if (!touches)
-    {
-        /* During quick clicks the switch can close before the contact
-         * arrives, or outlast it. Anchor on landing, unless already dragging. */
-        if (!pressed || !touch_still.was_pressed)
-            touch_still = (struct touch_still){.held = pressed, .was_pressed = pressed};
-    }
-    else
-    {
-        /* A new or replaced finger restarts any hold from where it lands. */
-        if (touch_still.held && !(touch_active && touch_id == event->touch_id))
-            touch_hold(event, touch_still.until);
-        touch_press_edges(event, pressed, now);
-    }
+    /* The switch can close before the contact arrives, or outlast it: a new or
+     * replaced finger rebases below and keeps any hold. */
+    touch_press_edges(event, pressed, now);
     if (touch_session.two && touches < 2)
     {
         if (event->connected && !touch_session.two_pressed && !touch_session.two_moved &&
@@ -888,7 +782,7 @@ static void touchpad_gesture(const struct input_event *event, uint64_t now)
             if (ox * ox + oy * oy > TOUCH_TAP_MOVE * TOUCH_TAP_MOVE) touch_session.two_moved = 1;
         }
         if (pressed) touch_session.two_pressed = 1;
-        if (pressed && touch_press != TOUCH_PRESS_GAME) touch_motion(event, now);
+        if (pressed && !touch_game) touch_motion(event, now);
         else touch_rebase(event);
         if (!pressed)
         {
@@ -906,7 +800,7 @@ static void touchpad_gesture(const struct input_event *event, uint64_t now)
     {
         int settling = touch_session.two_ended && now - touch_session.two_ended < TOUCH_LIFT_GRACE_US;
         touch_session.scroll = 0;
-        if (pressed ? touch_press != TOUCH_PRESS_GAME : !touch_session.scrolled && !settling)
+        if (pressed ? !touch_game : !touch_session.scrolled && !settling)
             touch_motion(event, now);
         else touch_rebase(event);
     }
@@ -1269,8 +1163,6 @@ static atomic_int text_focused;
 static atomic_uint text_focus_count;
 static atomic_int text_focus_managed; /* seen it switched off: not just the default */
 static int keyboard_typed, text_keyboard;
-static unsigned pad_previous;
-static uint64_t pad_button_at;
 
 /* source 1 is that signal. The others (2 the IME's open status, 3 its
  * position) are only logged, to show what else WoW reports. */
@@ -1297,7 +1189,7 @@ static void text_focus_tick(uint64_t now)
     }
     else if (selected != handled && atomic_load(&text_focus_managed) && user >= 0 && !ime_is_open() && !keyboard_typed &&
              !voice_chat_open && !voice_pending.active && voice_hold.phase == VOICE_IDLE &&
-             pad_button_at && now - pad_button_at <= TEXT_FOCUS_PRESS_US)
+             pad_changed_at && now - pad_changed_at <= TEXT_FOCUS_PRESS_US)
         text_keyboard = !ime_show(user, 1);
     handled = selected;
 }
@@ -1330,9 +1222,12 @@ static void corner_keys(int pressed)
 static void route_pad(const struct input_event *event, uint64_t now, void *context)
 {
     struct input_event pointer = *event, state = *event;
-    unsigned buttons;
-    if (event->code != pad_previous) pad_button_at = now;
-    pad_previous = event->code;
+    unsigned buttons, code = event->connected ? event->code : 0, pressed = code & ~pad_previous;
+    if (code != pad_previous) pad_changed_at = now;
+    if (pressed) pad_pressed = pressed;
+    if (pressed & PAD_TOUCHPAD)
+        touch_game = dualsense && touchpad_mouse && event->touches >= 2 && !ime_is_open();
+    pad_previous = code;
     uint64_t released_at = osk_chord_drop_at;
     int chord_released = osk_chord_update(event->code, event->connected, now);
     int chord_down = osk_chord_active && !chord_released;
@@ -1421,10 +1316,6 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
         state.lx = state.ly = state.rx = state.ry = 128;
         buttons = 0;
     }
-    if (!event->connected || !(event->code & PAD_TOUCHPAD)) touch_press = TOUCH_PRESS_NONE;
-    else if (!touch_press)
-        touch_press = dualsense && touchpad_mouse && event->touches >= 2 && !ime_is_open() ?
-                      TOUCH_PRESS_GAME : TOUCH_PRESS_CLICK;
     gamepad_update(&state, buttons);
     if (!dualsense && !touchpad_mouse)
         corner_keys(event->connected && (event->code & PAD_TOUCHPAD) && !ime_is_open());
@@ -1438,7 +1329,7 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
         pointer.code = event->code & PAD_TOUCHPAD;
         pointer.lx = pointer.ly = pointer.rx = pointer.ry = 128;
     }
-    if (!touchpad_mouse || touch_press == TOUCH_PRESS_GAME) pointer.code &= ~PAD_TOUCHPAD;
+    if (!touchpad_mouse || touch_game) pointer.code &= ~PAD_TOUCHPAD;
     if (touchpad_mouse) touchpad_gesture(event, now);
     else touch_active = 0;
     /* GPU touchpad motion is handled above, not the product's absolute
@@ -1574,9 +1465,6 @@ static void *poll_devices(void *unused)
                 if (multi)
                     io_log("title pad records window_s=10 multi=%u reordered=%u", multi, reordered);
             }
-            if (touch_rest.span)
-                io_log("title touch rest window_s=10 span=%d", touch_rest.span);
-            touch_rest.span = 0;
             for (unsigned slot = 0; slot < input_keyboard_diagnostic_count(); slot++)
             {
                 struct input_keyboard_diagnostics diagnostic;
