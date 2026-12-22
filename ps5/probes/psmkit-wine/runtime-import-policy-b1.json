@@ -6046,13 +6046,6 @@
       "binding": "strong",
       "module": "wineserver.so",
       "owner": "fself_public_or_platform",
-      "symbol": "ps5_heap_calloc",
-      "target": "ps5_heap_calloc"
-    },
-    {
-      "binding": "strong",
-      "module": "wineserver.so",
-      "owner": "fself_public_or_platform",
       "symbol": "ps5_heap_free",
       "target": "ps5_heap_free"
     },
