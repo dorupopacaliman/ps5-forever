@@ -133,8 +133,8 @@ Wine reports WoW's text input to the game parent through `wineTextInput`
 open status, 3 its position). Source 1 opens the PS5 keyboard within a second
 of a controller button, and closes it again only if it opened it. It is ignored
 until WoW has switched text input off once, during voice chat, and after any
-physical keyboard key. WoW also switches it on as it exits, so the keyboard
-waits until WoW has read input for another 100 ms. In the game it opens on the
+physical keyboard key. WoW also switches it on as it exits; Wine reports that as
+off once WoW has unregistered its crash handler. In the game it opens on the
 half of the screen away from the cursor and keeps its last text, so Backspace
 can correct it. Boxes selected with L1 or R1 (chat tabs) do not open it. The
 Circle or R2 press that closes it is kept from WoW until released.

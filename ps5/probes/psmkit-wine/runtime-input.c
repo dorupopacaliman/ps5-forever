@@ -559,7 +559,6 @@ static int voice_admit(const struct ps5_desktop_voice_edit *edit)
  * move that the last event given to Wine doesn't explain. */
 #define CURSOR_JUMP 48
 static int cursor_sent;
-static _Atomic uint64_t input_read_at; /* when WoW last asked for input */
 
 int pw_title_read_input(union ps5_title_input *out, unsigned capacity,
                         int x, int y, int width, int height)
@@ -567,7 +566,6 @@ int pw_title_read_input(union ps5_title_input *out, unsigned capacity,
     int result = 0, jumped = 0, from_x, from_y;
     static unsigned logged;
     if (capacity < sizeof(*out)) return 0;
-    atomic_store(&input_read_at, input_now_us());
     pthread_mutex_lock(&input_lock);
     from_x = cursor_x;
     from_y = cursor_y;
@@ -1170,8 +1168,8 @@ static int keyboard_open(void)
  * focus; Wine passes that on from its own thread. A box selected with the pad
  * opens the PS5 keyboard. Voice chat opens WoW's chat box itself, and nobody
  * typing on a USB keyboard wants the screen covered. WoW also enables it as it
- * exits: it has to go on reading input for a moment first. L1 and R1 switch
- * chat tabs, each with its own box: that is not selecting one. */
+ * exits, which Wine reports as off, and for an instant as it logs in. L1 and R1
+ * switch chat tabs, each with its own box: that is not selecting one. */
 #define TEXT_FOCUS_PRESS_US 1000000
 #define TEXT_FOCUS_SETTLE_US 100000
 static atomic_int text_focused;
@@ -1193,7 +1191,7 @@ void pw_title_text_input(int active, int source)
     atomic_store(&text_focused, !!active);
 }
 
-static void text_focus_tick(void)
+static void text_focus_tick(uint64_t now)
 {
     static uint64_t handled;
     uint64_t selected = atomic_load(&text_focus_at);
@@ -1203,7 +1201,7 @@ static void text_focus_tick(void)
         text_keyboard = 0;
         return;
     }
-    if (selected == handled || atomic_load(&input_read_at) < selected + TEXT_FOCUS_SETTLE_US) return;
+    if (selected == handled || now < selected + TEXT_FOCUS_SETTLE_US) return;
     handled = selected;
     if (atomic_load(&text_focus_managed) && user >= 0 && !ime_is_open() && !keyboard_typed &&
         !voice_chat_open && !voice_pending.active && voice_hold.phase == VOICE_IDLE &&
@@ -1550,7 +1548,7 @@ static void *poll_devices(void *unused)
         }
         if (ime_poll(&edit)) route_ime(&edit);
         voice_tick(input_now_us());
-        text_focus_tick();
+        text_focus_tick(input_now_us());
         usleep(4000);
     }
     return NULL;
