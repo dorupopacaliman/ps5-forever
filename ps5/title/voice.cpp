@@ -1,6 +1,7 @@
 /* Local-only transcription. Audio lives in memory until this hold ends;
  * diagnostics never include audio, token IDs, model output or exception text. */
 #include "voice.h"
+#include "mic.h"
 #include "voice-file.h"
 #include "voice-model.h"
 #include "voice-transcribe.h"
@@ -21,10 +22,6 @@
 
 extern "C" int sceKernelDebugOutText(int, const char *);
 extern "C" int scePthreadSetprio(pthread_t, int);
-extern "C" int sceAudioInInit(void);
-extern "C" int sceAudioInOpen(int, unsigned, unsigned, unsigned, unsigned, unsigned);
-extern "C" int sceAudioInInput(int, void *);
-extern "C" int sceAudioInClose(int);
 /* The driver's count of free direct memory, which everything here shares. */
 extern "C" uint64_t radv_ps5_memory_available_bytes(void);
 
@@ -39,8 +36,8 @@ std::atomic<bool> selected_vulkan{false};
  * Whisper checks it between encoder/decoder steps without taking the lock. */
 std::atomic<bool> cancel_decode{false};
 bool decode_cancelled(void *) { return cancel_decode.load(std::memory_order_relaxed); }
-bool capture_pending, audio_initialized;
-int pending_handle = -1, audio_init_status;
+bool capture_pending;
+int pending_handle = -1;
 unsigned pending_generation;
 unsigned generation;
 std::vector<float> audio;
@@ -96,27 +93,27 @@ void *record(void *)
             const bool keep = !stopping && generation == id && requested;
             pthread_mutex_unlock(&lock);
             if (!keep) break;
-            alignas(64) int16_t block[256];
-            const int rc = sceAudioInInput(handle, block);
+            int16_t block[256];
+            const int rc = pw_mic_read(handle, block, 256, 100);
             pthread_mutex_lock(&lock);
             if (generation == id)
             {
                 if (rc < 0) { capture_error = true; failed = true; }
-                else
+                else if (rc)
                 {
-                    nonzero |= voice_pcm_nonzero(block, 256) != 0;
+                    nonzero |= voice_pcm_nonzero(block, rc) != 0;
                     try
                     {
                         const size_t at = audio.size();
-                        audio.resize(at + 256);
-                        for (unsigned i = 0; i < 256; i++) audio[at + i] = block[i] / 32768.0f;
+                        audio.resize(at + rc);
+                        for (int i = 0; i < rc; i++) audio[at + i] = block[i] / 32768.0f;
                     }
                     catch (...) { capture_error = true; failed = true; }
                 }
             }
             pthread_mutex_unlock(&lock);
         }
-        if (handle >= 0) sceAudioInClose(handle);
+        if (handle >= 0) pw_mic_close(handle);
         pthread_mutex_lock(&lock);
         if (generation == id)
         {
@@ -130,7 +127,7 @@ void *record(void *)
     capture_pending = false;
     pending_handle = -1;
     pthread_mutex_unlock(&lock);
-    if (unused_handle >= 0) sceAudioInClose(unused_handle);
+    if (unused_handle >= 0) pw_mic_close(unused_handle);
     return nullptr;
 }
 
@@ -465,9 +462,8 @@ extern "C" void pw_voice_capture(int user)
     {
         /* Open on the physical press edge, not after the 400-ms classifier
          * or cold model load. The recorder exclusively owns it after wake. */
-        if (capture_pending && pending_handle >= 0) sceAudioInClose(pending_handle);
-        if (!audio_initialized) { audio_init_status = sceAudioInInit(); audio_initialized = true; }
-        pending_handle = audio_init_status < 0 ? audio_init_status : sceAudioInOpen(user, 1, 0, 256, 16000, 0);
+        if (capture_pending && pending_handle >= 0) pw_mic_close(pending_handle);
+        pending_handle = pw_mic_open(user);
         pending_generation = generation;
         capture_pending = true;
     }

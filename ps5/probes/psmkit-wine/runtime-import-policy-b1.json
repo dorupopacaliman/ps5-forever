@@ -5143,8 +5143,22 @@
       "binding": "strong",
       "module": "wineps5audio.so",
       "owner": "title_ntdll",
+      "symbol": "NtCreateSection",
+      "target": "NtCreateSection"
+    },
+    {
+      "binding": "strong",
+      "module": "wineps5audio.so",
+      "owner": "title_ntdll",
       "symbol": "NtFreeVirtualMemory",
       "target": "NtFreeVirtualMemory"
+    },
+    {
+      "binding": "strong",
+      "module": "wineps5audio.so",
+      "owner": "title_ntdll",
+      "symbol": "NtMapViewOfSection",
+      "target": "NtMapViewOfSection"
     },
     {
       "binding": "strong",
@@ -5166,6 +5180,13 @@
       "owner": "title_ntdll",
       "symbol": "NtSetEvent",
       "target": "NtSetEvent"
+    },
+    {
+      "binding": "strong",
+      "module": "wineps5audio.so",
+      "owner": "title_ntdll",
+      "symbol": "NtUnmapViewOfSection",
+      "target": "NtUnmapViewOfSection"
     },
     {
       "binding": "strong",
@@ -5219,6 +5240,13 @@
     {
       "binding": "strong",
       "module": "wineps5audio.so",
+      "owner": "title_ntdll",
+      "symbol": "__wine_ps5_microphone",
+      "target": "__wine_ps5_microphone"
+    },
+    {
+      "binding": "strong",
+      "module": "wineps5audio.so",
       "owner": "fself_public_or_platform",
       "symbol": "calloc",
       "target": "calloc"
@@ -5243,6 +5271,13 @@
       "owner": "fself_public_or_platform",
       "symbol": "getenv",
       "target": "getenv"
+    },
+    {
+      "binding": "strong",
+      "module": "wineps5audio.so",
+      "owner": "fself_public_or_platform",
+      "symbol": "getpid",
+      "target": "getpid"
     },
     {
       "binding": "strong",

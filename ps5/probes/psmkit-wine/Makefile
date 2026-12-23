@@ -34,6 +34,7 @@ TITLE_DESKTOP := ../../title/main.c ../../title/hub.c ../../title/compositor.c \
 TITLE_VOICE := ../../title/voice.cpp ../../title/voice.h ../../title/voice-state.c \
 	../../title/voice-state.h ../../title/stubs/libSceAudioIn_stub.c
 TITLE_VOICE += ../../title/voice-model.h ../../title/voice-file.h forever-download.h
+TITLE_VOICE += ../../title/mic.c ../../title/mic.h
 TITLE_VOICE += ../../title/voice-transcribe.cpp ../../title/voice-transcribe.h
 TITLE_VOICE += ../../title/voice-overlay-raster.c ../../title/voice-overlay-raster.h \
 	../../title/voice-overlay-vulkan.c ../../title/voice-overlay-vulkan.h ../../title/bitmap-font.h
@@ -113,7 +114,8 @@ test: $(HOST_OUT)/test-protocol $(HOST_OUT)/test-supervisor-admission $(HOST_OUT
 		$(HOST_OUT)/test-title-voice-overlay $(HOST_OUT)/test-title-voice-overlay-vulkan \
 		$(HOST_OUT)/test-runtime-relaunch $(HOST_OUT)/test-wow-channels \
 		$(HOST_OUT)/test-battlenet-restart $(HOST_OUT)/test-audio-mixer \
-		$(HOST_OUT)/test-audio-selection $(HOST_OUT)/test-fd-parking \
+		$(HOST_OUT)/test-audio-selection $(HOST_OUT)/test-audio-bridge \
+		$(HOST_OUT)/test-title-mic $(HOST_OUT)/test-fd-parking \
 		$(HOST_OUT)/test-writebroker-autostart $(HOST_OUT)/test-writebroker-space $(HOST_OUT)/test-title-log \
 		$(HOST_OUT)/test-forever-setup $(HOST_OUT)/test-forever-menu $(HOST_OUT)/test-forever-exit \
 		$(HOST_OUT)/test-addonforge-client $(HOST_OUT)/test-addonforge-worker $(HOST_OUT)/test-addonforge-security $(HOST_OUT)/test-addon-trash-native \
@@ -151,6 +153,8 @@ test: $(HOST_OUT)/test-protocol $(HOST_OUT)/test-supervisor-admission $(HOST_OUT
 	$(HOST_OUT)/test-battlenet-restart
 	$(HOST_OUT)/test-audio-mixer
 	$(HOST_OUT)/test-audio-selection
+	$(HOST_OUT)/test-audio-bridge
+	$(HOST_OUT)/test-title-mic
 	$(HOST_OUT)/test-fd-parking
 	$(HOST_OUT)/test-writebroker-autostart
 	$(HOST_OUT)/test-writebroker-space
@@ -201,6 +205,19 @@ $(HOST_OUT)/test-audio-mixer: test-audio-mixer.c \
 	$(HOST_CC) -std=c11 -O2 -g -Wall -Wextra -Werror \
 		-I "$(WINE_SRC)/dlls/wineps5audio.drv" \
 		test-audio-mixer.c $(WINE_SRC)/dlls/wineps5audio.drv/mixer.c -o $@
+
+AUDIO_DRV := $(WINE_SRC)/dlls/wineps5audio.drv
+$(HOST_OUT)/test-audio-bridge: test-audio-bridge.c \
+		$(AUDIO_DRV)/bridge.c $(AUDIO_DRV)/bridge.h \
+		$(AUDIO_DRV)/capture.c $(AUDIO_DRV)/capture.h $(AUDIO_DRV)/mixer.h
+	mkdir -p $(HOST_OUT)
+	$(HOST_CC) -std=gnu11 -O2 -g -Wall -Wextra -Werror -pthread -I "$(AUDIO_DRV)" \
+		test-audio-bridge.c $(AUDIO_DRV)/bridge.c $(AUDIO_DRV)/capture.c -o $@ -lm
+
+$(HOST_OUT)/test-title-mic: test-title-mic.c ../../title/mic.c ../../title/mic.h
+	mkdir -p $(HOST_OUT)
+	$(HOST_CC) -std=gnu11 -O2 -g -Wall -Wextra -Werror -pthread \
+		test-title-mic.c ../../title/mic.c -o $@
 
 $(HOST_OUT)/test-runtime-relaunch: test-runtime-relaunch.c runtime-relaunch.h wow-channels.h forever-paths.h \
 		forever-setup.h $(PREFIX_INIT_HEADER) sha256.h protocol.h
