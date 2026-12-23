@@ -1,21 +1,24 @@
 # WoW freezes and the voice chat crash
 
-What we learned in December 2026 about three separate bugs, so the work can
+What we learned in December 2026 about four separate bugs, so the work can
 resume if one of them comes back:
 
-| Bug | What the player sees | Cause | Status on 2026-12-22 |
+| Bug | What the player sees | Cause | Status on 2026-12-23 |
 | --- | --- | --- | --- |
 | [Gameplay freeze](#gameplay-freeze) | The picture stops during play or a loading screen and never recovers | Deadlock on the title heap | Cause known, fixed |
+| [Freeze in crowds](#freeze-in-crowds) | The picture stops in a place full of players and never recovers | The memory shared by CPU and GPU runs out | Cause known, use reduced, not proven fixed |
 | [Exit freeze](#exit-freeze) | **Exit Game** never finishes | Stale upper bits in a one-byte syscall argument | Cause known, fixed |
 | [Voice chat crash](#voice-chat-crash) | The whole app closes with the PS5 error screen | Unknown. It followed a failed transcription | Recovery and logging added, not yet exercised |
 
 The fixes are in `main` and in releases after 01.000.025. Release 01.000.025
-and earlier have both freeze bugs. See [Where the fixes are](#where-the-fixes-are).
+and earlier have all three freeze bugs. See [Where the fixes are](#where-the-fixes-are).
 
-Testing stopped by choice, not because it was finished. The last test build
-had all the fixes and ran one session of about 99 minutes with no freeze, no
+Testing stopped by choice, not because it was finished. For the
+gameplay freeze, the exit freeze and the voice crash, the last test build had
+all the fixes and ran one session of about 99 minutes with no freeze, no
 warning lines and a normal exit. The original target was five such sessions.
 The bugs were intermittent, so one clean session is encouraging but not proof.
+The freeze in crowds has [its own test results](#test-results-in-crowds).
 
 ## If it happens again
 
@@ -45,7 +48,8 @@ The bugs were intermittent, so one clean session is encouraging but not proof.
 | `title hang watchdog` once during an exit that then finishes | Probably harmless, see [A slow exit](#a-slow-exit-is-not-a-freeze) |
 | `voice event=decode_error` | A failed transcription, with its error code |
 | `wine: title native thread fault` | A crash on a thread Wine did not create, such as voice. The address is the real one |
-| None of these | Probably a new bug. Do not assume it is one of the three |
+| `radv/ps5 memory: free_mib=` close to 0 in the last lines before the freeze | The [freeze in crowds](#freeze-in-crowds) |
+| None of these | Probably a new bug. Do not assume it is one of the four |
 
 The watchdog reports once no frame has been presented for 15 seconds.
 The `title hang server`, `callback`, `suspend` and `last` lines are **not in
@@ -104,6 +108,52 @@ again waiting on a lock that a suspended thread could hold. The heap was
 the lock we caught, but any lock shared by the server and WoW's threads can
 fail the same way. The alternative we did not build is to delay the suspend
 until the thread has left the heap.
+
+## Freeze in crowds
+
+Seen twice on 2026-12-22, in Thunder Bluff and in Orgrimmar, after about 65
+and 16 minutes.
+
+### Cause of the freeze in crowds
+
+CPU, GPU and the helper processes share one pool of 11.44 GB. When it is full,
+WoW cannot create its next 64 MB graphics heap (`0x8007000E`) and hangs
+on its own lock. In the frozen game we read, 77 MB was left. Two things
+filled the pool:
+
+- **Player textures.** WoW builds about 18 MB of uncompressed textures in
+  ordinary memory for each player coming into view. That was about 1.3 GB
+  in the last 6 to 30 seconds.
+- **The speech model.** It held 1.4 GB from the first voice message until the
+  game closed, and never used 494 MB of that.
+
+Fragmentation looked like the cause at first and was not: memory of the helper
+processes had been counted as free.
+
+### What changed
+
+| Commit | Change |
+| --- | --- |
+| `8db5b49` | The driver builds large buffers from smaller blocks, counts video memory once and keeps 2 GB for the CPU side |
+| `cfe2343` | The speech model takes 494 MB less. It unloads after 5 minutes idle, after 30 seconds with less than 2 GB free, and at once below 1 GB |
+| `1233b3b` | The default WoW settings use smaller player textures (`componentTextureLevel 1`) |
+
+The launcher installs the default settings only where WoW has none. **Reset all
+settings** in its menu applies them to an existing installation. It never
+does that by itself, because players may want higher settings.
+
+### Test results in crowds
+
+No freeze and no memory errors in 25 minutes on 2026-12-22 and about 105 minutes
+on 2026-12-23, the last 90 of them standing still in a crowded Orgrimmar. Free memory stayed near
+3 GB, and near 2 GB while the speech model was loaded. An hour of
+moving through crowds, which loads more players and areas, was not
+tested.
+
+The driver logs `radv/ps5 memory: free_mib= driver_mib=` every 30 seconds. If
+the freeze returns, also copy WoW's `_forever_/Logs/gx.log` before starting
+the game again, because WoW overwrites it. The next place to save memory is the
+four helper processes, up to about 400 MB, which needs an SDK rebuild.
 
 ## Exit freeze
 
