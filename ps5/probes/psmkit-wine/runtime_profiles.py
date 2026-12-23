@@ -286,7 +286,7 @@ def profile(overrides=None):
     selected.setdefault('child_dll_overrides', selected['dll_overrides'])
     if selected['gpu']:
         # The game parent owns the console port; PsmKit children load the
-        # same driver but use its clocked silent fallback.
+        # same driver, which sends their sound to the parent.
         selected['module_paths']['wineps5audio.so'] = (
             root + '/lib/wine/x86_64-unix/wineps5audio.so')
         # D3D's Vulkan path: winevulkan's Unix side reaches RADV through win32u.

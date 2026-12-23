@@ -321,7 +321,7 @@ SPECIAL = {
 TITLE_NTDLL_EXPORTS = {
     'KeAddSystemServiceTable', 'KeUserModeCallback', 'NtAddAtom',
     'NtAllocateLocallyUniqueId', 'NtAllocateVirtualMemory', 'NtClose',
-    'NtCreateKey', 'NtCreateMutant', 'NtCreateUserProcess', 'NtCurrentTeb',
+    'NtCreateKey', 'NtCreateMutant', 'NtCreateSection', 'NtCreateUserProcess', 'NtCurrentTeb',
     'NtDelayExecution', 'NtDeleteKey', 'NtDeleteValueKey', 'NtDeviceIoControlFile',
     'NtDuplicateObject', 'NtEnumerateKey', 'NtEnumerateValueKey',
     'NtFreeVirtualMemory', 'NtGetContextThread', 'NtGetNlsSectionPtr',
@@ -341,7 +341,8 @@ TITLE_NTDLL_EXPORTS = {
     '__wine_dbg_strdup', '__wine_ps5_audio_available', '__wine_ps5_audio_close',
     '__wine_ps5_audio_open', '__wine_ps5_audio_output', '__wine_ps5_get_hdr_luminance',
     '__wine_ps5_get_specific', '__wine_ps5_get_vulkan_proc', '__wine_ps5_is_title',
-    '__wine_ps5_key_create', '__wine_ps5_key_delete', '__wine_ps5_set_specific',
+    '__wine_ps5_key_create', '__wine_ps5_key_delete', '__wine_ps5_microphone',
+    '__wine_ps5_set_specific',
     'ntdll_add_syscall_debug_info',
     'ntdll_get_build_dir', 'ntdll_get_data_dir', 'ntdll_get_dos_file_name',
     'ntdll_get_unix_file_name', 'ntdll_set_exception_jmp_buf', 'ntdll_umbstowcs',

@@ -780,7 +780,7 @@ gpu = build_manifest.get('gpu', {})
 require(gpu.get('enabled') == selected.get('gpu', False),
         'native GPU selection differs from the profile')
 require({Path(path).name for path in gpu.get('parent_sources', [])} ==
-        ({'runtime-vulkan.c', 'runtime-input.c', 'input.c', 'pointer.c', 'ime.c', 'voice-state.c',
+        ({'runtime-vulkan.c', 'runtime-input.c', 'input.c', 'pointer.c', 'ime.c', 'mic.c', 'voice-state.c',
           'voice-overlay-raster.c', 'voice-overlay-vulkan.c'}
          if selected.get('gpu', False) else set()),
         'native GPU parent source inventory drift')

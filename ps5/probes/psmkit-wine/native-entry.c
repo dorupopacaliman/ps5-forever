@@ -28,6 +28,7 @@ static void forever_title_voice_shutdown(void);
 #if defined(PW_PARENT_ROLE) && PW_RUNTIME_GPU
 #include <ps5platform/klog.h>
 #include "../../title/voice.h"
+#include "../../title/mic.h"
 void *pw_title_vulkan_proc(const char *);
 int pw_title_input_start(void);
 int pw_pad_exchange(uint8_t *input, const uint8_t *output);
@@ -1437,6 +1438,7 @@ void __attribute__((noreturn)) pw_native_exit(int status)
 #endif
 #if PW_RUNTIME_GPU
     pw_voice_shutdown();
+    pw_mic_shutdown();
 #elif !PW_RUNTIME_HEADLESS
     forever_title_voice_shutdown();
 #endif
@@ -3853,9 +3855,10 @@ int main(int argc, char **argv)
     native_runtime.audio_open = pw_title_audio_open;
     native_runtime.audio_output = pw_title_audio_output;
     native_runtime.audio_close = pw_title_audio_close;
+    native_runtime.microphone = pw_title_microphone;
     if (!pw_title_hdr_luminance_init())
         native_runtime.get_hdr_luminance = pw_title_get_hdr_luminance;
-    io_log("wine: title audio runtime callbacks role=parent open=1 output=1 close=1");
+    io_log("wine: title audio runtime callbacks role=parent open=1 output=1 close=1 microphone=1");
     /* RADV reports VideoOut registration and present failures on C stderr,
      * which no B1 role routes anywhere; send its lines to klog. */
     if (ps5_klog_capture_stderr("[radv] "))
@@ -3934,7 +3937,7 @@ int main(int argc, char **argv)
     native_runtime.desktop_surface = pw_child_desktop_surface;
 #endif
 #if PW_RUNTIME_GPU
-    io_log("wine: title audio runtime callbacks role=child open=0 output=0 close=0 sink=silent");
+    io_log("wine: title audio runtime callbacks role=child open=0 output=0 close=0 sink=parent_bridge");
 #endif
     /* cwd is data only; Wine applies server startup cwd through its title
      * directory emulation, never a native title chdir(). */
@@ -4049,7 +4052,7 @@ int main(int argc, char **argv)
      * Unix-side title/callback checks still gate the native implementation. */
     if (setenv("WINEPS5_TITLE_XINPUT", "1", 1)) return 1;
     /* This marker survives the one-shot loader credentials and makes every
-     * game process, including PsmKit children, select the silent-capable
+     * game process, including PsmKit children, select the bridge-capable
      * title driver on the PE side. */
     errno=0; result=setenv("WINEPS5_TITLE_AUDIO", "1", 1); saved_errno=errno;
     io_log("psmkit-wine startup stage=setenv name=WINEPS5_TITLE_AUDIO value=1 result=%d errno=%d",
