@@ -6,7 +6,7 @@ resume if one of them comes back:
 | Bug | What the player sees | Cause | Status on 2026-12-23 |
 | --- | --- | --- | --- |
 | [Gameplay freeze](#gameplay-freeze) | The picture stops during play or a loading screen and never recovers | Deadlock on the title heap | Cause known, fixed |
-| [Freeze in crowds](#freeze-in-crowds) | The picture stops in a place full of players and never recovers | The memory shared by CPU and GPU runs out | Cause known, use reduced, not proven fixed |
+| [Freeze in crowds](#freeze-in-crowds) | The picture stops in a place full of players and never recovers | The memory shared by CPU and GPU runs out | Cause known, memory use reduced, no freeze since |
 | [Exit freeze](#exit-freeze) | **Exit Game** never finishes | Stale upper bits in a one-byte syscall argument | Cause known, fixed |
 | [Voice chat crash](#voice-chat-crash) | The whole app closes with the PS5 error screen | Unknown. It followed a failed transcription | Recovery and logging added, not yet exercised |
 
@@ -144,11 +144,20 @@ does that by itself, because players may want higher settings.
 
 ### Test results in crowds
 
-No freeze and no memory errors in 25 minutes on 2026-12-22 and about 105 minutes
-on 2026-12-23, the last 90 of them standing still in a crowded Orgrimmar. Free memory stayed near
-3 GB, and near 2 GB while the speech model was loaded. An hour of
-moving through crowds, which loads more players and areas, was not
-tested.
+No freeze and no memory errors in about three and a half hours:
+
+| Session | Play | Lowest free memory |
+| --- | --- | --- |
+| 2026-12-22, 25 minutes | Mostly crowded Orgrimmar | 2.0 GB |
+| 2026-12-23, about 2 hours | 90 minutes standing still in crowded Orgrimmar, then normal play | 2.0 GB |
+| 2026-12-23, about 1 hour | Normal play, moving between places | 2.0 GB |
+
+Free memory was usually near 3 GB. The lows came while the speech model was
+loaded. The frozen game had 77 MB left. WoW also closed normally after
+the 2-hour session.
+
+This is good evidence but not proof. The changes make room, they do not remove the
+limit, so a larger crowd or higher settings could still fill the pool.
 
 The driver logs `radv/ps5 memory: free_mib= driver_mib=` every 30 seconds. If
 the freeze returns, also copy WoW's `_forever_/Logs/gx.log` before starting
