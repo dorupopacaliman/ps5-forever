@@ -101,7 +101,9 @@ opens the on-screen keyboard as before; holding 400 ms starts recording, and
 that release only finishes it. With voice off, every chord release opens the
 keyboard. A recording opens the chat on the last sent channel, unless WoW
 reports a selected text box: then it types there without Enter or a channel
-(`voice chat box=selected|new channel=/x`). The touchpad never defers: a press is an immediate left button,
+(`voice chat box=selected|new channel=/x`). The launcher only names a channel
+when its own voice message was the last one sent; after any other message, or a
+`/r`, `channel=` is empty and WoW opens on the channel or person it remembers. The touchpad never defers: a press is an immediate left button,
 except that in DualSense mode a press with two fingers down is WoW's own
 touchpad button (PADBACK) and moves nothing. The PS5 keeps Create to itself.
 Without a press, two fingers scroll one wheel detent per 60 touch units of

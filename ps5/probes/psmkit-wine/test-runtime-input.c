@@ -687,8 +687,8 @@ static void voice_press(unsigned button, uint64_t now)
     pad.code = 0; route_pad(&pad, now + 50000, NULL); voice_tick(now + 50000);
 }
 
-/* A whisper the player opened stays a whisper; the last sent channel is for
- * recordings that open the chat themselves, and outlives the whisper. */
+/* A whisper the player opened stays a whisper. Recordings that open the chat
+ * start where the last message went: a channel sent by voice, else WoW's own. */
 static void test_voice_in_box(void)
 {
     const unsigned again = PS5_DESKTOP_VOICE_ESCAPE_BEFORE | PS5_DESKTOP_VOICE_ENTER_BEFORE;
@@ -726,8 +726,18 @@ static void test_voice_in_box(void)
     route_ime(&edit); voice_tick(now + 3200000);
     expect_voice(PS5_DESKTOP_VOICE_ENTER_AFTER, 0, "");
     osk_open = 0;
-    assert(voice_pending.sent == party);
-    /* L1 and R1 still choose a channel, also for the next recording. */
+    /* The whisper was last: WoW opens the chat on it again. */
+    assert(!voice_pending.sent);
+    now += 10000000;
+    pw_title_text_input(0, 1);
+    voice_say("more", now);
+    expect_voice(PS5_DESKTOP_VOICE_ENTER_BEFORE, 0, "");
+    expect_voice(0, 0, "more");
+    voice_press(PAD_CIRCLE, now + 1000000);
+    expect_voice(PS5_DESKTOP_VOICE_ESCAPE_AFTER, 0, "");
+    /* L1 and R1 still choose a channel; one that isn't sent is forgotten. */
+    voice_pending.sent = party;
+    pw_title_text_input(1, 1);
     now += 10000000;
     voice_say("four", now);
     expect_voice(0, 0, "four");
@@ -821,6 +831,43 @@ static void test_voice_in_box(void)
     voice_press(PAD_CIRCLE, now + 1000000);
     expect_voice(PS5_DESKTOP_VOICE_ESCAPE_AFTER, 0, "");
     expect_no_input();
+    /* Messages sent without voice count too: Cross or Enter in WoW's box, or
+     * Enter on the PS5 keyboard. Cross elsewhere, or to type a letter, doesn't. */
+    now += 10000000;
+    int mode = dualsense;
+    dualsense = 1; /* Otherwise Cross is a click here. */
+    voice_pending.sent = party;
+    voice_press(PAD_CROSS, now);
+    assert(voice_pending.sent == party);
+    pw_title_text_input(1, 1);
+    osk_open = 1;
+    voice_press(PAD_CROSS, now + 1000000);
+    assert(voice_pending.sent == party);
+    osk_open = 0;
+    voice_press(PAD_CROSS, now + 2000000);
+    assert(!voice_pending.sent);
+    voice_pending.sent = party;
+    struct input_event key = {.kind = INPUT_KEY, .code = 0x28, .down = 1};
+    on_input(&key, NULL);
+    assert(!voice_pending.sent);
+    key.down = 0; on_input(&key, NULL);
+    voice_pending.sent = party;
+    /* The keyboard's text can still hold an older message. */
+    strcpy(ime_initial_text, "/p hello");
+    route_ime(&edit);
+    assert(!voice_pending.sent);
+    /* Enter on a USB keyboard sends a spoken draft too. */
+    while (pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)) {}
+    now += 10000000;
+    voice_say("draft", now);
+    voice_pending.sent = party;
+    key.down = 1; on_input(&key, NULL);
+    assert(!voice_chat_open && !voice_pending.sent);
+    key.down = 0; on_input(&key, NULL);
+    pw_title_text_input(0, 1);
+    while (pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)) {}
+    dualsense = mode;
+    keyboard_typed = 0;
     atomic_store(&text_focus_managed, 0);
     voice_pending = (struct voice_pending){0};
     voice_test_setting = NULL;

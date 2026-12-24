@@ -88,7 +88,7 @@ int voice_words_agree(const char *text, const char *other);
 enum voice_pending_action { VOICE_SEND, VOICE_CANCEL, VOICE_EDIT, VOICE_ESCAPE,
     VOICE_ENTER, VOICE_PREFIX, VOICE_RETYPE };
 /* prefix 0 leaves WoW's own current channel alone; sent is the channel of the
- * last message sent from here, where the next recording starts. */
+ * last message, where the next recording starts, or 0 when only WoW knows it. */
 struct voice_pending { int active, listening; unsigned prefix, previous, swallowed, sent; };
 struct voice_pending_result
 {
@@ -104,8 +104,10 @@ void voice_pending_end(struct voice_pending *);
 struct voice_pending_result voice_pending_update(struct voice_pending *, unsigned buttons,
     int keyboard, int new_hold);
 const char *voice_prefix(unsigned index);
-/* Remembers the sent channel. text is the whole message when it was edited by
- * hand, where a known prefix overrides the selected one; otherwise NULL. */
+/* Any message sent, by voice or not. text is NULL for one spoken as is;
+ * otherwise what was written by hand, where only a known prefix names the
+ * channel. WoW remembers the rest by itself, whispers and their target
+ * included, but not Yell. */
 void voice_pending_sent(struct voice_pending *, const char *text);
 
 /* UTF-16 append units and scalar Backspaces; common prefixes never split a

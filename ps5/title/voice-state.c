@@ -468,15 +468,15 @@ static const char *const prefixes[] = {"", "/s", "/y", "/p", "/raid", "/i", "/g"
 const char *voice_prefix(unsigned index) { return prefixes[index % PREFIX_COUNT]; }
 void voice_pending_sent(struct voice_pending *state, const char *text)
 {
-    if (text)
+    state->sent = text ? 0 : state->prefix;
+    if (text && *text == '/')
     {
-        /* A hand-written command or target is not one of these channels. */
-        if (*text != '/') return;
         size_t length = strcspn(text, " ");
         for (unsigned i = 1; i < PREFIX_COUNT; i++)
             if (strlen(prefixes[i]) == length && !memcmp(prefixes[i], text, length)) state->sent = i;
     }
-    else if (state->prefix) state->sent = state->prefix;
+    /* A later /r can be someone else; WoW stays with the one it went to. */
+    if (!strcmp(prefixes[state->sent], "/r")) state->sent = 0;
 }
 struct voice_pending_result voice_pending_update(struct voice_pending *state, unsigned buttons,
     int keyboard, int new_hold)
