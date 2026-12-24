@@ -5,6 +5,11 @@
 
 #define ADDON_VISIBLE_ROWS 5
 
+/* build.sh passes the release number from sce_sys/param.json; host tests don't. */
+#ifndef FOREVER_VERSION
+#define FOREVER_VERSION "dev"
+#endif
+
 static const enum forever_menu_item selectable[] = {
     FOREVER_MENU_FRAME_GENERATION,
     FOREVER_MENU_HDR,
@@ -965,7 +970,7 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
     if (menu->page == FOREVER_MENU_MAIN)
     {
         snprintf(text, size,
-                 " Forever Launcher\n"
+                 " Forever Launcher " FOREVER_VERSION "\n"
                  " ---------------------------------------------\n"
                  "%s Frame generation\t%s\n"
                  "%s HDR\t%s\n"

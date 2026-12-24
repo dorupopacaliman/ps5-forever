@@ -1032,6 +1032,7 @@ static void test_reset_menu(void)
     forever_menu_init(&menu);
     forever_menu_open(&menu, &values);
     forever_menu_render(&menu, text, sizeof(text));
+    assert(!strncmp(text, " Forever Launcher " FOREVER_VERSION "\n", strlen(" Forever Launcher " FOREVER_VERSION "\n")));
     assert(strstr(text, "Reset all settings...\n"));
     for (const char *at = text; at < strstr(text, "Reset all settings..."); at++) line += *at == '\n';
     assert(line == FOREVER_MENU_LINE_RESET_SETTINGS && FOREVER_MENU_LINE_REINSTALL == line + 1);

@@ -48,6 +48,17 @@ work=${PS5_TITLE_WORK:-$here/../build/title}
 mkdir -p "$work/obj" "$out/sce_sys" "$out/sce_module"
 cc() { PS5_PAYLOAD_SDK="$sdk" sh "$vulkan/tooling/prospero-clang18" "$@"; }
 cxxflags=(-std=c++20 -O2 -Wall -Wextra -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections)
+# The menu's title shows the release number: contentVersion 02.001.000 is 2.1,
+# 02.001.003 is 2.1.3.
+version=$(python3 - "$here/sce_sys/param.json" <<'EOF'
+import json, re, sys
+value = json.load(open(sys.argv[1]))["contentVersion"]
+if not re.fullmatch(r"\d\d\.\d\d\d\.\d\d\d", value):
+    raise SystemExit(f"contentVersion {value!r} is not NN.NNN.NNN")
+major, minor, patch = map(int, value.split("."))
+print(f"{major}.{minor}" + (f".{patch}" if patch else ""))
+EOF
+)
 diag_flags=()
 [[ ${FOREVER_MENU_DIAG:-0} == 1 ]] && diag_flags+=(-DFOREVER_MENU_DIAG=1)
 cc "${cxxflags[@]}" -c "$native/app_crt.cpp" -o "$work/obj/app_crt.o"
@@ -65,7 +76,7 @@ for input in "$@"; do
             obj=$work/obj/$(basename "${input%.c}").o
             # Wine headers last: only private PS5 host/protocol interfaces.
             cc -std=gnu11 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
-                "${diag_flags[@]}" -I "$here/../include" "${includes[@]}" \
+                "${diag_flags[@]}" "-DFOREVER_VERSION=\"$version\"" -I "$here/../include" "${includes[@]}" \
                 -idirafter "$wine_src/include" -c "$input" -o "$obj"
             objs+=("$obj")
             ;;
