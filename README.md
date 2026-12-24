@@ -75,9 +75,11 @@ its own sign-in token, so you stay signed in.
 | Touchpad, one finger | Moves the mouse; press to click or drag |
 | Touchpad, two-finger tap (or tap a second finger) | Right-click |
 | Touchpad, two-finger swipe | Scrolls |
-| Touchpad, press with two fingers | WoW's own touchpad button: Focus UI, with a game window open (**DualSense** mode) |
+| Touchpad, press with two fingers | WoW's own touchpad button: Focus UI, with a game window open |
 
-In WoW the controller uses WoW's own gamepad mode, on by default.
+In WoW the controller uses WoW's own gamepad mode, on by default. WoW sees a
+DualSense, with vibration. If it doesn't respond, try
+`/console GamePadBackend 1` and restart WoW.
 
 **Voice-to-Text:** hold L3 + R3 and speak into the DualSense microphone. A red
 **Listening** panel shows while it records. Use **L1/R1** to change the channel
@@ -99,20 +101,10 @@ Open it over Battle.net with **Options** or **F12**. From it you can:
 
 - turn **frame generation**, **HDR** and the **performance overlay** on or off;
 - turn **Invert mouse scroll** on or off (USB mouse wheel; on by default);
-- choose **Controller in WoW** before starting the game. **DualSense** is
-  the default when you have no saved choice. Updates keep your saved
-  selection, including **XInput**. If WoW doesn't detect the DualSense,
-  try `/console GamePadBackend 1` and restart WoW, or switch to **XInput**
-  in the menu before the next launch.
-- leave **Touchpad mouse in WoW** on for mouse gestures and clicks with
-  either controller mode. Turn it off for add-ons that use the touchpad
-  themselves: in DualSense mode WoW and add-ons then get both touch
-  contacts and every touchpad press. Battle.net keeps its
-  mouse controls either way. In XInput mode with the mouse off, a touchpad
-  press holds numpad **7 / 9 / 1 / 3** for the
-  top-left / top-right / bottom-left / bottom-right quarter, the keys Steam
-  Input corner layouts send (in Improved Forever: `/if cornerkeys on`).
-  Applies the next time WoW starts;
+- leave **Touchpad mouse in WoW** on for mouse gestures and clicks. Turn it off
+  for add-ons that use the touchpad themselves: WoW and add-ons then get both
+  touch contacts and every touchpad press. Battle.net keeps its mouse controls
+  either way. Applies the next time WoW starts;
 - turn **Voice-to-Text** on (first use downloads a 574 MB speech model) and set
   its **language**: **Auto**, or **English** (most accurate for English);
 - manage **Add-ons** (below);
@@ -227,7 +219,6 @@ before posting them.
   close Forever Launcher from the PS5 home screen while WoW is running, changes
   made since you logged in are lost.
 - Only the `C:` and `W:` drives work inside Wine; `Z:` and network shares don't.
-- Proximity Voice Chat is not available yet.
 
 ## Troubleshooting
 

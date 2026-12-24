@@ -645,7 +645,7 @@ static void test_download_redirects(void)
 static void test_mouse_scroll_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 0, 0, 1, 0};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 0, 0, 1};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
     forever_menu_init(&menu);
@@ -685,7 +685,7 @@ static void test_mouse_scroll_menu(void)
 static void test_touchpad_mouse_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, 1};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
     forever_menu_init(&menu);
@@ -699,17 +699,7 @@ static void test_touchpad_mouse_menu(void)
     unsigned line = 0;
     for (const char *at = text; at < touchpad; at++) line += *at == '\n';
     assert(line == FOREVER_MENU_LINE_TOUCHPAD_MOUSE);
-    assert(strstr(text, "Controller in WoW\tDualSense"));
-    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_DUALSENSE);
-    assert(result.command == FOREVER_MENU_COMMAND_SET_DUALSENSE && !result.enabled);
-    forever_menu_commit(&menu, result.command, result.enabled);
-    forever_menu_render(&menu, text, sizeof(text));
-    assert(strstr(text, "Controller in WoW\tXInput"));
-    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_DUALSENSE);
-    assert(result.command == FOREVER_MENU_COMMAND_SET_DUALSENSE && result.enabled);
-    forever_menu_commit(&menu, result.command, result.enabled);
-    forever_menu_render(&menu, text, sizeof(text));
-    assert(strstr(text, "Controller in WoW\tDualSense"));
+    assert(!strstr(text, "Controller in WoW") && !strstr(text, "XInput"));
     assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_TOUCHPAD_MOUSE).command == FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE);
     line = 0;
     for (const char *at = text; at < strstr(text, "Exit Battle.net"); at++) line += *at == '\n';
@@ -732,18 +722,14 @@ static void test_touchpad_mouse_menu(void)
 static void test_voice_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 0, 0, 1, 0};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 0, 0, 1};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
     forever_menu_init(&menu);
     forever_menu_open(&menu, &values);
     forever_menu_render(&menu, text, sizeof(text));
     assert(strstr(text, "Voice-to-Text\tOff"));
-    assert(strstr(text, "Proximity Voice Chat\tComing later"));
-    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_PROXIMITY_VOICE);
-    assert(result.command == FOREVER_MENU_COMMAND_NONE);
-    assert(menu.selected == FOREVER_MENU_FRAME_GENERATION);
-    assert(!strcmp(menu.status, "Proximity Voice Chat is coming later."));
+    assert(!strstr(text, "Proximity") && !strstr(text, "oming later"));
     result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_VOICE);
     assert(result.command == FOREVER_MENU_COMMAND_SET_VOICE && result.enabled);
     assert(!menu.values.voice); /* no optimistic on before the verified download */
@@ -769,9 +755,7 @@ static void test_voice_menu(void)
     forever_menu_move(&menu, 1);
     assert(menu.selected == FOREVER_MENU_VOICE_LANGUAGE);
     forever_menu_move(&menu, 1);
-    assert(menu.selected == FOREVER_MENU_DUALSENSE);
-    forever_menu_move(&menu, 1);
-    assert(menu.selected == FOREVER_MENU_ADDONS); /* Coming later is not pad-selectable */
+    assert(menu.selected == FOREVER_MENU_ADDONS);
     forever_menu_close(&menu);
     forever_menu_open(&menu, &values);
     assert(!menu.voice_downloading && !menu.status[0]);
@@ -780,17 +764,17 @@ static void test_voice_menu(void)
 static void test_voice_language_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 1, 0, 1, 0};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 1, 0, 1};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
     forever_menu_init(&menu);
     forever_menu_open(&menu, &values);
     forever_menu_render(&menu, text, sizeof(text));
     const char *voice = strstr(text, "Voice-to-Text\tOn"), *language = strstr(text, "Voice language\tAuto");
-    const char *proximity = strstr(text, "Proximity Voice Chat");
-    assert(voice && language && proximity && voice < language && language < proximity);
+    const char *addons = strstr(text, "Add-ons...");
+    assert(voice && language && addons && voice < language && language < addons);
     assert(FOREVER_MENU_LINE_VOICE_LANGUAGE == FOREVER_MENU_LINE_VOICE + 1);
-    assert(FOREVER_MENU_LINE_PROXIMITY_VOICE == FOREVER_MENU_LINE_VOICE_LANGUAGE + 1);
+    assert(FOREVER_MENU_LINE_ADDONS == FOREVER_MENU_LINE_VOICE_LANGUAGE + 1);
     /* Rendered rows: title 0, rule 1, then one row per line constant. */
     unsigned line = 0;
     for (const char *at = text; at < language; at++) line += *at == '\n';
@@ -871,16 +855,11 @@ static void test_key_rewrite(void)
         assert(!forever_menu_rewrite_switch(mouse, "touchpad_mouse", 1));
         assert(text_is("switches/drive_c/wineps5-mouse.txt",
                        "invert_scroll=off other=keep\ntouchpad_mouse=on\n"));
-        int dualsense;
-        assert(!forever_menu_read_switch(mouse, "dualsense", 1, &dualsense) && dualsense);
-        assert(!forever_menu_rewrite_switch(mouse, "dualsense", 0));
+        /* The controller choice of older versions stays unread in the file. */
+        put("switches/drive_c/wineps5-mouse.txt", "invert_scroll=off\ndualsense=off\ntouchpad_mouse=on\n");
         assert(!forever_menu_rewrite_switch(mouse, "touchpad_mouse", 0));
-        assert(!forever_menu_read_switch(mouse, "dualsense", 1, &dualsense) && !dualsense);
         assert(text_is("switches/drive_c/wineps5-mouse.txt",
-                       "invert_scroll=off other=keep\ntouchpad_mouse=off\ndualsense=off\n"));
-        assert(!forever_menu_rewrite_switch(mouse, "dualsense", 1));
-        assert(!forever_menu_read_switch(mouse, "dualsense", 1, &dualsense) && dualsense);
-        assert(!forever_menu_read_switch(mouse, "touchpad_mouse", 1, &touchpad) && !touchpad);
+                       "invert_scroll=off\ndualsense=off\ntouchpad_mouse=off\n"));
         put("switches/drive_c/wineps5-mouse.txt", "invert_scroll=on other=keep\n");
     }
     put("switches/drive_c/independent-fg.txt", "fg=invalid\n");
@@ -1001,7 +980,7 @@ static void test_reset_settings(void)
     static const char *const names[] = {"wineps5-fg.txt", "wineps5-hdr-output.txt", "wineps5-hud.txt",
                                         "wineps5-mouse.txt", "wineps5-voice.txt"};
     struct forever_menu_values values;
-    int english, pad, touchpad;
+    int english, touchpad;
     make_path(share, sizeof(share), "reset/share");
     make_path(prefix, sizeof(prefix), "reset/prefix");
     make_path(drive_c, sizeof(drive_c), "reset/prefix/drive_c");
@@ -1024,10 +1003,10 @@ static void test_reset_settings(void)
         assert(!forever_menu_read_settings(paths[0], paths[1], paths[2], paths[3], paths[4], &values.frame_generation,
                                            &values.hdr, &values.hud, &values.invert_scroll, &values.voice));
         assert(!forever_menu_read_voice_language(paths[4], &english));
-        assert(!forever_menu_read_switch(paths[3], "dualsense", 0, &pad));
+        assert(text_is("reset/prefix/drive_c/wineps5-mouse.txt", "invert_scroll=on\ntouchpad_mouse=on\n"));
         assert(!forever_menu_read_switch(paths[3], "touchpad_mouse", 0, &touchpad));
         assert(values.frame_generation == FOREVER_FG_ON && values.hdr && !values.hud && values.invert_scroll &&
-               !values.voice && !english && pad && touchpad);
+               !values.voice && !english && touchpad);
         assert(text_is("reset/prefix/drive_c/wineps5-fg.txt", FOREVER_FG_DEFAULT));
         assert(text_is("reset/prefix/drive_c/wineps5-hud.txt", FOREVER_HUD_DEFAULT));
         assert(text_is("reset/prefix/drive_c/wineps5-tune.txt", "log=on\n"));
@@ -1047,7 +1026,7 @@ static void test_reset_settings(void)
 static void test_reset_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 1, 0, 1, 1};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 1, 0, 1};
     char text[FOREVER_MENU_TEXT_BYTES];
     unsigned line = 0;
     forever_menu_init(&menu);
@@ -1115,7 +1094,7 @@ static void test_deletion_scope(void)
 
 static void open_find(struct forever_menu_state *menu, struct forever_addon_snapshot *snapshot)
 {
-    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1, 0};
+    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1};
     forever_menu_init(menu);
     forever_menu_open(menu, &values);
     menu->page = FOREVER_MENU_ADDON_PAGE;
@@ -1264,7 +1243,7 @@ static void test_find_search_and_github(void)
 static void test_exit_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, 0};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1};
     char text[FOREVER_MENU_TEXT_BYTES];
     const char *close_row, *exit_row;
 
@@ -1325,7 +1304,7 @@ static void test_exit_menu(void)
 static void test_state_machine(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1, 0};
+    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1};
     static struct forever_addon_snapshot snapshot = {.tab = FOREVER_ADDON_FIND};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
@@ -1348,8 +1327,6 @@ static void test_state_machine(void)
     assert(menu.selected == FOREVER_MENU_VOICE);
     forever_menu_move(&menu, 1);
     assert(menu.selected == FOREVER_MENU_VOICE_LANGUAGE);
-    forever_menu_move(&menu, 1);
-    assert(menu.selected == FOREVER_MENU_DUALSENSE);
     forever_menu_move(&menu, 1);
     assert(menu.selected == FOREVER_MENU_ADDONS);
     result = forever_menu_select(&menu);

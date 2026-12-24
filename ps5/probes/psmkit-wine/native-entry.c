@@ -1981,10 +1981,6 @@ int forever_title_menu_load(struct forever_menu_values *values)
         &values->invert_scroll, &values->voice);
     int language = forever_menu_read_voice_language(
         FOREVER_DRIVE_C "/wineps5-voice.txt", &values->voice_english);
-    /* Match the game parent. Only an explicit dualsense=off selects XInput. */
-    int pad = forever_menu_read_switch(
-        FOREVER_DRIVE_C "/wineps5-mouse.txt", "dualsense", 1, &values->dualsense);
-    if (pad) return pad;
     int touchpad = forever_menu_read_switch(
         FOREVER_DRIVE_C "/wineps5-mouse.txt", "touchpad_mouse", 1, &values->touchpad_mouse);
     struct stat model;
@@ -2912,9 +2908,6 @@ int forever_title_menu_action(enum forever_menu_command command, int enabled)
         permission_message = forever_setting_permission_message(result);
         if (permission_message) forever_say(permission_message);
         return result;
-    case FOREVER_MENU_COMMAND_SET_DUALSENSE:
-        return forever_menu_rewrite_switch(
-            FOREVER_DRIVE_C "/wineps5-mouse.txt", "dualsense", enabled);
     case FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE:
         /* Only the game parent reads it, when WoW starts: Battle.net keeps
          * the touchpad as its mouse whatever this says. */
