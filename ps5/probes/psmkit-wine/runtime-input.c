@@ -935,7 +935,16 @@ static unsigned voice_typed_length, voice_target_length;
 static int voice_chat_open, voice_final, voice_ime, voice_dirty;
 static unsigned voice_opening;
 static int voice_retype;
-enum voice_control { VOICE_CONTROL_NONE, VOICE_CONTROL_SEND, VOICE_CONTROL_CANCEL, VOICE_CONTROL_EDIT };
+/* WoW's text box, as Wine reports it (pw_title_text_input). */
+static atomic_int text_focused;
+static atomic_int text_focus_managed; /* seen it switched off: not just the default */
+static _Atomic uint64_t text_focus_at;
+/* Speaking into a text box the player had already selected, such as a whisper:
+ * when it was selected, or 0 when voice opened the chat. That box keeps its own
+ * channel, not the last sent one, until L1 or R1 opens the chat anew. */
+static uint64_t voice_box_at;
+enum voice_control { VOICE_CONTROL_NONE, VOICE_CONTROL_SEND, VOICE_CONTROL_CANCEL,
+                     VOICE_CONTROL_ERASE, VOICE_CONTROL_EDIT };
 static enum voice_control voice_control;
 static unsigned voice_pulses;
 static uint64_t voice_pulse_at;
@@ -1064,6 +1073,24 @@ static void voice_controls(unsigned buttons, int keyboard, int new_hold)
     }
 }
 
+/* The box the player selected is still there, with only our text to erase. */
+static int voice_box_same(void)
+{
+    return voice_box_at && !voice_pending.prefix && atomic_load(&text_focused) &&
+           atomic_load(&text_focus_at) == voice_box_at;
+}
+
+/* Not the player's choice, unlike Circle: their own box stays open. */
+static void voice_fail(void)
+{
+    int keep = voice_box_at && !voice_pending.prefix;
+    voice_pending_end(&voice_pending);
+    voice_control = keep ? VOICE_CONTROL_ERASE : VOICE_CONTROL_CANCEL;
+    voice_final = voice_retype = 0;
+    voice_dirty = keep;
+    voice_target_length = 0;
+}
+
 static void voice_tick(uint64_t now)
 {
     struct pw_voice_result result;
@@ -1071,9 +1098,7 @@ static void voice_tick(uint64_t now)
     {
         if (result.failed || (result.final && result.muted))
         {
-            voice_control = VOICE_CONTROL_CANCEL;
-            voice_final = voice_dirty = voice_retype = 0;
-            voice_pending_end(&voice_pending);
+            voice_fail();
             pw_voice_discard();
             atomic_store_explicit(&voice_overlay_recording, 0, memory_order_relaxed);
             voice_pulse(2, now);
@@ -1085,6 +1110,8 @@ static void voice_tick(uint64_t now)
             voice_dirty = 1;
         }
     }
+    /* The player went on to another box: nothing of ours to erase there. */
+    if (voice_control == VOICE_CONTROL_ERASE && !voice_box_same()) voice_typed_length = 0;
     if (voice_chat_open && (voice_opening || voice_dirty || voice_retype || voice_control))
     {
         union ps5_title_input message;
@@ -1136,7 +1163,7 @@ static void voice_tick(uint64_t now)
             }
             else voice_pending.active = 1; /* Keep the selected prefix on IME failure. */
         }
-        else if (voice_control == VOICE_CONTROL_SEND || voice_control == VOICE_CONTROL_CANCEL)
+        else if (voice_control != VOICE_CONTROL_NONE)
         {
             if (voice_control == VOICE_CONTROL_SEND)
             {
@@ -1173,9 +1200,6 @@ static int cursor_on_right(void)
  * as off, and for an instant as it logs in. */
 #define TEXT_FOCUS_PRESS_US 1000000
 #define TEXT_FOCUS_SETTLE_US 100000
-static atomic_int text_focused;
-static atomic_int text_focus_managed; /* seen it switched off: not just the default */
-static _Atomic uint64_t text_focus_at;
 static int keyboard_typed, text_keyboard;
 enum text_press { TEXT_PRESS_NONE, TEXT_PRESS_CLICK, TEXT_PRESS_CHAT, TEXT_PRESS_FOCUS };
 static enum text_press text_press;
@@ -1316,24 +1340,29 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
     {
         pw_voice_discard();
         atomic_store_explicit(&voice_overlay_recording, 0, memory_order_relaxed);
-        if (voice_chat_open && !event->connected)
-        {
-            voice_pending_end(&voice_pending);
-            voice_control = VOICE_CONTROL_CANCEL;
-            voice_final = voice_dirty = 0;
-        }
+        if (voice_chat_open && !event->connected) voice_fail();
     }
     if (voice.actions & VOICE_START)
     {
-        voice_pending_listen(&voice_pending);
-        voice_opening = PS5_DESKTOP_VOICE_ENTER_BEFORE |
+        /* Recording again over an unsent text stays in the player's box, and
+         * erases only that text. */
+        int again = voice_chat_open && voice_box_same();
+        int in_box = atomic_load(&text_focused) && atomic_load(&text_focus_managed) &&
+                     (!voice_chat_open || (voice_box_at && !voice_pending.prefix));
+        voice_box_at = in_box ? atomic_load(&text_focus_at) : 0;
+        voice_pending_listen(&voice_pending, in_box);
+        voice_opening = in_box ? 0 : PS5_DESKTOP_VOICE_ENTER_BEFORE |
             (voice_chat_open ? PS5_DESKTOP_VOICE_ESCAPE_BEFORE : 0);
+        if (!again) voice_typed_length = 0;
+        voice_target_length = 0;
+        voice_dirty = voice_typed_length != 0;
         voice_chat_open = 1;
-        voice_ime = voice_final = voice_dirty = 0;
+        voice_ime = voice_final = 0;
         /* Open on the last sent channel right away, before any text. */
         voice_retype = voice_pending.prefix != 0;
         voice_control = VOICE_CONTROL_NONE;
-        voice_typed_length = voice_target_length = 0;
+        io_log("voice chat box=%s channel=%s", in_box ? "selected" : "new",
+               voice_prefix(voice_pending.prefix));
         pw_voice_start();
         if (!++voice_overlay_sequence) ++voice_overlay_sequence;
         atomic_store_explicit(&voice_overlay_recording,

@@ -83,7 +83,9 @@ In WoW the controller uses WoW's own gamepad mode, on by default.
 **Listening** panel shows while it records. Use **L1/R1** to change the channel
 while speaking, while waiting for the text, or before sending: Say, Yell,
 Party, Raid, Instance, Guild, Reply, then channels 1 to 5 (General, Trade...).
-The next recording starts on the channel you last sent to. Reply stays as
+The next recording starts on the channel you last sent to. If a chat box is
+already selected, such as a whisper after picking a name, the text goes there
+instead, until you press L1/R1. Reply stays as
 "/r" text if nobody has whispered you yet. Short messages appear after you release the sticks. Once the
 text is ready, **Cross** sends, **Circle** cancels, and **Square** opens the
 keyboard to edit. The DualSense **Mute** button stops it from typing.
