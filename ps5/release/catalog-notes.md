@@ -52,8 +52,5 @@ Battle.net launcher for World of Warcraft (Retail, Classic and Forever) with a b
 - 2.0 follows 01.000.025. The Forever menu's title shows the version you're
   running; the PS5's Information screen may keep showing the first one you
   installed.
-- **Updated on 24 December:** the Battle.net window fix and the version in the menu were
-  added after 2.0 came out. If your menu's title has no version, download 2.0
-  again.
 
 [Install guide and controls](https://github.com/dorupopacaliman/ps5-forever#readme)
