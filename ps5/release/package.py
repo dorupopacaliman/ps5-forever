@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Package a qualified B1 build as the homebrew catalog's artifact.
 
-    python3 ps5/release/package.py --tag 01.000.000 [--title DIR] [--out DIR]
+    python3 ps5/release/package.py --tag 02.000.000 [--title DIR] [--out DIR]
 
 Writes <out>/PPSA99030.zip with the PPSA99030/ app folder at its top, the
 same bytes for the same build: sorted entries, fixed times and modes. The
@@ -170,7 +170,7 @@ def write_archive(destination, entries, runtime_names, jobs):
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--tag", required=True, help="release tag = contentVersion, e.g. 01.000.000")
+    parser.add_argument("--tag", required=True, help="contentVersion, e.g. 02.000.000 for release 2.0")
     parser.add_argument("--title", type=Path, default=PS5 / "build/title-psmkit-wine-b1")
     parser.add_argument("--out", type=Path, default=PS5 / "build/release")
     parser.add_argument("--jobs", type=int, default=min(24, os.cpu_count() or 1),

@@ -6,6 +6,74 @@ Battle.net launcher for World of Warcraft (Retail, Classic and Forever) with a b
 
 ## Release notes (GitHub release description, shown by the catalog)
 
+### Forever Launcher 2.0
+
+**Fixes for WoW freezing, full DualSense support with vibration, a microphone for WoW's voice chat, and voice messages that go where you expect.**
+
+Version numbers are shorter from now on: 2.0 follows 01.000.025. The PS5 itself
+shows it as 02.000.000.
+
+**Freezes**
+
+- **Fixed: WoW could freeze during play or on a loading screen**, and never
+  recover.
+- **Fixed: Exit Game could hang** and never close the app.
+- **Freezes in places full of players should be much rarer.** WoW ran out of
+  memory there. The speech model now uses less memory and gives it back when
+  nobody is speaking, and the graphics driver uses the free memory better. About
+  three and a half hours of testing, much of it in a crowded Orgrimmar, had no
+  freeze.
+
+**Controller**
+
+- **WoW now sees a real DualSense**, with vibration, instead of an Xbox
+  controller (XInput).
+- **Focus UI:** press the touchpad with two fingers while a game window is open.
+- **Steadier touchpad.** The cursor no longer moves when you press the touchpad
+  or rest a finger on it.
+
+**Keyboard**
+
+- **The PS5 keyboard opens by itself** when you open the chat with
+  L1 + R1 + down, click a text box with the touchpad, or reach one with Focus UI.
+  It opens once, away from the text box, and stays closed after you close it.
+- **Circle** closes the keyboard and removes what you typed, instead of sending it.
+
+**Voice-to-Text (hold L3 + R3)**
+
+- **Messages follow your last one.** A new recording goes to the channel or
+  person your last message went to, spoken or typed.
+- **Whisper by voice:** pick a name in the chat, close the keyboard and speak.
+- **L1/R1 choose the channel**, also while you speak: Say, Yell, Party, Raid,
+  Instance, Guild, Reply and channels 1 to 5.
+- The text appears while you speak, the first message is ready sooner, and a
+  failed transcription is tried again by itself.
+
+**WoW voice chat**
+
+- **WoW now finds the controller's microphone** and plays its voice chat sound.
+  This works in WoW's own microphone test, but has not been tried in a real call
+  yet. Reports are welcome.
+
+**Settings**
+
+- The "Proximity Voice Chat: coming later" row is gone from the Forever menu.
+- **New in the Forever menu: Reset all settings** puts the menu's and WoW's
+  settings back to the launcher's defaults, in every installed WoW version. Key
+  bindings, macros and add-ons stay.
+- **Better default graphics settings**, tuned for the base PS5 and lighter in
+  crowds. Updating does not change your settings. To get the new defaults, use
+  Reset all settings. It also resets sound, controller and accessibility
+  settings and turns Voice-to-Text off, and can't be undone.
+
+Known limitations: Exit Game in WoW takes about 10 to 20 seconds; it can look
+frozen, but the app closes by itself. Leave WoW with Log Out or Exit Game, not
+by closing the app from the PS5 home screen, or WoW loses changes to your
+settings, key bindings and add-on data made since you logged in. With Touchpad
+mouse in WoW off, a touchpad press no longer sends the numpad 7 / 9 / 1 / 3 keys
+that 01.000.025 added; WoW and add-ons get the touchpad itself. WoW does not
+remember Yell as your last channel when you typed the message.
+
 ### Forever Launcher 01.000.025
 
 **Touchpad scroll and right-click in WoW, much more accurate Voice-to-Text, and a touchpad setting for add-ons.**
