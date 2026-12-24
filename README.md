@@ -97,7 +97,9 @@ or comma-separated; `#` starts a comment).
 
 ## Forever menu
 
-Open it over Battle.net with **Options** or **F12**. From it you can:
+Open it over Battle.net with **Options** or **F12**. Its title shows the
+launcher's version; the PS5's own Information screen can keep showing the first
+one you installed. From the menu you can:
 
 - turn **frame generation**, **HDR** and the **performance overlay** on or off;
 - turn **Invert mouse scroll** on or off (USB mouse wheel; on by default);

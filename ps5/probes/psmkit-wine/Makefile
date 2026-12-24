@@ -113,7 +113,7 @@ test: $(HOST_OUT)/test-protocol $(HOST_OUT)/test-supervisor-admission $(HOST_OUT
 		$(HOST_OUT)/test-title-ime $(HOST_OUT)/test-title-voice \
 		$(HOST_OUT)/test-title-voice-overlay $(HOST_OUT)/test-title-voice-overlay-vulkan \
 		$(HOST_OUT)/test-runtime-relaunch $(HOST_OUT)/test-wow-channels \
-		$(HOST_OUT)/test-battlenet-restart $(HOST_OUT)/test-audio-mixer \
+		$(HOST_OUT)/test-battlenet-restart $(HOST_OUT)/test-tray-visibility $(HOST_OUT)/test-audio-mixer \
 		$(HOST_OUT)/test-audio-selection $(HOST_OUT)/test-audio-bridge \
 		$(HOST_OUT)/test-title-mic $(HOST_OUT)/test-fd-parking \
 		$(HOST_OUT)/test-writebroker-autostart $(HOST_OUT)/test-writebroker-space $(HOST_OUT)/test-title-log \
@@ -151,6 +151,7 @@ test: $(HOST_OUT)/test-protocol $(HOST_OUT)/test-supervisor-admission $(HOST_OUT
 	$(HOST_OUT)/test-runtime-relaunch
 	$(HOST_OUT)/test-wow-channels
 	$(HOST_OUT)/test-battlenet-restart
+	$(HOST_OUT)/test-tray-visibility
 	$(HOST_OUT)/test-audio-mixer
 	$(HOST_OUT)/test-audio-selection
 	$(HOST_OUT)/test-audio-bridge
@@ -318,7 +319,8 @@ $(HOST_OUT)/test-forever-exit: test-forever-exit.c build-forever-exit-test.py \
 $(HOST_OUT)/test-forever-menu: test-forever-menu.c forever-menu-settings.h forever-download.h ../../title/voice-model.h writebroker-menu.h \
 		forever-setup.h $(PREFIX_INIT_HEADER) wow-channels.h sha256.h ../../title/forever-menu.c ../../title/forever-menu.h
 	mkdir -p $(HOST_OUT)
-	$(HOST_CC) -std=gnu11 -O2 -g -Wall -Wextra -Werror $(PREFIX_INIT_INCLUDES) test-forever-menu.c \
+	$(HOST_CC) -std=gnu11 -O2 -g -Wall -Wextra -Werror $(PREFIX_INIT_INCLUDES) \
+		-DFOREVER_VERSION='"12.34.56"' test-forever-menu.c \
 		../../title/forever-menu.c -o $@
 
 $(HOST_OUT)/test-addonforge-client: test-addonforge-client.c \
@@ -399,6 +401,12 @@ $(HOST_OUT)/test-title-log: test-title-log.c title-log.c title-log.h
 
 $(HOST_OUT)/test-battlenet-restart: test-battlenet-restart.c \
 		$(WINE_SRC)/programs/explorer/battlenet_restart.h
+	mkdir -p $(HOST_OUT)
+	$(HOST_CC) -std=c11 -O2 -g -Wall -Wextra -Werror \
+		-I "$(WINE_SRC)/programs/explorer" $< -o $@
+
+$(HOST_OUT)/test-tray-visibility: test-tray-visibility.c \
+		$(WINE_SRC)/programs/explorer/tray_visibility.h
 	mkdir -p $(HOST_OUT)
 	$(HOST_CC) -std=c11 -O2 -g -Wall -Wextra -Werror \
 		-I "$(WINE_SRC)/programs/explorer" $< -o $@
