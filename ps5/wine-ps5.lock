@@ -1,7 +1,7 @@
 {
   "repository": "../ps5-wine",
   "branch": "main",
-  "commit": "55d7d90f98edb7c88238d3afabc5edc598786fab",
+  "commit": "3842b6f66cecc929da96108d5e81605d3b18a894",
   "origin": "https://github.com/dorupopacaliman/ps5-forever-wine.git",
   "valve_upstream": "https://github.com/ValveSoftware/wine",
   "winehq_upstream": "https://gitlab.winehq.org/wine/wine.git",

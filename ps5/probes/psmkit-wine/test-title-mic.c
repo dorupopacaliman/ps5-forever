@@ -112,6 +112,28 @@ int main(void)
     wait_closed();
     assert(opens == 2);
 
+    /* WoW's sound thread stops asking without saying so, or its last word is
+     * lost: the microphone closes anyway, and opens again when asked. */
+    from = seconds();
+    while (pw_title_microphone(samples, 256, 1) <= 0) { assert(seconds() < from + 6); usleep(1000); }
+    assert(opens == 3);
+    wait_closed();
+    assert(!pw_title_microphone(samples, 256, 0));
+    from = seconds();
+    while (pw_title_microphone(samples, 256, 1) <= 0) { assert(seconds() < from + 6); usleep(1000); }
+    assert(opens == 4);
+    /* It stays open for longer than that while WoW asks. */
+    from = seconds();
+    while (seconds() < from + 1.5) { assert(pw_title_microphone(samples, 256, 1) >= 0); usleep(5000); }
+    assert(opened && opens == 4);
+    /* Voice-to-Text keeps it open after WoW went silent. */
+    int other_listener = pw_mic_open(42);
+    from = seconds();
+    while (seconds() < from + 1.5) assert(pw_mic_read(other_listener, samples, 256, 100) >= 0);
+    assert(opened && opens == 4);
+    pw_mic_close(other_listener);
+    wait_closed();
+
     /* The microphone fails: every listener hears of it, and WoW tries again. */
     int listener = pw_mic_open(42);
     while (!pw_mic_read(listener, samples, 256, 100)) ;

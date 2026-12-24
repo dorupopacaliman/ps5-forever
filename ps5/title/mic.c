@@ -20,6 +20,7 @@ enum
     RING = 32 * GRAIN,          /* 512 ms */
     LISTENERS = 4,
     RETRY_SECONDS = 2,
+    WOW_SILENT_MS = 1000,
     SHUTDOWN_MS = 500,
 };
 
@@ -29,6 +30,10 @@ static struct { int used, error, user; uint64_t at; } listeners[LISTENERS];
 static int16_t ring[RING];
 static uint64_t written;
 static int running, stopping;
+/* WoW's listener, or -1, and when WoW last asked for samples. Changed with the
+ * lock held, except for the time. */
+static int wow_listener = -1;
+static uint64_t wow_asked;
 
 static void note(const char *event, int status)
 {
@@ -46,6 +51,30 @@ static void wait_ms(unsigned ms)
     until.tv_nsec += (long)(ms % 1000) * 1000000;
     if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
     pthread_cond_timedwait(&changed, &lock, &until);
+}
+
+static uint64_t now_ms(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+/* With the lock held. */
+static void close_wow(void)
+{
+    listeners[wow_listener].used = 0;
+    __atomic_store_n(&wow_listener, -1, __ATOMIC_RELEASE);
+    pthread_cond_broadcast(&changed);
+}
+
+/* With the lock held. WoW's sound thread never waits, so its request to stop
+ * can get lost, and it can end without one. The microphone must not stay open
+ * then: WoW counts as gone once it no longer asks. */
+static void check_wow(void)
+{
+    uint64_t asked = __atomic_load_n(&wow_asked, __ATOMIC_ACQUIRE);
+    if (wow_listener >= 0 && now_ms() > asked + WOW_SILENT_MS) close_wow();
 }
 
 /* The first listener that still hears; a failed one waits to be closed. */
@@ -67,6 +96,7 @@ static void *microphone(void *unused)
         int16_t block[GRAIN] __attribute__((aligned(64)));
         int result, user;
 
+        check_wow();
         if ((first = active_listener()) < 0)
         {
             if (port >= 0)
@@ -186,38 +216,34 @@ void pw_mic_close(int listener)
 
 int pw_title_microphone(int16_t *samples, unsigned int count, int wanted)
 {
-    static int listener = -1;
     static time_t retry;
     struct timespec now;
     int result = 0;
 
-    if (!wanted && listener < 0) return 0;
-    /* Busy: the caller asks again in 5 ms, and the ring keeps the samples. */
+    if (wanted) __atomic_store_n(&wow_asked, now_ms(), __ATOMIC_RELEASE);
+    else if (__atomic_load_n(&wow_listener, __ATOMIC_ACQUIRE) < 0) return 0;
+    /* Busy: the caller asks again in 5 ms, and the ring keeps the samples. A
+     * request to stop that ends here is made up for by check_wow(). */
     if (pthread_mutex_trylock(&lock)) return 0;
     if (!wanted)
     {
-        listeners[listener].used = 0;
-        listener = -1;
-        pthread_cond_broadcast(&changed);
+        if (wow_listener >= 0) close_wow();
     }
-    else if (listener < 0)
+    else if (wow_listener < 0)
     {
         int user;
         clock_gettime(CLOCK_MONOTONIC, &now);
         if (now.tv_sec >= retry)
         {
             retry = now.tv_sec + RETRY_SECONDS;
-            if (!sceUserServiceGetInitialUser(&user)) listener = open_listener(user);
+            if (!sceUserServiceGetInitialUser(&user))
+                __atomic_store_n(&wow_listener, open_listener(user), __ATOMIC_RELEASE);
         }
-        if (listener < 0) result = -1;
+        if (wow_listener < 0) result = -1;
     }
-    else if ((result = take_samples(listener, samples, count)) < 0)
-    {
-        /* Tried again after RETRY_SECONDS, for example once a controller is back. */
-        listeners[listener].used = 0;
-        listener = -1;
-        pthread_cond_broadcast(&changed);
-    }
+    /* On failure tried again after RETRY_SECONDS, for example once a
+     * controller is back. */
+    else if ((result = take_samples(wow_listener, samples, count)) < 0) close_wow();
     pthread_mutex_unlock(&lock);
     return result;
 }
