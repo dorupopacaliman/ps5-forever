@@ -125,7 +125,7 @@ static void pending(void)
     voice_pending_begin(&state);
     assert(!voice_pending_update(&state, PAD_CROSS, 0, 1).count && !state.active);
 
-    voice_pending_listen(&state);
+    voice_pending_listen(&state, 0);
     voice_pending_update(&state, 0, 0, 0);
     struct voice_pending_result out = voice_pending_update(&state, PAD_L1 | PAD_CROSS, 0, 0);
     assert(out.consumed == PAD_L1 && out.count == 4 && !strcmp(voice_prefix(state.prefix), "/5"));
@@ -133,7 +133,7 @@ static void pending(void)
     out = voice_pending_update(&state, PAD_L1, 0, 0);
     assert(!out.count && out.consumed == PAD_L1 && !strcmp(voice_prefix(state.prefix), "/5"));
     voice_pending_update(&state, 0, 0, 0);
-    voice_pending_listen(&state);
+    voice_pending_listen(&state, 0);
     assert(!state.prefix && !state.active); /* Selected, but never sent. */
     voice_pending_sent(&state, NULL);
     assert(!state.sent);
@@ -141,16 +141,22 @@ static void pending(void)
     voice_pending_sent(&state, NULL);
     voice_pending_end(&state);
     voice_pending_update(&state, 0, 0, 0);
-    voice_pending_listen(&state);
+    voice_pending_listen(&state, 0);
     assert(!strcmp(voice_prefix(state.prefix), "/y")); /* The next recording starts there... */
     voice_pending_update(&state, PAD_R1, 0, 0);
     assert(!strcmp(voice_prefix(state.prefix), "/p")); /* ...and the first press moves on. */
     voice_pending_update(&state, 0, 0, 0);
-    voice_pending_listen(&state);
+    voice_pending_listen(&state, 0);
     assert(!strcmp(voice_prefix(state.prefix), "/y"));
     voice_pending_sent(&state, "/raid pull in 5"); /* Edited by hand. */
     assert(!strcmp(voice_prefix(state.sent), "/raid"));
     voice_pending_sent(&state, "/ra pull"); voice_pending_sent(&state, "hello"); voice_pending_sent(&state, "");
+    assert(!strcmp(voice_prefix(state.sent), "/raid"));
+    /* Into a selected box: no channel, and the sent one is kept for later. */
+    voice_pending_listen(&state, 1);
+    voice_pending_begin(&state);
+    assert(!state.prefix);
+    voice_pending_sent(&state, NULL);
     assert(!strcmp(voice_prefix(state.sent), "/raid"));
     voice_pending_end(&state);
     assert(!voice_pending_update(&state, PAD_R1, 0, 0).consumed);

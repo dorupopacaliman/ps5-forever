@@ -99,7 +99,9 @@ In the game parent, Voice-to-Text is held on the debounced L3+R3 chord (40 ms
 release debounce). A release before 400 ms, timed to the physical release,
 opens the on-screen keyboard as before; holding 400 ms starts recording, and
 that release only finishes it. With voice off, every chord release opens the
-keyboard. The touchpad never defers: a press is an immediate left button,
+keyboard. A recording opens the chat on the last sent channel, unless WoW
+reports a selected text box: then it types there without Enter or a channel
+(`voice chat box=selected|new channel=/x`). The touchpad never defers: a press is an immediate left button,
 except that in DualSense mode a press with two fingers down is WoW's own
 touchpad button (PADBACK) and moves nothing. The PS5 keeps Create to itself.
 Without a press, two fingers scroll one wheel detent per 60 touch units of

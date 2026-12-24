@@ -664,6 +664,168 @@ static void test_voice_routing(void)
     assert(!voice_enabled(&setting_rc) && setting_rc == ENOENT);
 }
 
+/* Records `text` from an idle controller; the chord is down for 0.5 s. */
+static void voice_say(const char *text, uint64_t now)
+{
+    struct input_event pad = {.kind = INPUT_PAD, .connected = 1, .code = PAD_L3 | PAD_R3,
+        .lx = 128, .ly = 128, .rx = 128, .ry = 128};
+    route_pad(&pad, now, NULL);
+    route_pad(&pad, now + 400000, NULL); voice_tick(now + 400000);
+    pad.code = 0; route_pad(&pad, now + 500000, NULL);
+    route_pad(&pad, now + 540000, NULL);
+    voice_result = (struct pw_voice_result){.final = 1};
+    snprintf(voice_result.text, sizeof(voice_result.text), "%s", text);
+    voice_result_ready = 1; voice_tick(now + 600000);
+    assert(voice_pending.active);
+}
+
+static void voice_press(unsigned button, uint64_t now)
+{
+    struct input_event pad = {.kind = INPUT_PAD, .connected = 1, .code = button,
+        .lx = 128, .ly = 128, .rx = 128, .ry = 128};
+    route_pad(&pad, now, NULL); voice_tick(now);
+    pad.code = 0; route_pad(&pad, now + 50000, NULL); voice_tick(now + 50000);
+}
+
+/* A whisper the player opened stays a whisper; the last sent channel is for
+ * recordings that open the chat themselves, and outlives the whisper. */
+static void test_voice_in_box(void)
+{
+    const unsigned again = PS5_DESKTOP_VOICE_ESCAPE_BEFORE | PS5_DESKTOP_VOICE_ENTER_BEFORE;
+    union ps5_title_input event;
+    uint64_t now = input_now_us() + 600000000;
+    unsigned party = 0;
+    struct input_event pad = {.kind = INPUT_PAD, .connected = 1,
+        .lx = 128, .ly = 128, .rx = 128, .ry = 128};
+    while (strcmp(voice_prefix(party), "/p")) party++;
+    while (pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)) {}
+    voice_test_setting = "voice=on";
+    voice_pending = (struct voice_pending){.sent = party};
+    voice_chat_open = 0; osk_open = 0;
+    pw_title_text_input(0, 1);
+    /* Nothing selected: the chat opens on the last sent channel. */
+    voice_say("one", now);
+    expect_voice(PS5_DESKTOP_VOICE_ENTER_BEFORE, 0, "/p ");
+    expect_voice(0, 0, "one");
+    voice_press(PAD_CROSS, now + 1000000);
+    expect_voice(PS5_DESKTOP_VOICE_ENTER_AFTER, 0, "");
+    /* A selected box: no Enter, no channel. */
+    now += 10000000;
+    pw_title_text_input(1, 1);
+    voice_say("two", now);
+    expect_voice(0, 0, "two");
+    expect_no_input();
+    /* Said again before sending: only the spoken text goes. */
+    voice_say("three", now + 2000000);
+    expect_voice(0, 3, "");
+    expect_voice(0, 0, "three");
+    /* Square edits the text alone. */
+    voice_press(PAD_SQUARE, now + 3000000);
+    assert(voice_ime && !strcmp(ime_initial_text, "three"));
+    struct ime_edit edit = {.enter = 1};
+    route_ime(&edit); voice_tick(now + 3200000);
+    expect_voice(PS5_DESKTOP_VOICE_ENTER_AFTER, 0, "");
+    osk_open = 0;
+    assert(voice_pending.sent == party);
+    /* L1 and R1 still choose a channel, also for the next recording. */
+    now += 10000000;
+    voice_say("four", now);
+    expect_voice(0, 0, "four");
+    voice_press(PAD_R1, now + 1000000);
+    expect_voice(again, 0, "/y four");
+    voice_press(PAD_L1, now + 1200000);
+    expect_voice(again, 0, "/s four");
+    voice_say("five", now + 2000000);
+    expect_voice(again, 0, "/p ");
+    expect_voice(0, 0, "five");
+    voice_press(PAD_CIRCLE, now + 3000000);
+    expect_voice(PS5_DESKTOP_VOICE_ESCAPE_AFTER, 0, "");
+    /* An unsent text in one box is not erased from the next one. */
+    now += 10000000;
+    pw_title_text_input(0, 1); pw_title_text_input(1, 1); text_focus_at = now;
+    voice_say("six", now);
+    expect_voice(0, 0, "six");
+    pw_title_text_input(0, 1); pw_title_text_input(1, 1); text_focus_at = now + 1500000;
+    voice_say("seven", now + 2000000);
+    expect_voice(0, 0, "seven");
+    /* With the queue full, the erase waits and nothing is lost or doubled. */
+    union ps5_title_input empty;
+    struct ps5_desktop_voice_edit *batch = (void *)&empty;
+    memset(batch, 0, sizeof(*batch));
+    batch->header = (struct ps5_desktop_header){PS5_DESKTOP_VOICE_EDIT, sizeof(*batch)};
+    for (unsigned i = 0; i < VOICE_QUEUE_SIZE; i++) assert(voice_admit(batch));
+    pad.code = PAD_L3 | PAD_R3; route_pad(&pad, now + 4000000, NULL);
+    route_pad(&pad, now + 4400000, NULL); voice_tick(now + 4400000);
+    voice_result = (struct pw_voice_result){.text = "seventy"};
+    voice_result_ready = 1; voice_tick(now + 4500000);
+    for (unsigned i = 0; i < VOICE_QUEUE_SIZE; i++) expect_voice(0, 0, "");
+    voice_tick(now + 4510000);
+    expect_voice(0, 0, "ty");
+    /* Nothing understood, or the controller gone: the whisper stays open. */
+    voice_result = (struct pw_voice_result){.final = 1, .muted = 1};
+    voice_result_ready = 1; voice_tick(now + 4600000);
+    expect_voice(0, 7, "");
+    assert(!voice_chat_open && !voice_pending.active);
+    pad.code = 0; route_pad(&pad, now + 4700000, NULL);
+    route_pad(&pad, now + 4740000, NULL);
+    expect_no_input();
+    pad.code = PAD_L3 | PAD_R3; route_pad(&pad, now + 5000000, NULL);
+    route_pad(&pad, now + 5400000, NULL); voice_tick(now + 5400000);
+    voice_result = (struct pw_voice_result){.text = "eight"};
+    voice_result_ready = 1; voice_tick(now + 5500000);
+    expect_voice(0, 0, "eight");
+    pad.connected = 0; pad.code = 0; route_pad(&pad, now + 5600000, NULL); voice_tick(now + 5600000);
+    expect_voice(0, 5, "");
+    assert(!voice_chat_open);
+    pad.connected = 1; route_pad(&pad, now + 5700000, NULL);
+    /* A channel chosen from the box is sent and remembered. */
+    now += 10000000;
+    voice_say("nine", now);
+    expect_voice(0, 0, "nine");
+    voice_press(PAD_R1, now + 1000000);
+    expect_voice(again, 0, "/y nine");
+    voice_press(PAD_CROSS, now + 1200000);
+    expect_voice(PS5_DESKTOP_VOICE_ENTER_AFTER, 0, "");
+    /* A failure after the player went to another box touches neither, also
+     * when they go while the erase is waiting for room in the queue. */
+    for (unsigned waiting = 0; waiting < 2; waiting++)
+    {
+        now += 10000000;
+        pad.code = PAD_L3 | PAD_R3; route_pad(&pad, now, NULL);
+        route_pad(&pad, now + 400000, NULL); voice_tick(now + 400000);
+        voice_result = (struct pw_voice_result){.text = "ten"};
+        voice_result_ready = 1; voice_tick(now + 450000);
+        expect_voice(0, 0, "ten");
+        voice_result = (struct pw_voice_result){.failed = 1};
+        voice_result_ready = 1;
+        if (waiting)
+        {
+            pthread_mutex_lock(&input_lock);
+            voice_tick(now + 460000);
+            pthread_mutex_unlock(&input_lock);
+            assert(voice_chat_open);
+        }
+        pw_title_text_input(0, 1); pw_title_text_input(1, 1); text_focus_at = now + 470000;
+        voice_tick(now + 480000);
+        expect_no_input();
+        assert(!voice_chat_open);
+        pad.code = 0; route_pad(&pad, now + 500000, NULL);
+        route_pad(&pad, now + 540000, NULL);
+    }
+    /* The box is gone: the last sent channel again. */
+    now += 10000000;
+    pw_title_text_input(0, 1);
+    voice_say("seven", now);
+    expect_voice(PS5_DESKTOP_VOICE_ENTER_BEFORE, 0, "/y ");
+    expect_voice(0, 0, "seven");
+    voice_press(PAD_CIRCLE, now + 1000000);
+    expect_voice(PS5_DESKTOP_VOICE_ESCAPE_AFTER, 0, "");
+    expect_no_input();
+    atomic_store(&text_focus_managed, 0);
+    voice_pending = (struct voice_pending){0};
+    voice_test_setting = NULL;
+}
+
 static void test_touchpad_gestures(void)
 {
     struct input_event pad = {.kind = INPUT_PAD, .connected = 1,
@@ -1789,6 +1951,7 @@ int main(void)
     }
     test_cursor_shapes();
     test_voice_routing();
+    test_voice_in_box();
     test_touchpad_gestures();
     test_touchpad_mouse_off();
     test_cursor_jump();

@@ -95,9 +95,10 @@ struct voice_pending_result
     unsigned consumed, count;
     enum voice_pending_action actions[4];
 };
-/* Shoulder buttons work from recording through final edit admission.
+/* in_box: into a text box the player had selected, which keeps its channel.
+ * Shoulder buttons work from recording through final edit admission.
  * Sending and editing only become available after admission. */
-void voice_pending_listen(struct voice_pending *);
+void voice_pending_listen(struct voice_pending *, int in_box);
 void voice_pending_begin(struct voice_pending *);
 void voice_pending_end(struct voice_pending *);
 struct voice_pending_result voice_pending_update(struct voice_pending *, unsigned buttons,

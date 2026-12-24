@@ -447,15 +447,14 @@ size_t voice_prompt(enum voice_language language, const char *words, char *out, 
     return used;
 }
 
-void voice_pending_listen(struct voice_pending *state)
+void voice_pending_listen(struct voice_pending *state, int in_box)
 {
     state->listening = 1;
     state->active = 0;
-    state->prefix = state->sent;
+    state->prefix = in_box ? 0 : state->sent;
 }
 void voice_pending_begin(struct voice_pending *state)
 {
-    if (!state->listening) state->prefix = state->sent;
     state->listening = 0;
     state->active = 1;
 }
