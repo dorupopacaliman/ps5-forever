@@ -834,8 +834,6 @@ static void test_voice_in_box(void)
     /* Messages sent without voice count too: Cross or Enter in WoW's box, or
      * Enter on the PS5 keyboard. Cross elsewhere, or to type a letter, doesn't. */
     now += 10000000;
-    int mode = dualsense;
-    dualsense = 1; /* Otherwise Cross is a click here. */
     voice_pending.sent = party;
     voice_press(PAD_CROSS, now);
     assert(voice_pending.sent == party);
@@ -866,7 +864,6 @@ static void test_voice_in_box(void)
     key.down = 0; on_input(&key, NULL);
     pw_title_text_input(0, 1);
     while (pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)) {}
-    dualsense = mode;
     keyboard_typed = 0;
     atomic_store(&text_focus_managed, 0);
     voice_pending = (struct voice_pending){0};
@@ -974,14 +971,11 @@ static void test_touchpad_gestures(void)
     pad.touches = 0; route_pad(&pad, now + 5020000, NULL);
     expect_no_input();
 
-    /* A two-finger press is a left click and drag, never a tap or scroll. */
+    /* A two-finger press is WoW's: no click, drag, tap or scroll. */
     pad.touches = 2; pad.touch_id = 8; pad.touch_x = 500; pad.touch_y = 400;
     pad.code = PAD_TOUCHPAD; route_pad(&pad, now + 6000000, NULL);
-    expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 1, 0, 0, 0);
     pad.touch_y = 300; route_pad(&pad, now + 6010000, NULL);
-    expect_mouse(PS5_DESKTOP_MOUSE_MOVE, 0, 0, 0, -160, 0);
     pad.code = 0; route_pad(&pad, now + 6020000, NULL);
-    expect_mouse(PS5_DESKTOP_MOUSE_BUTTON, PS5_DESKTOP_BUTTON_LEFT, 0, 0, 0, 0);
     pad.touches = 0; route_pad(&pad, now + 6030000, NULL);
     expect_no_input();
 
@@ -1173,7 +1167,7 @@ static void test_mouse_scroll_startup(void)
         assert(pw_title_input_start() == EAGAIN);
         assert(mode_calls == before + 1);
         assert(mouse_setting_reads == reads_before + 1 && input_start_calls == starts_before + 1);
-        assert(pw_dualsense_enabled()); /* Fresh install or pre-controller settings. */
+        assert(pw_dualsense_enabled());
         assert(touchpad_mouse == cases[i].touchpad);
         assert(!strcmp(logged_line, cases[i].touchpad ? "title touchpad mouse=on" : "title touchpad mouse=off"));
         mouse_test_setting = "invert_scroll=invalid\n"; /* no per-event reread */
@@ -1186,39 +1180,33 @@ static void test_mouse_scroll_startup(void)
         assert(mouse_setting_reads == reads_before + 1);
         assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
     }
-    /* Both saved choices survive startup. Keep XInput for the following routing tests. */
+    /* XInput, saved by an older version, is ignored; the rest of the file isn't. */
     mouse_test_setting = "dualsense=off touchpad_mouse=off\n";
-    assert(pw_title_input_start() == EAGAIN && !pw_dualsense_enabled() && !touchpad_mouse);
-    mouse_test_setting = "dualsense=on touchpad_mouse=off\n";
     assert(pw_title_input_start() == EAGAIN && pw_dualsense_enabled() && !touchpad_mouse);
     mouse_test_setting = "dualsense=off\n";
-    assert(pw_title_input_start() == EAGAIN && !pw_dualsense_enabled() && touchpad_mouse);
+    assert(pw_title_input_start() == EAGAIN && pw_dualsense_enabled() && touchpad_mouse);
     mouse_test_setting = NULL;
     pointer_set_invert_scroll(0);
     pointer_cancel();
 }
 
+/* What WoW reads: d-pad and face buttons, shoulders and sticks, touchpad. */
+enum { WOW_CROSS = 0x20, WOW_L3 = 0x4000, WOW_R3 = 0x8000, WOW_TOUCHPAD = 0x20000 };
 static unsigned pad_buttons(void)
 {
-    struct wine_ps5_gamepad_state state;
-    assert(!pw_title_get_gamepad(0, &state, 0));
-    return state.pad.buttons;
-}
-
-static void expect_corner_key(unsigned usage, int down)
-{
-    union ps5_title_input event;
-    assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
-    assert(event.header.type == PS5_DESKTOP_KEY && event.key.usage == usage && event.key.down == (unsigned)down);
+    uint8_t input[64];
+    assert(!pw_pad_exchange(input, NULL));
+    return (input[8] ^ 8) | input[9] << 8 | input[10] << 16;
 }
 
 /* Menu "Touchpad mouse in WoW" off: the touchpad never moves or clicks the
- * mouse, in or out of XInput mode; a press holds its corner's numpad key. */
+ * mouse; WoW gets its presses and both contacts. */
 static void test_touchpad_mouse_off(void)
 {
     struct input_event pad = {.kind = INPUT_PAD, .connected = 1,
         .lx = 128, .ly = 128, .rx = 128, .ry = 128};
     union ps5_title_input event;
+    uint8_t input[64];
     uint64_t now = input_now_us() + 800000000;
     while (pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)) {}
     pointer_init(PS5_DESKTOP_WIDTH, PS5_DESKTOP_HEIGHT);
@@ -1228,71 +1216,36 @@ static void test_touchpad_mouse_off(void)
     touch_session = (struct touch_session){0};
     voice_test_setting = "voice=off";
     touchpad_mouse = 0;
-    for (int lease = 0; lease <= 1; lease++, now += 2000000)
+    pad.touches = 1; pad.touch_id = 4; pad.touch_x = pad.touch_y = 300;
+    route_pad(&pad, now, NULL);
+    pad.touch_x += 40; pad.touch_y -= 20;
+    route_pad(&pad, now + 1000, NULL);
+    assert(!pad_buttons());
+    for (unsigned fingers = 1; fingers <= 2; fingers++)
     {
-        if (lease) atomic_store(&gamepad_poll_us, now);
-        assert(gamepad_mode(now) == lease);
-        pad.touches = 1; pad.touch_id = 4; pad.touch_x = pad.touch_y = 300;
-        route_pad(&pad, now, NULL);
-        pad.touch_x += 40; pad.touch_y -= 20;
-        route_pad(&pad, now + 1000, NULL);
-        assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)); /* no motion */
-        assert(!pad_buttons());
+        pad.touches = fingers; pad.touch2_id = 5;
         pad.code = PAD_TOUCHPAD;
         route_pad(&pad, now + 2000, NULL);
-        pad.touches = 2; pad.touch_x += 30; /* two fingers neither */
-        expect_corner_key(0x5f, 1); /* top left: keypad 7, down while held */
+        assert(pad_buttons() == WOW_TOUCHPAD);
+        assert(!pw_pad_exchange(input, NULL) && input[33] == 4 && input[37] == (fingers == 2 ? 5 : 128));
+        pad.touch_x += 30;
         route_pad(&pad, now + 3000, NULL);
-        assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)); /* no click, no repeat */
-        assert(!pad_buttons()); /* XInput has no touchpad bit */
         pad.code = 0; pad.touches = 0;
         route_pad(&pad, now + 4000, NULL);
-        expect_corner_key(0x5f, 0);
-        assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
-    }
-    {
-        /* Each quarter, split at the middle; the finger's place at the press wins. */
-        static const struct { uint16_t x, y; unsigned usage; } corners[] = {
-            {959, 539, 0x5f}, {960, 539, 0x61}, {959, 540, 0x59}, {1919, 1079, 0x5b}, {0, 1079, 0x59},
-        };
-        for (unsigned i = 0; i < sizeof(corners) / sizeof(corners[0]); i++, now += 10000)
-        {
-            pad.touches = 1; pad.touch_x = corners[i].x; pad.touch_y = corners[i].y;
-            pad.code = PAD_TOUCHPAD;
-            route_pad(&pad, now, NULL);
-            expect_corner_key(corners[i].usage, 1);
-            assert(strstr(logged_line, "title touchpad corner key="));
-            pad.touch_x = 1919 - pad.touch_x; pad.touch_y = 1079 - pad.touch_y; /* slides away */
-            route_pad(&pad, now + 1000, NULL);
-            assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
-            pad.code = 0;
-            route_pad(&pad, now + 2000, NULL);
-            expect_corner_key(corners[i].usage, 0);
-            pad.touches = 0;
-            route_pad(&pad, now + 3000, NULL);
-        }
-        /* A disconnect mid-press releases the key. */
-        pad.touches = 1; pad.touch_x = 1500; pad.touch_y = 100; pad.code = PAD_TOUCHPAD;
-        route_pad(&pad, now, NULL);
-        expect_corner_key(0x61, 1);
-        pad.connected = 0; pad.code = 0; pad.touches = 0;
-        route_pad(&pad, now + 1000, NULL);
-        expect_corner_key(0x61, 0);
-        assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
-        pad.connected = 1;
-        route_pad(&pad, now + 2000, NULL);
-        while (pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0)) {}
+        assert(!pad_buttons());
         now += 10000;
     }
-    /* The other pad buttons still drive the mouse outside XInput mode. */
-    pad.code = PAD_CROSS;
+    /* A disconnect mid-press releases it. */
+    pad.touches = 1; pad.code = PAD_TOUCHPAD;
     route_pad(&pad, now, NULL);
-    assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
-    assert(event.mouse.button == PS5_DESKTOP_BUTTON_LEFT && event.mouse.down);
-    pad.code = 0;
+    assert(pad_buttons() == WOW_TOUCHPAD);
+    pad.connected = 0; pad.code = 0; pad.touches = 0;
     route_pad(&pad, now + 1000, NULL);
-    assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0) && !event.mouse.down);
-    /* On (the default) is unchanged: a press is a left click, never a key. */
+    assert(!pad_buttons());
+    pad.connected = 1;
+    route_pad(&pad, now + 2000, NULL);
+    expect_no_input(); /* no motion, click or key in all of this */
+    /* On (the default): a press is a left click, and not WoW's. */
     touchpad_mouse = 1;
     pad.touches = 1; pad.touch_x = pad.touch_y = 300; pad.code = PAD_TOUCHPAD;
     route_pad(&pad, now + 4000, NULL);
@@ -1412,8 +1365,6 @@ static void test_text_focus(void)
     /* WoW's chat buttons open it once, on the right wherever the cursor is.
      * Tabs, the channel list, the tab settings and leaving them select the
      * chat box again: that is not the player's doing. */
-    int saved_dualsense = dualsense;
-    dualsense = 1;
     for (unsigned together = 0; together < 2; together++)
     {
         static const unsigned later[] = {PAD_L1, PAD_R1, PAD_SQUARE, PAD_TRIANGLE, PAD_CROSS, PAD_CIRCLE, PAD_DOWN};
@@ -1473,7 +1424,6 @@ static void test_text_focus(void)
         assert(!keyboard_open() && osk_left == 0);          /* no box: away from the cursor */
         osk_open = 0;
     }
-    dualsense = saved_dualsense;
     /* Presses while the keyboard is open don't reach WoW: they select nothing. */
     now += 10000000;
     calls = osk_calls;
@@ -1527,14 +1477,14 @@ static void test_text_focus(void)
     osk_calls = calls; user = saved_user;
 }
 
-/* DualSense with the touchpad mouse on: a two-finger press is WoW's. */
+/* With the touchpad mouse on: a two-finger press is WoW's. */
 static void test_game_press(void)
 {
     struct input_event pad = {.kind = INPUT_PAD, .connected = 1, .lx = 128, .ly = 128, .rx = 128, .ry = 128,
         .touches = 2, .touch_id = 40, .touch_x = 500, .touch_y = 400, .touch2_id = 41, .touch2_x = 900, .touch2_y = 400};
     uint8_t input[64];
     uint64_t now = input_now_us() + 1800000000;
-    assert(dualsense && touchpad_mouse && !osk_open);
+    assert(touchpad_mouse && !osk_open);
     route_pad(&pad, now, NULL);
     pad.code = PAD_TOUCHPAD; route_pad(&pad, now + 10000, NULL);
     assert(!pw_pad_exchange(input, NULL) && input[10] == 2 && input[33] == 128 && input[37] == 128);
@@ -1568,8 +1518,7 @@ static void test_dualsense(void)
         .angular_velocity = {-1.f, 0.f, 100.f}, .acceleration = {0, 1, -1}};
     uint8_t input[64], output[48] = {2, 1, 4, 17, 18, [45] = 9, 8, 7};
     while (pw_title_read_input(&message, sizeof(message), 0, 0, 0, 0)) {}
-    assert(!pw_dualsense_enabled() && pw_pad_exchange(input, NULL));
-    mouse_test_setting = "dualsense=on touchpad_mouse=on";
+    mouse_test_setting = "touchpad_mouse=on";
     int before = mode_calls;
     mode_result = -1; /* Unsupported rumble must not disable input. */
     assert(pw_title_input_start() == EAGAIN && pw_dualsense_enabled() && touchpad_mouse);
@@ -1580,7 +1529,7 @@ static void test_dualsense(void)
     osk_open = 0;
     test_game_press();
     usb_sequence = 0;
-    mouse_test_setting = "dualsense=on touchpad_mouse=off";
+    mouse_test_setting = "touchpad_mouse=off";
     assert(pw_title_input_start() == EAGAIN && pw_dualsense_enabled() && !touchpad_mouse);
     assert(mode_calls == before + 2);
     osk_open = 0;
@@ -1799,72 +1748,30 @@ int main(void)
     }
 
     {
-        struct wine_ps5_gamepad_state state, same;
-        unsigned packet;
-        uint64_t lease, now = 2000000;
-        assert(sizeof(state) == 16);
-        assert(gamepad_axis(0, 0) == -32768 && gamepad_axis(255, 0) == 32767);
-        assert(gamepad_axis(0, 1) == 32767 && gamepad_axis(255, 1) == -32767);
-        for (unsigned v = 127; v <= 129; v++) assert(!gamepad_axis(v, 0));
-        assert(gamepad_axis(126, 0) == -512 && gamepad_axis(130, 0) > 0);
-        assert(!pw_title_get_gamepad(0, &state, 0));
-        assert(state.pad.left_trigger == 201 && !atomic_load(&gamepad_poll_us));
-        assert(pw_title_get_gamepad(1, &state, 1) == 1167);
-        assert(pw_title_get_gamepad(4, &state, 1) == 160);
-        assert(pw_title_get_gamepad(0, NULL, 1) == 160);
-        assert(!atomic_load(&gamepad_poll_us));
-
-        device.code = PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT | PAD_OPTIONS | PAD_CREATE |
-                      PAD_L3 | PAD_L1 | PAD_R1 | PAD_CROSS | PAD_CIRCLE | PAD_SQUARE | PAD_TRIANGLE;
-        device.lx = 0; device.ly = 255; device.rx = 255; device.ry = 0;
-        device.r2 = 255;
-        /* Mapping itself has no OSK gating; isolated thumb clicks retain
-         * their native XInput bits once the chord window expires. */
-        gamepad_update(&device, device.code);
-        assert(!pw_title_get_gamepad(0, &state, 0));
-        assert(state.pad.buttons == 0xf37f);
-        assert(state.pad.lx == -32768 && state.pad.ly == -32767);
-        assert(state.pad.rx == 32767 && state.pad.ry == 32767);
-        assert(state.pad.left_trigger == 201 && state.pad.right_trigger == 255);
-        packet = state.packet;
-        gamepad_update(&device, device.code);
-        assert(!pw_title_get_gamepad(0, &same, 0) && same.packet == packet);
-        gamepad_update(&device, PAD_R3);
-        assert(!pw_title_get_gamepad(0, &state, 0) && state.pad.buttons == 0x80);
-        assert(state.packet != packet);
-
-        assert(!pw_title_set_gamepad_vibration(0, 65535, 32768));
-        assert(motors[0] == 255 && motors[1] == 128);
-        assert(pw_title_set_gamepad_vibration(1, 1, 1) == 1167);
+        struct wine_ps5_gamepad_state state;
+        uint64_t now = 2000000;
+        /* XInput never has a controller; its rumble moves nothing. */
+        for (unsigned i = 0; i < 4; i++)
+        {
+            int calls = vibration_calls;
+            assert(pw_title_get_gamepad(i, &state, 1) == 1167);
+            assert(pw_title_set_gamepad_vibration(i, 65535, 65535) == 1167 && vibration_calls == calls);
+        }
+        assert(pw_title_get_gamepad(4, &state, 1) == 160 && pw_title_get_gamepad(0, NULL, 1) == 160);
         assert(pw_title_set_gamepad_vibration(4, 1, 1) == 160);
         assert(pw_title_set_gamepad_vibration(0, 65536, 1) == 160);
-        vibration_result = -1;
-        assert(pw_title_set_gamepad_vibration(0, 1, 1) == 50);
-        vibration_result = 0;
-        assert(!pw_title_set_gamepad_vibration(0, 65535, 32768));
         pw_title_enable_gamepad(0);
-        assert(!motors[0] && !motors[1]);
-        assert(!pw_title_get_gamepad(0, &state, 0) && !state.pad.buttons && !state.pad.lx);
-        packet = vibration_calls;
-        assert(!pw_title_set_gamepad_vibration(0, 256, 512));
-        assert(vibration_calls == (int)packet);
-        pw_title_enable_gamepad(1);
-        assert(motors[0] == 1 && motors[1] == 2);
 
-        /* Real pointer routing: fallback click, XInput takeover release,
-         * touchpad click/motion preserved, then timeout restores fallback. */
+        /* The buttons are WoW's alone; the touchpad is the mouse. */
         device = (struct input_event){.kind = INPUT_PAD, .connected = 1, .code = PAD_CROSS,
-            .lx = 128, .ly = 128, .rx = 128, .ry = 128};
+            .lx = 0, .ly = 128, .rx = 255, .ry = 128};
         pointer_init(PS5_DESKTOP_WIDTH, PS5_DESKTOP_HEIGHT);
         route_pad(&device, now, NULL);
-        assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
-        assert(event.mouse.button == PS5_DESKTOP_BUTTON_LEFT && event.mouse.down);
-        atomic_store(&gamepad_poll_us, now);
-        route_pad(&device, now + 1, NULL);
-        assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
-        assert(event.mouse.button == PS5_DESKTOP_BUTTON_LEFT && !event.mouse.down);
+        pointer_frame(now, on_pointer, NULL);
+        pointer_frame(now + 16000, on_pointer, NULL);
         assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
-        assert(!pw_title_get_gamepad(0, &state, 0) && state.pad.buttons == 0x1000);
+        assert(pad_buttons() == WOW_CROSS && usb_input[1] == 0 && usb_input[3] == 255);
+        device.lx = device.rx = 128;
         device.code |= PAD_TOUCHPAD;
         device.touches = 1; device.touch_id = 1; device.touch_x = 200; device.touch_y = 200;
         route_pad(&device, now + 2, NULL);
@@ -1894,9 +1801,8 @@ int main(void)
         route_pad(&device, now + 9, NULL);
         assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0) && !event.mouse.down);
         assert(event.mouse.kind == (PS5_DESKTOP_MOUSE_BUTTON | PS5_TITLE_MOUSE_RELATIVE));
-        /* Pressed, two fingers still move the raw mouse, and a press is always
-         * left: WoW's movie can use this one escape hatch during an XInput lease. */
-        device.touches = 2; device.code |= PAD_TOUCHPAD;
+        /* A press is always left: WoW's movie can use this one escape hatch. */
+        device.touches = 1; device.code |= PAD_TOUCHPAD;
         route_pad(&device, now + 10, NULL);
         assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
         assert(event.mouse.kind == (PS5_DESKTOP_MOUSE_BUTTON | PS5_TITLE_MOUSE_RELATIVE));
@@ -1910,7 +1816,7 @@ int main(void)
         route_pad(&device, now + 12, NULL);
         assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0) && !event.mouse.down);
         route_pad(&device, now + 1000000, NULL);
-        assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0) && event.mouse.down);
+        assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
         device.touches = 1; device.touch_id = 3; device.touch_x = 500; device.touch_y = 500;
         route_pad(&device, now + 1000001, NULL);
         assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
@@ -1918,58 +1824,48 @@ int main(void)
         route_pad(&device, now + 1000002, NULL);
         assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
         assert(event.mouse.kind == (PS5_DESKTOP_MOUSE_MOVE | PS5_TITLE_MOUSE_RELATIVE));
-        assert(event.mouse.x == 24 && event.mouse.y == 64); /* Also relative outside XInput mode. */
-        device.touches = 0;
-        pw_title_get_gamepad(0, &state, 1);
-        lease = atomic_load(&gamepad_poll_us);
-        assert(lease && gamepad_mode(lease) && !gamepad_mode(lease + 1000000));
-        pw_title_enable_gamepad(0);
-        assert(!gamepad_mode(lease));
-        pw_title_enable_gamepad(1);
-        device.code = 0;
-        route_pad(&device, lease, NULL);
-        assert(pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0) && !event.mouse.down);
+        assert(event.mouse.x == 24 && event.mouse.y == 64);
+        device.touches = 0; device.code = 0;
+        route_pad(&device, now + 1100000, NULL);
+        assert(!pw_title_read_input(&event, sizeof(event), 0, 0, 0, 0));
 
         /* Short chord opens OSK only on release; both thumb buttons remain
          * swallowed, other buttons/triggers are unchanged before OSK opens. */
-        now = lease + 2000000;
+        now += 4000000;
         device.code = PAD_L3;
         route_pad(&device, now, NULL);
-        assert(!pw_title_get_gamepad(0, &state, 0) && !state.pad.buttons);
+        assert(!pad_buttons());
         device.code |= PAD_R3 | PAD_CROSS;
         device.l2 = 255; device.lx = 0;
         route_pad(&device, now + 4000, NULL);
         assert(!osk_calls && !osk_open);
-        assert(!pw_title_get_gamepad(0, &state, 0));
-        assert(state.pad.buttons == 0x1000 && state.pad.left_trigger == 255);
+        assert(pad_buttons() == WOW_CROSS && usb_input[5] == 255);
         device.code = PAD_R3;
         route_pad(&device, now + 8000, NULL);
         assert(!osk_calls && !osk_open);
         route_pad(&device, now + 48000, NULL);
         assert(osk_calls == 1 && osk_open);
         assert(!strcmp(logged_line, "title pad chord action=osk"));
-        assert(!pw_title_get_gamepad(0, &state, 0));
-        assert(!state.pad.buttons && !state.pad.left_trigger && !state.pad.lx);
+        assert(!pad_buttons() && !usb_input[5] && usb_input[1] == 128);
         osk_open = 0;
         device.code = 0;
         route_pad(&device, now + 52000, NULL);
         device.code = PAD_L3;
         route_pad(&device, now + 60000, NULL);
         route_pad(&device, now + 140000, NULL);
-        assert(!pw_title_get_gamepad(0, &state, 0) && state.pad.buttons == 0x40);
+        assert(pad_buttons() == WOW_L3);
         device.code = 0;
         route_pad(&device, now + 144000, NULL);
         device.code = PAD_R3;
         route_pad(&device, now + 148000, NULL);
         device.code = 0;
         route_pad(&device, now + 152000, NULL);
-        assert(!pw_title_get_gamepad(0, &state, 0) && state.pad.buttons == 0x80);
+        assert(pad_buttons() == WOW_R3);
         route_pad(&device, now + 232000, NULL);
-        assert(!pw_title_get_gamepad(0, &state, 0) && !state.pad.buttons);
+        assert(!pad_buttons());
         device.connected = 0;
         route_pad(&device, now + 236000, NULL);
-        assert(pw_title_get_gamepad(0, &state, 0) == 1167);
-        assert(pw_title_set_gamepad_vibration(0, 0, 0) == 1167);
+        assert(!gamepad_connected && !pad_buttons());
 
         /* Hardware cursor: shown on motion, hidden after 3 s idle, shown
          * again on motion; gamepad use alone does not hide it. */
@@ -1988,7 +1884,6 @@ int main(void)
             pointer_set_position(101, 100);
             cursor_update(t + 3000001);
             assert(cursor_shown);
-            atomic_store(&gamepad_poll_us, t + 3000002);
             cursor_update(t + 3000003);
             assert(cursor_shown);
             cursor_update(t + 6000001);
@@ -2004,6 +1899,6 @@ int main(void)
     test_cursor_jump();
     test_text_focus();
     test_dualsense();
-    puts("runtime GPU input queue/routing/XInput/IME: PASS");
+    puts("runtime GPU input queue/routing/DualSense/IME: PASS");
     return 0;
 }

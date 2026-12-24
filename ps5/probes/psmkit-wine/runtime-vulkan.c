@@ -345,7 +345,7 @@ void *pw_title_vulkan_proc(const char *name)
     if (!strcmp(name, "wineReadInput")) return (void *)pw_title_read_input;
     if (!strcmp(name, "wineSetCursor")) return (void *)pw_title_set_cursor;
     if (!strcmp(name, "wineTextInput")) return (void *)pw_title_text_input;
-    if (!strcmp(name, "wineDualSenseEnabled")) return pw_dualsense_enabled() ? (void *)pw_dualsense_enabled : NULL;
+    if (!strcmp(name, "wineDualSenseEnabled")) return (void *)pw_dualsense_enabled;
     if (!strcmp(name, "wineGetGamepad")) return (void *)pw_title_get_gamepad;
     if (!strcmp(name, "wineSetGamepadVibration")) return (void *)pw_title_set_gamepad_vibration;
     if (!strcmp(name, "wineEnableGamepad")) return (void *)pw_title_enable_gamepad;

@@ -1,29 +1,25 @@
 # DualSense in WoW
 
-**DualSense is the default when no controller preference is saved.**
-XInput remains available as a fallback. The DualSense Edge passed the
-input and rumble checks below.
+WoW sees the PS5 controller as a DualSense. There is no other mode: up to
+01.000.025 it was an XInput controller, and 2.0 removed that. The DualSense Edge
+passed the input and rumble checks below.
 
 ## Using the controller
 
-In the Forever menu over Battle.net, choose **Controller in WoW** and
-**Touchpad mouse in WoW** before launching the game. Restart WoW after
-changing either. Battle.net retains its pointer in all four combinations.
+In the Forever menu over Battle.net, choose **Touchpad mouse in WoW** before
+launching the game. Restart WoW after changing it. Battle.net keeps its pointer
+either way.
 
-| Controller | Touchpad mouse on (default) | Touchpad mouse off |
-| --- | --- | --- |
-| XInput | Mouse gestures and click | Touchpad corners send numpad 7, 9, 1, 3 |
-| DualSense | Mouse gestures and click, HID contacts suppressed; a two-finger press is WoW's touchpad button | WoW receives the touchpad button and up to two contacts |
+| Touchpad mouse | Touchpad in WoW |
+| --- | --- |
+| On (default) | Mouse gestures and click, HID contacts suppressed; a two-finger press is WoW's touchpad button |
+| Off | WoW receives the touchpad button and up to two contacts |
 
 WoW binds the touchpad button (PADBACK) to Focus UI. The PS5 keeps **Create**
 for its capture menu, so WoW never sees that button.
 
-The settings live in `C:\wineps5-mouse.txt` as `dualsense` and
-`touchpad_mouse`. Both default to on. A missing file or an older file with
-no `dualsense` key uses DualSense. A saved `dualsense=off` keeps XInput and
-`dualsense=on` keeps DualSense. Startup reads these settings without
-rewriting the file. Changing the controller leaves touchpad and scroll
-preferences intact.
+The setting is `touchpad_mouse` in `C:\wineps5-mouse.txt`, on by default. A
+`dualsense` key from a test build is ignored.
 
 If detection fails, record the existing settings before
 trying `/console GamePadBackend 1` and restarting WoW. Backend 1 (SDL)
@@ -49,7 +45,6 @@ ConsolePort was unavailable during testing. Verify its bindings, two-finger
 tracking, motion, RGB, adaptive triggers, reconnects and backend 0 separately.
 The Low pulse may have ended naturally before the zero command. An explicit
 mid-effect stop and the High channel still need hardware verification.
-Keep XInput available while testing.
 
 ## Implementation and rumble troubleshooting
 
@@ -61,9 +56,10 @@ neutral input. The same channel carries 48-byte USB output reports. Pairing,
 firmware and calibration replies are synthetic. Player indicator LEDs have
 no known setter in the current SDK. Audio-driven haptics are outside this path.
 
-Only DualSense mode starts the restricted PlugPlay and winebus services
-and hides XInput. Keep the HID interface free of the XInput `IG_` marker.
-The PS5 ntdll ioctl fix applies in both modes. After a successful buffer
+The game starts the restricted PlugPlay and winebus services. XInput calls
+answer that no controller is connected: without those answers, Wine's XInput
+would look for controllers by itself. Keep the HID interface free of the XInput `IG_` marker.
+After a successful buffer
 barrier, unhandled device requests must still reach the server. Returning
 success early previously left HidD_GetAttributes with an empty result.
 Keep the public fork URL and revision consistent in [deps.json](deps.json)
@@ -71,7 +67,7 @@ and [wine-ps5.lock](../wine-ps5.lock).
 
 1. Hold L3 + R3 with Voice-to-Text enabled. The 65 ms pulse bypasses Wine.
    If silent, check the active Edge profile, PS5 vibration intensity and
-   the startup log `title pad compatible rumble rc=`. Both modes use
+   the startup log `title pad compatible rumble rc=`. The launcher uses
    `scePadSetVibrationMode(handle, 2)` for two-motor output, following
    [Playmuth's fix](https://prosperostore.net/app/FAKE78002/).
 2. Check `/dump GetCVar("GamePadVibrationStrength")`. It was 1 in testing.
