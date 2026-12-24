@@ -44,8 +44,13 @@ are refused, and the Wine lock must agree with its manifest commit.
 From `ps5-wow`:
 
 ```sh
-JOBS=8 bash ps5/release/build-linux.sh /absolute/SOURCE_ROOT 01.000.025
+JOBS=8 bash ps5/release/build-linux.sh /absolute/SOURCE_ROOT 02.000.000
 ```
+
+The number is the PS5 content version, `contentVersion` in
+`ps5/title/sce_sys/param.json`, which must have the form `NN.NNN.NNN`. Releases
+and Git tags use the short form: `02.000.000` is release `2.0`, and `02.001.003`
+would be `2.1.3`. Up to 01.000.025 both were the same.
 
 Source validation and the full host suite run before the SDK and runtime builds.
 
@@ -76,13 +81,13 @@ The install is `ps5/build/whisper/{include,lib}` and contains `libwhisper.a`,
 After the SDK and RADV outputs exist, rerun just the real release speech stage:
 
 ```sh
-JOBS=8 bash ps5/release/build-linux.sh /absolute/SOURCE_ROOT 01.000.025 --whisper-only
+JOBS=8 bash ps5/release/build-linux.sh /absolute/SOURCE_ROOT 02.000.000 --whisper-only
 ```
 
 This uses the same `build_whisper_cached` function and cache as a full release,
 without running host tests, rebuilding prerequisites, or touching Wine/title
 outputs. It is not runtime qualification. Inside the release container, the
-equivalent entry is `bash ps5/release/build-linux.sh --container 01.000.025 --whisper-only`.
+equivalent entry is `bash ps5/release/build-linux.sh --container 02.000.000 --whisper-only`.
 Both use `PS5_PAYLOAD_SDK=/sources/PS5_Vulkan/.deps/native/ps5-payload-sdk`.
 The underlying `ps5/build-whisper.sh` also supports direct invocation:
 `PS5_WHISPER_BUILD` and `PS5_WHISPER_INSTALL` select empty work/install
@@ -115,7 +120,7 @@ reports a selected text box: then it types there without Enter or a channel
 (`voice chat box=selected|new channel=/x`). The launcher only names a channel
 when its own voice message was the last one sent; after any other message, or a
 `/r`, `channel=` is empty and WoW opens on the channel or person it remembers. The touchpad never defers: a press is an immediate left button,
-except that in DualSense mode a press with two fingers down is WoW's own
+except that a press with two fingers down is WoW's own
 touchpad button (PADBACK) and moves nothing. The PS5 keeps Create to itself.
 Without a press, two fingers scroll one wheel detent per 60 touch units of
 vertical travel (fingers moving up scroll down). A two-finger phase that ends

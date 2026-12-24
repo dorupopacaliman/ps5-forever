@@ -10,7 +10,7 @@ resume if one of them comes back:
 | [Exit freeze](#exit-freeze) | **Exit Game** never finishes | Stale upper bits in a one-byte syscall argument | Cause known, fixed |
 | [Voice chat crash](#voice-chat-crash) | The whole app closes with the PS5 error screen | Unknown. It followed a failed transcription | Recovery and logging added, not yet exercised |
 
-The fixes are in `main` and in releases after 01.000.025. Release 01.000.025
+The fixes are in release 2.0 and later. Release 01.000.025
 and earlier have all three freeze bugs. See [Where the fixes are](#where-the-fixes-are).
 
 Testing stopped by choice, not because it was finished. For the
