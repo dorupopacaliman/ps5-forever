@@ -150,14 +150,23 @@ static void pending(void)
     assert(!strcmp(voice_prefix(state.prefix), "/y"));
     voice_pending_sent(&state, "/raid pull in 5"); /* Edited by hand. */
     assert(!strcmp(voice_prefix(state.sent), "/raid"));
-    voice_pending_sent(&state, "/ra pull"); voice_pending_sent(&state, "hello"); voice_pending_sent(&state, "");
-    assert(!strcmp(voice_prefix(state.sent), "/raid"));
-    /* Into a selected box: no channel, and the sent one is kept for later. */
+    /* Sent somewhere only WoW knows, so WoW chooses. */
+    const char *const elsewhere[] = {"/ra pull", "/w Meli hi", "hello", "", "/r hi"};
+    for (unsigned i = 0; i < sizeof(elsewhere) / sizeof(*elsewhere); i++)
+    {
+        voice_pending_sent(&state, "/raid");
+        assert(state.sent);
+        voice_pending_sent(&state, elsewhere[i]);
+        assert(!state.sent);
+    }
+    voice_pending_sent(&state, "/raid");
+    /* Into a selected box: no channel. Only sending there changes the last one. */
     voice_pending_listen(&state, 1);
     voice_pending_begin(&state);
     assert(!state.prefix);
-    voice_pending_sent(&state, NULL);
     assert(!strcmp(voice_prefix(state.sent), "/raid"));
+    voice_pending_sent(&state, NULL);
+    assert(!state.sent);
     voice_pending_end(&state);
     assert(!voice_pending_update(&state, PAD_R1, 0, 0).consumed);
 }

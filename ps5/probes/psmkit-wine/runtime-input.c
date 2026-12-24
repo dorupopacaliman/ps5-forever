@@ -943,6 +943,15 @@ static _Atomic uint64_t text_focus_at;
  * when it was selected, or 0 when voice opened the chat. That box keeps its own
  * channel, not the last sent one, until L1 or R1 opens the chat anew. */
 static uint64_t voice_box_at;
+
+/* Enter or Cross in a text box sends without voice: the next recording opens
+ * the chat where WoW itself left it. */
+static void text_box_sent(void)
+{
+    if (atomic_load(&text_focused) && atomic_load(&text_focus_managed) && !voice_chat_open)
+        voice_pending_sent(&voice_pending, "");
+}
+
 enum voice_control { VOICE_CONTROL_NONE, VOICE_CONTROL_SEND, VOICE_CONTROL_CANCEL,
                      VOICE_CONTROL_ERASE, VOICE_CONTROL_EDIT };
 static enum voice_control voice_control;
@@ -1402,6 +1411,8 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
         state.lx = state.ly = state.rx = state.ry = 128;
         buttons = 0;
     }
+    /* Before WoW gets it: sending can take the focus away at once. */
+    if ((pressed & buttons & PAD_CROSS) && (dualsense || gamepad_mode(now))) text_box_sent();
     gamepad_update(&state, buttons);
     if (!dualsense && !touchpad_mouse)
         corner_keys(event->connected && (event->code & PAD_TOUCHPAD) && !ime_is_open());
@@ -1453,6 +1464,7 @@ static void on_input(const struct input_event *event, void *context)
         if (voice_chat_open || voice_pending.active ||
             voice_hold.phase == VOICE_DEFERRED || voice_hold.phase == VOICE_RECORDING) voice_abandon();
         else voice_controls(voice_pending.previous, 1, 0);
+        if (event->down && (event->code == 0x28 || event->code == 0x58)) text_box_sent();
     }
     if (event->kind == INPUT_MOUSE_MOVE)
     {
@@ -1507,7 +1519,11 @@ static void route_ime(const struct ime_edit *edit)
     }
     /* Confirmation is ordered after the final text frame so Return submits
      * the text that the user just committed. */
-    if (edit->enter) tap_key(0x28);
+    if (edit->enter)
+    {
+        voice_pending_sent(&voice_pending, "");
+        tap_key(0x28);
+    }
 }
 
 static void log_keyboard_open_diagnostics(void)
