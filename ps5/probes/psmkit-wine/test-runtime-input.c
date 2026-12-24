@@ -1123,7 +1123,7 @@ static void test_cursor_jump(void)
     assert(!read_at(&event, 960, 540));
 }
 
-/* A text box selected with the pad opens the keyboard, once per selection.
+/* A text box selected on purpose opens the keyboard, once per press.
  * WoW reports the box at `at`; the launcher looks `later` us after that. */
 static void text_box(int active, uint64_t at, uint64_t later)
 {
@@ -1164,7 +1164,12 @@ static void test_text_focus(void)
     osk_open = 0;                                           /* the player closes it */
     pw_title_text_input(1, 1); text_focus_tick(now + 190000); /* still the same box */
     assert(osk_calls == calls + 1);
-    pw_title_text_input(0, 1);                              /* straight to another box */
+    pw_title_text_input(0, 1);                              /* WoW selects it again by itself */
+    text_box(1, now + 195000, 200000);
+    assert(osk_calls == calls + 1 && !osk_open);
+    pw_title_text_input(0, 1);                              /* another click, another box */
+    pad.code = PAD_TOUCHPAD; route_pad(&pad, now + 196000, NULL);
+    pad.code = 0; route_pad(&pad, now + 197000, NULL);
     text_box(1, now + 200000, 200000);
     assert(osk_calls == calls + 2 && osk_open);
     text_box(0, now + 500000, 0);                           /* the box went away */
@@ -1174,8 +1179,12 @@ static void test_text_focus(void)
     assert(osk_calls == calls + 3 && osk_open);
     osk_open = 0;
     /* Neither voice chat nor somebody typing on a real keyboard wants it. */
+    pad.code = PAD_TOUCHPAD; route_pad(&pad, now + 725000, NULL);
+    pad.code = 0; route_pad(&pad, now + 726000, NULL);
     voice_chat_open = 1; text_box(1, now + 730000, 200000);
     voice_chat_open = 0; text_box(0, now + 740000, 0);
+    pad.code = PAD_TOUCHPAD; route_pad(&pad, now + 745000, NULL);
+    pad.code = 0; route_pad(&pad, now + 746000, NULL);
     keyboard_typed = 1; text_box(1, now + 750000, 200000);
     keyboard_typed = 0; text_box(0, now + 760000, 0);
     assert(osk_calls == calls + 3 && !osk_open);
@@ -1184,27 +1193,106 @@ static void test_text_focus(void)
     for (int left = 0; left < 2; left++)
     {
         while (read_at(&event, left ? 1700 : 200, 700)) {}
+        pad.code = PAD_TOUCHPAD; route_pad(&pad, now + 768000 + left * 1000, NULL);
+        pad.code = 0; route_pad(&pad, now + 768500 + left * 1000, NULL);
         text_box(1, now + 770000 + left * 1000, 200000);
         assert(osk_open && osk_left == left);
         text_box(0, now + 990000, 0);
         assert(!osk_open);
     }
-    /* L1 and R1 switch chat tabs; the box selected that way isn't the player's. */
-    now += 5000000;
-    calls = osk_calls;
+    /* WoW's chat buttons open it once, on the right wherever the cursor is.
+     * Tabs, the channel list, the tab settings and leaving them select the
+     * chat box again: that is not the player's doing. */
+    int saved_dualsense = dualsense;
+    dualsense = 1;
+    for (unsigned together = 0; together < 2; together++)
+    {
+        static const unsigned later[] = {PAD_L1, PAD_R1, PAD_SQUARE, PAD_TRIANGLE, PAD_CROSS, PAD_CIRCLE, PAD_DOWN};
+        now += 10000000;
+        calls = osk_calls;
+        while (read_at(&event, 1700, 700)) {}
+        if (!together)
+        {
+            pad.code = PAD_L1; route_pad(&pad, now - 20000, NULL);
+            pad.code |= PAD_R1; route_pad(&pad, now - 10000, NULL);
+        }
+        pad.code = PAD_L1 | PAD_R1 | PAD_DOWN; route_pad(&pad, now, NULL);
+        text_box(1, now + 10000, 200000);
+        assert(osk_calls == calls + 1 && osk_open && !osk_left);
+        pad.code = 0; route_pad(&pad, now + 300000, NULL);
+        osk_open = 0;
+        for (unsigned i = 0; i < sizeof(later) / sizeof(*later); i++)
+        {
+            uint64_t at = now + (i + 1) * 500000;
+            pad.code = later[i]; route_pad(&pad, at, NULL);
+            pw_title_text_input(0, 1);
+            pad.code = 0; route_pad(&pad, at + 80000, NULL);
+            text_box(1, at + 100000, 200000);
+            assert(osk_calls == calls + 1 && !osk_open);
+        }
+        /* L3 + R3 still opens it, on the side it had for this box. */
+        assert(!keyboard_open() && osk_open && !osk_left);
+        /* It is the player's now: it stays when the box goes away. */
+        text_box(0, now + 5000000, 0);
+        assert(osk_open);
+        osk_open = 0;
+    }
+    /* Focus UI selects the bags' search box: on the left, also with the cursor
+     * at the middle or on the left. */
     for (unsigned i = 0; i < 2; i++)
     {
-        pad.code = i ? PAD_R1 : PAD_L1; route_pad(&pad, now + i * 400000, NULL);
-        pad.code = 0; route_pad(&pad, now + i * 400000 + 80000, NULL);
-        text_box(1, now + i * 400000 + 20000, 200000);
-        assert(osk_calls == calls && !osk_open);
-        pw_title_text_input(0, 1);
+        now += 10000000;
+        while (read_at(&event, i ? 200 : 959, 434)) {}
+        pad.touches = 2; pad.code = PAD_TOUCHPAD; route_pad(&pad, now, NULL);
+        pad.touches = 0; pad.code = 0; route_pad(&pad, now + 80000, NULL);
+        /* A USB mouse button in between cancels it. */
+        if (i)
+        {
+            struct input_event usb = {.kind = INPUT_MOUSE_BUTTON, .code = 0, .down = 0};
+            on_input(&usb, NULL);
+            text_box(1, now + 100000, 200000);
+            assert(!osk_open);
+            pw_title_text_input(0, 1);
+            now += 1000000;
+            pad.touches = 2; pad.code = PAD_TOUCHPAD; route_pad(&pad, now, NULL);
+            pad.touches = 0; pad.code = 0; route_pad(&pad, now + 80000, NULL);
+        }
+        text_box(1, now + 100000, 200000);
+        assert(osk_open && osk_left);
+        text_box(0, now + 400000, 0);
+        assert(!osk_open);
+        assert(!keyboard_open() && osk_left == 0);          /* no box: away from the cursor */
+        osk_open = 0;
     }
-    pad.code = PAD_CROSS; route_pad(&pad, now + 900000, NULL);
-    text_box(1, now + 910000, 200000);
-    assert(osk_calls == calls + 1 && osk_open);
-    pad.code = 0; route_pad(&pad, now + 1000000, NULL);
+    dualsense = saved_dualsense;
+    /* Presses while the keyboard is open don't reach WoW: they select nothing. */
+    now += 10000000;
+    calls = osk_calls;
+    osk_open = 1;
+    pad.code = PAD_L1 | PAD_R1 | PAD_DOWN; route_pad(&pad, now, NULL);
+    osk_open = 0;
+    route_pad(&pad, now + 5000, NULL);
+    pad.code = 0; route_pad(&pad, now + 10000, NULL);
+    text_box(1, now + 20000, 200000);
+    assert(osk_calls == calls && !osk_open);
+    pw_title_text_input(0, 1);
+    /* Letting go of a long press selects nothing either. */
+    now += 10000000;
+    pad.code = PAD_TOUCHPAD; route_pad(&pad, now, NULL);
+    pad.code = 0; route_pad(&pad, now + 5000000, NULL);
+    text_box(1, now + 5100000, 200000);
+    assert(osk_calls == calls && !osk_open);
+    pw_title_text_input(0, 1);
+    /* A selection from before the press is not that press's. */
+    now += 10000000;
+    calls = osk_calls;
+    pad.code = PAD_TOUCHPAD; route_pad(&pad, now, NULL);
+    text_box(1, now - 1000, 200000);
+    assert(osk_calls == calls && !osk_open);
+    pad.code = 0; route_pad(&pad, now + 300000, NULL);
+    text_box(0, now + 310000, 0);
     /* The Circle that closes it stays from WoW until it is released. */
+    osk_open = 1; route_pad(&pad, now + 1000000, NULL);
     osk_open = 0;
     pad.code = PAD_CIRCLE; route_pad(&pad, now + 1200000, NULL);
     route_pad(&pad, now + 2000000, NULL);

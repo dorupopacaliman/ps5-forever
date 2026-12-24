@@ -131,12 +131,17 @@ the last controller button pressed and the time since any last changed.
 Wine reports WoW's text input to the game parent through `wineTextInput`
 (`title text input source=N active=N` in klog: 1 the input context, 2 the IME's
 open status, 3 its position). Source 1 opens the PS5 keyboard within a second
-of a controller button, and closes it again only if it opened it. It is ignored
+of a press that selects a text box on purpose, once per press: a click, WoW's
+chat buttons (L1 + R1 + down) or Focus UI (`title keyboard auto press=N left=N`:
+1, 2, 3). Any other press cancels that, so chat tabs, the channel list and the tab
+settings don't open it again. It closes only what it opened. It is ignored
 until WoW has switched text input off once, during voice chat, and after any
 physical keyboard key. WoW also switches it on as it exits; Wine reports that as
-off once WoW has unregistered its crash handler. In the game it opens on the
-half of the screen away from the cursor and keeps its last text, so Backspace
-can correct it. Boxes selected with L1 or R1 (chat tabs) do not open it. The
+off once WoW has unregistered its crash handler. After a click
+it opens on the half of the screen away from the cursor, for the chat on the
+right and for Focus UI on the left (WoW's bags are on the right). L3 + R3 uses
+the same side while a box is selected. It keeps its last text, so Backspace can
+correct it. The
 Circle or R2 press that closes it is kept from WoW until released.
 
 Unclear speech can make Whisper repeat the end of the English prompt ("gg,
