@@ -1154,28 +1154,51 @@ vibration:
     vibration_tick(now);
 }
 
-/* Away from the cursor, which is usually on the text box. */
-static int keyboard_open(void)
+static int cursor_on_right(void)
 {
     int x;
     pthread_mutex_lock(&input_lock);
     x = cursor_x;
     pthread_mutex_unlock(&input_lock);
-    return ime_resume(user, x >= PS5_DESKTOP_WIDTH / 2);
+    return x >= PS5_DESKTOP_WIDTH / 2;
 }
 
 /* WoW enables Windows' IME on its window while one of its text boxes has the
- * focus; Wine passes that on from its own thread. A box selected with the pad
- * opens the PS5 keyboard. Voice chat opens WoW's chat box itself, and nobody
- * typing on a USB keyboard wants the screen covered. WoW also enables it as it
- * exits, which Wine reports as off, and for an instant as it logs in. L1 and R1
- * switch chat tabs, each with its own box: that is not selecting one. */
+ * focus; Wine passes that on from its own thread. Three presses select a box on
+ * purpose, and each opens the PS5 keyboard once: a click, WoW's chat buttons
+ * (L1 + R1 + down) and Focus UI. WoW also selects the chat box again by itself,
+ * after a chat tab, the channel list or the tab settings: that opens nothing.
+ * Voice chat opens WoW's chat box itself, and nobody typing on a USB keyboard
+ * wants the screen covered. WoW also enables it as it exits, which Wine reports
+ * as off, and for an instant as it logs in. */
 #define TEXT_FOCUS_PRESS_US 1000000
 #define TEXT_FOCUS_SETTLE_US 100000
 static atomic_int text_focused;
 static atomic_int text_focus_managed; /* seen it switched off: not just the default */
 static _Atomic uint64_t text_focus_at;
 static int keyboard_typed, text_keyboard;
+enum text_press { TEXT_PRESS_NONE, TEXT_PRESS_CLICK, TEXT_PRESS_CHAT, TEXT_PRESS_FOCUS };
+static enum text_press text_press;
+static uint64_t text_press_at;
+static int text_press_left;     /* where the keyboard goes for that press */
+static int text_box_left = -1;  /* where it last went; -1 not yet */
+
+/* Every new press replaces the one before. A click is on the box, so the
+ * keyboard goes to the other side. The cursor says nothing about the other two:
+ * WoW's chat is on the left and its bags, with their search box, on the right. */
+static void text_press_note(enum text_press press, uint64_t now)
+{
+    text_press = press;
+    text_press_at = now;
+    text_press_left = press == TEXT_PRESS_CLICK ? cursor_on_right() : press == TEXT_PRESS_FOCUS;
+}
+
+/* L3 + R3: where it was for the selected box, or away from the cursor. */
+static int keyboard_open(void)
+{
+    int left = atomic_load(&text_focused) && text_box_left >= 0 ? text_box_left : cursor_on_right();
+    return ime_resume(user, left);
+}
 
 /* source 1 is that signal. The others (2 the IME's open status, 3 its
  * position) are only logged, to show what else WoW reports. */
@@ -1194,20 +1217,29 @@ void pw_title_text_input(int active, int source)
 static void text_focus_tick(uint64_t now)
 {
     static uint64_t handled;
+    /* In the order opposite to pw_title_text_input's. */
+    int focused = atomic_load(&text_focused);
     uint64_t selected = atomic_load(&text_focus_at);
-    if (!atomic_load(&text_focused))
+    /* Once the player closes it, one opened with L3 + R3 is not ours. */
+    if (!ime_is_open()) text_keyboard = 0;
+    if (!focused)
     {
-        if (text_keyboard && ime_is_open()) ime_show(user, 0);
+        if (text_keyboard) ime_show(user, 0);
         text_keyboard = 0;
         return;
     }
     if (selected == handled || now < selected + TEXT_FOCUS_SETTLE_US) return;
     handled = selected;
-    if (atomic_load(&text_focus_managed) && user >= 0 && !ime_is_open() && !keyboard_typed &&
+    enum text_press press = selected >= text_press_at ? text_press : TEXT_PRESS_NONE;
+    if (press) text_press = TEXT_PRESS_NONE;
+    if (press && atomic_load(&text_focus_managed) && user >= 0 && !ime_is_open() && !keyboard_typed &&
         !voice_chat_open && !voice_pending.active && voice_hold.phase == VOICE_IDLE &&
-        !(pad_pressed & (PAD_L1 | PAD_R1)) &&
-        pad_changed_at && selected <= pad_changed_at + TEXT_FOCUS_PRESS_US)
-        text_keyboard = !keyboard_open();
+        selected <= text_press_at + TEXT_FOCUS_PRESS_US)
+    {
+        text_box_left = text_press_left;
+        text_keyboard = !ime_resume(user, text_box_left);
+        io_log("title keyboard auto press=%d left=%d", press, text_box_left);
+    }
 }
 
 /* Keypad 7, 9, 1, 3 (HID usages): top left, top right, bottom left, bottom right. */
@@ -1355,6 +1387,16 @@ static void route_pad(const struct input_event *event, uint64_t now, void *conte
         pointer.lx = pointer.ly = pointer.rx = pointer.ry = 128;
     }
     if (!touchpad_mouse || touch_game) pointer.code &= ~PAD_TOUCHPAD;
+    /* What WoW doesn't get selects nothing. */
+    if (!event->connected || ime_is_open() || keyboard_closing) text_press = TEXT_PRESS_NONE;
+    else if (pressed)
+    {
+        const unsigned chat = PAD_L1 | PAD_R1 | PAD_DOWN;
+        text_press_note(pressed & pointer.code & (PAD_TOUCHPAD | PAD_CROSS) ? TEXT_PRESS_CLICK :
+                        dualsense && (pressed & PAD_TOUCHPAD) ? TEXT_PRESS_FOCUS :
+                        (pressed & PAD_DOWN) && (code & chat) == chat ? TEXT_PRESS_CHAT :
+                        TEXT_PRESS_NONE, now);
+    }
     if (touchpad_mouse) touchpad_gesture(event, now);
     else touch_active = 0;
     /* GPU touchpad motion is handled above, not the product's absolute
@@ -1375,6 +1417,7 @@ static void on_input(const struct input_event *event, void *context)
         route_pad(event, input_now_us(), context);
         return;
     }
+    if (event->kind == INPUT_KEY || event->kind == INPUT_MOUSE_BUTTON) text_press = TEXT_PRESS_NONE;
     if (event->kind == INPUT_KEY)
     {
         keyboard_typed = 1;
