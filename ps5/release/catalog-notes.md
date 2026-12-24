@@ -10,8 +10,9 @@ Battle.net launcher for World of Warcraft (Retail, Classic and Forever) with a b
 
 **Fixes for WoW freezing, full DualSense support with vibration, a microphone for WoW's voice chat, and voice messages that go where you expect.**
 
-Version numbers are shorter from now on: 2.0 follows 01.000.025. The PS5 itself
-shows it as 02.000.000.
+Version numbers are shorter from now on: 2.0 follows 01.000.025. After an update,
+the app's Information screen on the PS5 can keep showing the version you first
+installed. That is only the label: the update is installed.
 
 **Freezes**
 
