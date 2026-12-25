@@ -113,7 +113,7 @@ test: $(HOST_OUT)/test-protocol $(HOST_OUT)/test-supervisor-admission $(HOST_OUT
 		$(HOST_OUT)/test-title-ime $(HOST_OUT)/test-title-voice \
 		$(HOST_OUT)/test-title-voice-overlay $(HOST_OUT)/test-title-voice-overlay-vulkan \
 		$(HOST_OUT)/test-runtime-relaunch $(HOST_OUT)/test-wow-channels \
-		$(HOST_OUT)/test-battlenet-restart $(HOST_OUT)/test-tray-visibility $(HOST_OUT)/test-audio-mixer \
+		$(HOST_OUT)/test-battlenet-restart $(HOST_OUT)/test-battlenet-button $(HOST_OUT)/test-audio-mixer \
 		$(HOST_OUT)/test-audio-selection $(HOST_OUT)/test-audio-bridge \
 		$(HOST_OUT)/test-title-mic $(HOST_OUT)/test-fd-parking \
 		$(HOST_OUT)/test-writebroker-autostart $(HOST_OUT)/test-writebroker-space $(HOST_OUT)/test-title-log \
@@ -151,7 +151,7 @@ test: $(HOST_OUT)/test-protocol $(HOST_OUT)/test-supervisor-admission $(HOST_OUT
 	$(HOST_OUT)/test-runtime-relaunch
 	$(HOST_OUT)/test-wow-channels
 	$(HOST_OUT)/test-battlenet-restart
-	$(HOST_OUT)/test-tray-visibility
+	$(HOST_OUT)/test-battlenet-button
 	$(HOST_OUT)/test-audio-mixer
 	$(HOST_OUT)/test-audio-selection
 	$(HOST_OUT)/test-audio-bridge
@@ -405,8 +405,8 @@ $(HOST_OUT)/test-battlenet-restart: test-battlenet-restart.c \
 	$(HOST_CC) -std=c11 -O2 -g -Wall -Wextra -Werror \
 		-I "$(WINE_SRC)/programs/explorer" $< -o $@
 
-$(HOST_OUT)/test-tray-visibility: test-tray-visibility.c \
-		$(WINE_SRC)/programs/explorer/tray_visibility.h
+$(HOST_OUT)/test-battlenet-button: test-battlenet-button.c \
+		$(WINE_SRC)/programs/explorer/battlenet_button.h
 	mkdir -p $(HOST_OUT)
 	$(HOST_CC) -std=c11 -O2 -g -Wall -Wextra -Werror \
 		-I "$(WINE_SRC)/programs/explorer" $< -o $@
