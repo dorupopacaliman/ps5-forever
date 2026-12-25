@@ -1552,6 +1552,7 @@ void __attribute__((noreturn)) pw_native_exit(int status)
 #include "forever-download.h"
 #if !PW_RUNTIME_HEADLESS
 void title_desktop_message(const char *);
+void title_desktop_starting(const char *);
 void title_desktop_installer_mode(int);
 #endif
 
@@ -4166,7 +4167,9 @@ int main(int argc, char **argv)
         if (setenv("WINEPS5_BATTLENET_WATCH","1",1)) return 1;
         if (installer)
             io_log("b1 parent installer command=%s cwd=%s", PW_RUNTIME_INSTALLER_DOS, cwd);
-        b1_message(NULL);
+#if !PW_RUNTIME_HEADLESS
+        title_desktop_starting(installer ? "Starting the Battle.net installer..." : "Starting Battle.net...");
+#endif
         io_log("b1 maintenance parent command=%s argc=%d cwd=%s runtime_root=%s headless=%d", args[1],
                installer ? 4 : PW_RUNTIME_PARENT_ARGC, cwd, PW_RUNTIME_ROOT, PW_RUNTIME_HEADLESS);
         pw_title_log_begin();

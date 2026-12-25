@@ -45,6 +45,9 @@ static int user = -1;
 static pthread_mutex_t message_mutex = PTHREAD_MUTEX_INITIALIZER;
 static char pending_message[640];
 static int message_pending;
+static int message_starting; /* the message goes away with the first real window */
+static uint64_t message_starting_since;
+#define MESSAGE_STARTING_MAX_US 60000000 /* the program may never open a window */
 #ifdef PS5_TITLE_EMBEDDED
 static struct forever_menu_state menu;
 static char pending_menu_status[FOREVER_MENU_STATUS_BYTES];
@@ -84,6 +87,30 @@ void title_desktop_message(const char *text)
     pthread_mutex_lock(&message_mutex);
     snprintf(pending_message, sizeof(pending_message), "%s", text ? text : "");
     message_pending = 1;
+    message_starting = 0;
+    pthread_mutex_unlock(&message_mutex);
+}
+
+/* A message for as long as the program that is starting has no window. */
+void title_desktop_starting(const char *text)
+{
+    pthread_mutex_lock(&message_mutex);
+    snprintf(pending_message, sizeof(pending_message), "%s", text);
+    message_pending = message_starting = 1;
+    pthread_mutex_unlock(&message_mutex);
+}
+
+/* Small windows are helpers, such as a tray icon's. */
+static void end_starting_message(const struct ps5_desktop_window *window)
+{
+    if (!(window->flags & PS5_DESKTOP_VISIBLE) || window->width < 200 || window->height < 100) return;
+    pthread_mutex_lock(&message_mutex);
+    if (message_starting)
+    {
+        pending_message[0] = 0;
+        message_pending = 1;
+        message_starting = 0;
+    }
     pthread_mutex_unlock(&message_mutex);
 }
 
@@ -512,6 +539,7 @@ static void on_hub_message(const void *message, void *context)
         struct ps5_desktop_window window;
         memcpy(&window, message, sizeof(window));
         compositor_window(&window);
+        end_starting_message(&window);
 #ifdef PS5_TITLE_EMBEDDED
         if ((window.flags & PS5_DESKTOP_VISIBLE) && window.width && window.height)
             maybe_start_menu_hint(now_us());
@@ -1420,6 +1448,12 @@ static void desktop_frame(void)
     {
         compositor_message(pending_message);
         message_pending = 0;
+        message_starting_since = now;
+    }
+    else if (message_starting && now - message_starting_since > MESSAGE_STARTING_MAX_US)
+    {
+        compositor_message("");
+        message_starting = 0;
     }
 #ifdef PS5_TITLE_EMBEDDED
     if (pending_menu_status_kind)
