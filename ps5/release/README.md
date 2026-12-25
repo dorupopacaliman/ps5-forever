@@ -120,6 +120,9 @@ one you installed. From the menu you can:
 HDR changes apply the next time WoW starts; frame generation and the overlay
 change right away.
 
+If you minimize Battle.net, an **Open Battle.net** button appears on the empty
+desktop. Click it to bring Battle.net back.
+
 ### Add-ons
 
 Open **Add-ons** before pressing Play. **L1/R1** pick the WoW version,
