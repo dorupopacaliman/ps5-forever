@@ -683,6 +683,103 @@ static void test_scoped_visibility(void)
 }
 
 
+/* WoW's cache files: a synchronous handle, one small record per write, and a
+ * position and size query after each of them. */
+static void test_wow_cache_records(void)
+{
+    static const char *const parts[] = {"/World of Warcraft", "/World of Warcraft/_forever_",
+                                        "/World of Warcraft/_forever_/Cache", "/World of Warcraft/_forever_/Cache/ADB",
+                                        "/World of Warcraft/_forever_/Cache/ADB/enUS"};
+    enum { RECORDS = 7980, RECORD = 330 };
+    char root[] = "/tmp/wine-ps5-wow-cache-XXXXXX", path[256], other[64], record[RECORD];
+    HANDLE owner = (HANDLE)(uintptr_t)0x160, reader = (HANDLE)(uintptr_t)0x164;
+    char *actual = malloc(RECORDS * RECORD);
+    IO_STATUS_BLOCK io;
+    struct stat st;
+    unsigned int i, j;
+    int fd, alias, unrelated;
+
+    assert(actual && mkdtemp(root));
+    for (i = 0; i < 5; i++)
+    {
+        snprintf(path, sizeof(path), "%s%s", root, parts[i]);
+        assert(!mkdir(path, 0700));
+    }
+    snprintf(path, sizeof(path), "%s%s/ItemSparse32.tmp", root, parts[4]);
+    unrelated = make_file(other);
+    reset_buffer();
+    test_drive_root = root;
+    test_path = path;
+    fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    alias = open(path, O_RDONLY);
+    assert(fd >= 0 && alias >= 0);
+    identity_handle = owner;
+    identity_fd = fd;
+    identity_options = FILE_SYNCHRONOUS_IO_NONALERT;
+    for (i = 0; i < RECORDS; i++)
+    {
+        memset(record, 'a' + i % 26, sizeof(record));
+        assert(!title_write_file(owner, 0, NULL, NULL, &io, record, sizeof(record), NULL, NULL, NULL));
+        assert(io.Information == sizeof(record));
+        /* what NtQueryInformationFile answers for the position and the size */
+        assert(lseek(fd, 0, SEEK_CUR) == (off_t)(i + 1) * RECORD);
+        off_t end, none;
+        if (!title_buffer_query_pending(owner, &end)) assert(!end); /* just written out */
+        assert(!fstat(fd, &st));
+        assert((st.st_size > end ? st.st_size : end) == (off_t)(i + 1) * RECORD);
+        assert(!title_buffer_query_pending(reader, &none) && !none);
+    }
+    assert(!ps5_title_close_coalesced_write(owner));
+    assert(!title_buffer_test_pending_count());
+    assert(!fstat(fd, &st) && st.st_size == RECORDS * RECORD);
+    assert(backing_calls <= RECORDS / 20);
+    assert(pread(alias, actual, RECORDS * RECORD, 0) == RECORDS * RECORD);
+    for (i = 0; i < RECORDS; i++)
+        for (j = 0; j < RECORD; j++) assert(actual[i * RECORD + j] == (char)('a' + i % 26));
+    printf("write-buffer production: WoW cache records=%d backing_writes=%d position/size queries exact PASS\n",
+           RECORDS, backing_calls);
+
+    /* another kind of file keeps the barrier, and so does a failed write */
+    off_t end;
+    reset_buffer();
+    start_run(owner, unrelated, other, "abc", 3);
+    assert(!title_buffer_query_pending(owner, &end) && !end);
+    reset_buffer();
+    start_run(owner, fd, path, "abc", 3);
+    assert(title_buffer_query_pending(owner, &end) && end == 3);
+    /* a second extent, or a gap after the end of the file */
+    int handled;
+    off_t pos;
+    assert(!fstat(fd, &st));
+    assert(!title_buffer_write(owner, fd, "x", 1, st.st_size + 100, path, st.st_dev, st.st_ino,
+                               title_buffer_mutation_generation, 1, &handled, &pos) && handled);
+    assert(!title_buffer_query_pending(owner, &end) && !end);
+    reset_buffer();
+    assert(!title_buffer_write(owner, fd, "x", 1, st.st_size + 100, path, st.st_dev, st.st_ino,
+                               title_buffer_mutation_generation, 1, &handled, &pos) && handled);
+    assert(!title_buffer_query_pending(owner, &end) && !end);
+    reset_buffer();
+    start_run(owner, fd, path, "abc", 3);
+    writes_fail = 1;
+    assert(title_buffer_flush(0, 0, 0));
+    assert(!title_buffer_query_pending(owner, &end) && !end);
+    writes_fail = 0;
+    reset_buffer();
+    test_drive_root = "/tmp";
+    free(actual);
+    close(alias);
+    close(unrelated);
+    unlink(other);
+    close(fd);
+    unlink(path);
+    for (i = 5; i--;)
+    {
+        snprintf(path, sizeof(path), "%s%s", root, parts[i]);
+        assert(!rmdir(path));
+    }
+    assert(!rmdir(root));
+}
+
 static void test_sequential_and_barrier(void)
 {
     char path[64], bytes[6];
@@ -1766,6 +1863,7 @@ int main(void)
     sigaddset(&ps5_title_block_set, SIGQUIT);
     test_mapping_identity_isolation();
     test_overlapped_write_dispatch();
+    test_wow_cache_records();
     test_sequential_and_barrier();
     test_scoped_visibility();
     test_measurement_window();
