@@ -14,7 +14,7 @@
 
 typedef uint32_t NTSTATUS;
 typedef unsigned int data_size_t;
-typedef long long abstime_t;
+typedef long long abstime_t, timeout_t;
 typedef wchar_t WCHAR;
 typedef int BOOL;
 #define TRUE 1
@@ -62,6 +62,10 @@ static void release_object(void *object) { (void)object; ++release_calls; }
 static void inprocess_trace(const char *format, ...) { (void)format; errno = EDOM; }
 static void dump_operation(struct key *key, void *value, const char *operation)
 { (void)key; (void)value; (void)operation; }
+static void save_snapshot(const char *data, FILE *stream) { (void)data; (void)stream; abort(); }
+static int finish_save_batch(int wait) { CHECK(wait); return 1; }
+static long long monotonic_counter(void) { return 0; }
+static unsigned int save_elapsed_us(long long start) { return start; }
 static void fatal_error(const char *format, ...) { (void)format; abort(); }
 static void find_branches_for_key(struct key *key, int *branches, int *count)
 { (void)key; (void)branches; (void)count; ++protocol_snapshot_calls; abort(); }
@@ -214,6 +218,7 @@ static void prepare(enum fault selected, int branches, int branch)
     fault_branch = branch;
     active_fault = fdopen_calls = fsync_calls = protocol_snapshot_calls = release_calls = 0;
     proof_open_flags = 0;
+    change_timestamp_counter = 1;
     request_error = STATUS_SUCCESS;
     registration_ready = TRUE;
     save_branch_count = branches;

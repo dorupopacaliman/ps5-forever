@@ -6151,6 +6151,20 @@
       "binding": "strong",
       "module": "wineserver.so",
       "owner": "fself_public_or_platform",
+      "symbol": "pthread_cond_broadcast",
+      "target": "pthread_cond_broadcast"
+    },
+    {
+      "binding": "strong",
+      "module": "wineserver.so",
+      "owner": "fself_public_or_platform",
+      "symbol": "pthread_cond_wait",
+      "target": "pthread_cond_wait"
+    },
+    {
+      "binding": "strong",
+      "module": "wineserver.so",
+      "owner": "fself_public_or_platform",
       "symbol": "pthread_exit",
       "target": "pthread_exit"
     },
