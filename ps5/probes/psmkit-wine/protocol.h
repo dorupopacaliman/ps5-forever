@@ -81,6 +81,7 @@ struct pw_slot
     int control, handle, unix_pid;
     unsigned int windows_pid;
     int occupied, failed, kill_requested;
+    int starting; /* a background start owns it; kill_requested cancels that */
 };
 _Static_assert(sizeof(struct pw_p1c_bootstrap) == 9256, "v3 bootstrap wire size");
 _Static_assert(sizeof(struct pw_control) == 56, "control wire size");

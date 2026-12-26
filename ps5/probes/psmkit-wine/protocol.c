@@ -421,7 +421,7 @@ void pw_slot_poison(struct pw_slot *slot)
 enum pw_shutdown_action pw_slot_shutdown_action(const struct pw_slot *slot,
                                                  int64_t now, int64_t grace, int64_t deadline)
 {
-    if (!slot->occupied) return PW_SHUTDOWN_WAIT;
+    if (!slot->occupied || slot->starting) return PW_SHUTDOWN_WAIT;
     if (now < 0 || now >= deadline) return PW_SHUTDOWN_ABANDON;
     if (now >= grace && !slot->kill_requested) return PW_SHUTDOWN_KILL;
     return PW_SHUTDOWN_WAIT;

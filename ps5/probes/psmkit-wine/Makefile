@@ -105,7 +105,8 @@ $(HOST_OUT)/test-staged-runtime: test-staged-runtime.c elf-runtime.c elf-runtime
 	mkdir -p $(HOST_OUT)
 	$(HOST_CC) -std=gnu11 -O2 -g -Wall -Wextra -Werror -pthread test-staged-runtime.c elf-runtime.c -o $@
 
-test: $(HOST_OUT)/test-protocol $(HOST_OUT)/test-supervisor-admission $(HOST_OUT)/test-installer-continue \
+test: $(HOST_OUT)/test-protocol $(HOST_OUT)/test-supervisor-admission $(HOST_OUT)/test-supervisor-background \
+		$(HOST_OUT)/test-installer-continue \
 		$(HOST_OUT)/test-elf-runtime $(HOST_OUT)/test-wine-title \
 		$(HOST_OUT)/test-wine-title-exit $(HOST_OUT)/test-write-buffer $(HOST_OUT)/test-request-profile $(HOST_OUT)/test-runtime-profile-callbacks $(HOST_OUT)/test-loader-path $(HOST_OUT)/test-runtime-imports \
 		$(HOST_OUT)/test-direct-commit $(HOST_OUT)/test-direct-cache $(HOST_OUT)/test-direct-fail-fast $(HOST_OUT)/test-vm-cpu \
@@ -129,6 +130,7 @@ test: $(HOST_OUT)/test-protocol $(HOST_OUT)/test-supervisor-admission $(HOST_OUT
 		../../tools/test-ps5-capture.py
 	$(HOST_OUT)/test-protocol
 	$(HOST_OUT)/test-supervisor-admission
+	$(HOST_OUT)/test-supervisor-background
 	$(HOST_OUT)/test-installer-continue
 	$(HOST_OUT)/test-elf-runtime
 	$(HOST_OUT)/test-wine-title
@@ -235,6 +237,11 @@ $(HOST_OUT)/test-supervisor-admission: test-supervisor-admission.c build-supervi
 		../../title/main.c ../../title/forever-menu.c ../../title/forever-menu.h \
 		$(IO) ../localproc/psmkit-io.h
 	python3 build-supervisor-admission-test.py --output "$@" --cc "$(HOST_CC)"
+
+$(HOST_OUT)/test-supervisor-background: test-supervisor-background.c build-supervisor-background-test.py \
+		build-desktop-surface-test.py runtime-parent.c protocol.c protocol.h $(IO) \
+		../localproc/psmkit-io.h ../localproc/probe.h $(WINE_SRC)/include/wine/ps5_title.h
+	python3 build-supervisor-background-test.py --wine "$(WINE_SRC)" --output "$@" --cc "$(HOST_CC)"
 
 $(HOST_OUT)/test-installer-continue: test-installer-continue.c ../../title/installer-continue.h
 	mkdir -p $(HOST_OUT)

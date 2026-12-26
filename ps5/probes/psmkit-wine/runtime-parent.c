@@ -49,6 +49,12 @@ static uint64_t generation;
 static int stopping, started;
 static int quiescing, quiesce_error;
 static int64_t shutdown_grace, shutdown_deadline;
+/* One child at a time starts in the background, all other starts wait for it. */
+static pthread_t background_thread;
+static int background_busy, background_joinable;
+#if PW_RUNTIME_GPU
+static int game_ended; /* no new children, also not one that waited for its turn */
+#endif
 
 #if !PW_RUNTIME_HEADLESS
 
@@ -1029,6 +1035,7 @@ void pw_supervisor_wait_children(void)
         nanosleep(&pause, NULL);
         pthread_mutex_lock(&lock);
     }
+    game_ended = 1;
     if (occupied_slots())
     {
         io_log("b1 game exit children_left=%u grace_ms=2000; ending them", occupied_slots());
@@ -1514,8 +1521,11 @@ static void kill_occupied_slots(void)
     struct pw_kill_request kills[PW_CHILDREN];
     unsigned int count = 0;
     for (unsigned int i = 0; i < PW_CHILDREN; ++i)
-        if (slots[i].occupied && !slots[i].kill_requested)
-            kills[count++] = (struct pw_kill_request){.slot = &slots[i]};
+    {
+        if (!slots[i].occupied || slots[i].kill_requested) continue;
+        if (slots[i].starting) slots[i].kill_requested = 1;
+        else kills[count++] = (struct pw_kill_request){.slot = &slots[i]};
+    }
     if (count) kill_slots_parallel(kills, count);
 }
 
@@ -1619,6 +1629,7 @@ static void *reap_children(void *unused)
         for (unsigned int i = 0; i < PW_CHILDREN; ++i)
         {
             if (!slots[i].occupied) continue;
+            if (slots[i].starting) { ++live; continue; }
             struct pw_control unexpected;
             /* Signal transactions hold lock, so any idle input is invalid.
              * Drain it, rather than peeking forever at bytes queued before EOF. */
@@ -1743,7 +1754,7 @@ static int is_battlenet_renderer(const struct wine_ps5_title_spawn *spawn)
  * a graceful stop or a successful kill does not by itself make it reusable. */
 static int reserve_spawn_slot(const struct wine_ps5_title_spawn *spawn, uint64_t nonce)
 {
-    int chromium = is_chromium_subprocess(spawn), helper = 0, index;
+    int chromium = is_chromium_subprocess(spawn), helper = 0, closed, index;
 #if !PW_RUNTIME_HEADLESS && !PW_RUNTIME_GPU
     helper = is_addonforge_core(spawn);
     if (!stopping && is_battlenet_renderer(spawn) && occupied_slots() >= PW_CHILDREN - 1)
@@ -1773,7 +1784,11 @@ static int reserve_spawn_slot(const struct wine_ps5_title_spawn *spawn, uint64_t
         }
     }
 #endif
-    if (stopping || ((chromium || helper) && occupied_slots() >= PW_CHILDREN - 1))
+    closed = stopping;
+#if PW_RUNTIME_GPU
+    closed |= game_ended;
+#endif
+    if (closed || ((chromium || helper) && occupied_slots() >= PW_CHILDREN - 1))
     {
         char command[160];
         io_log("p1c supervisor refuse reason=reserve occupied=%u windows_pid=%u command=%s",
@@ -1795,25 +1810,16 @@ static int reserve_spawn_slot(const struct wine_ps5_title_spawn *spawn, uint64_t
 #endif
     return index;
 }
-int pw_supervisor_spawn(const struct wine_ps5_title_spawn *spawn)
+/* Caller holds lock and has reserved the slot. A background start gives the
+ * lock up while the system creates the process, which takes 0.1-0.2 s. */
+static int start_child(int index, struct pw_p1c_bootstrap *bootstrap,
+                       const struct wine_ps5_title_spawn *spawn, int64_t lock_ms)
 {
-    struct pw_p1c_bootstrap bootstrap;
     struct pw_control hello;
-    int pair[2] = {-1, -1}, index = -1, error;
-    uint64_t nonce = random_id();
-    int64_t requested, locked, creating, created, admitted;
-    if (!spawn || spawn->size != sizeof(*spawn) || !pw_socket_valid(spawn->server_socket)) return EINVAL;
-    error = pw_p1c_bootstrap_init(&bootstrap, generation, nonce, spawn->windows_pid, spawn->argv, spawn->unix_cwd);
-    if (error) return error;
-    requested = io_now_ms();
-    pthread_mutex_lock(&lock);
-    locked = io_now_ms();
-    index = reserve_spawn_slot(spawn, nonce);
-    if (index < 0)
-    {
-        error = errno;
-        goto complete;
-    }
+    int pair[2] = {-1, -1}, handle, error;
+    uint64_t nonce = bootstrap->nonce;
+    int64_t creating, created, admitted;
+    if (stopping || slots[index].kill_requested) { error = ECANCELED; goto failed; }
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) { error = errno; goto failed; }
     slots[index].control = pair[0]; pair[0] = -1;
     char gen[17], token[17];
@@ -1824,17 +1830,21 @@ int pw_supervisor_spawn(const struct wine_ps5_title_spawn *spawn)
         .field_8 = 1, .field_c = -1, .field_10 = 1};
     int64_t deadline = io_now_ms() + PW_OVERALL_MS;
     creating = io_now_ms();
-    slots[index].handle = sceSystemServiceAddLocalProcessForPsmKit(child_path, argv, &param);
+    if (spawn->background) pthread_mutex_unlock(&lock);
+    handle = sceSystemServiceAddLocalProcessForPsmKit(child_path, argv, &param);
+    if (spawn->background) pthread_mutex_lock(&lock);
+    slots[index].handle = handle;
     created = io_now_ms();
     close(pair[1]); pair[1] = -1;
-    if (slots[index].handle < 0) { error = EIO; goto failed; }
+    if (handle < 0) { error = EIO; goto failed; }
+    if (stopping || slots[index].kill_requested) { error = ECANCELED; goto failed; }
     int fd = slots[index].control;
 #ifdef PW_P1C_FAULT_INJECTION
-    if (pw_p1c_bootstrap_fault(&bootstrap, spawn->argv))
+    if (pw_p1c_bootstrap_fault(bootstrap, spawn->argv))
         io_log("p1c supervisor fault stale-bootstrap slot=%d generation=%llx sent=%llx",
-               index, (unsigned long long)generation, (unsigned long long)bootstrap.generation);
+               index, (unsigned long long)generation, (unsigned long long)bootstrap->generation);
 #endif
-    if (io_transfer(fd, &bootstrap, sizeof(bootstrap), 1, deadline) ||
+    if (io_transfer(fd, bootstrap, sizeof(*bootstrap), 1, deadline) ||
         io_transfer(fd, &hello, sizeof(hello), 0, deadline))
     { error = errno ? errno : EPIPE; goto failed; }
     error = pw_slot_bootstrap_reply(&slots[index], &hello);
@@ -1897,8 +1907,8 @@ int pw_supervisor_spawn(const struct wine_ps5_title_spawn *spawn)
     io_log("p1c supervisor spawn slot=%d generation=%llx pid=%d windows_pid=%u handle=%#x command=%s",
            index, (unsigned long long)generation, slots[index].unix_pid, spawn->windows_pid,
            (unsigned int)slots[index].handle, spawn_command(spawn, command, sizeof(command)));
-    io_log("p1c supervisor spawn timing windows_pid=%u lock_ms=%lld create_ms=%lld handshake_ms=%lld log_ms=%lld",
-           spawn->windows_pid, (long long)(locked - requested), (long long)(created - creating),
+    io_log("p1c supervisor spawn timing windows_pid=%u background=%d lock_ms=%lld create_ms=%lld handshake_ms=%lld log_ms=%lld",
+           spawn->windows_pid, spawn->background, (long long)lock_ms, (long long)(created - creating),
            (long long)(admitted - created), (long long)(io_now_ms() - admitted));
     error = 0;
     goto complete;
@@ -1914,8 +1924,78 @@ failed:
     }
     else pw_slot_release(&slots[index], generation, nonce);
 complete:
+    slots[index].starting = 0;
     if (pair[0] >= 0) close(pair[0]);
     if (pair[1] >= 0) close(pair[1]);
+    return error;
+}
+struct background_start
+{
+    struct pw_p1c_bootstrap bootstrap;
+    struct wine_ps5_title_spawn spawn;
+    char *argv[PW_ARGC + 1];
+    int index;
+    int64_t lock_ms;
+};
+static void *background_start_thread(void *arg)
+{
+    struct background_start *start = arg;
+    pthread_mutex_lock(&lock);
+    start_child(start->index, &start->bootstrap, &start->spawn, start->lock_ms);
+    /* After a failure the wineserver sees EOF here and ends the process. */
+    close(start->spawn.server_socket);
+    background_busy = 0;
+    pthread_cond_broadcast(&children_changed);
+    pthread_mutex_unlock(&lock);
+    free(start);
+    return NULL;
+}
+/* Caller holds lock, has reserved the slot, and no other start is running. */
+static int start_child_in_background(int index, const struct pw_p1c_bootstrap *bootstrap,
+                                     const struct wine_ps5_title_spawn *spawn, int64_t lock_ms)
+{
+    struct background_start *start = malloc(sizeof(*start));
+    int error = ENOMEM;
+    if (start)
+    {
+        start->bootstrap = *bootstrap;
+        start->spawn = *spawn;
+        pw_p1c_argv(&start->bootstrap, start->argv);
+        start->spawn.argv = start->argv;
+        start->spawn.unix_cwd = NULL; /* the bootstrap has it */
+        start->index = index;
+        start->lock_ms = lock_ms;
+        if (background_joinable) pthread_join(background_thread, NULL);
+        background_joinable = 0;
+        slots[index].starting = background_busy = 1;
+        if (!(error = pthread_create(&background_thread, NULL, background_start_thread, start)))
+        {
+            background_joinable = 1;
+            return 0;
+        }
+        background_busy = 0;
+        free(start);
+    }
+    pw_slot_release(&slots[index], generation, bootstrap->nonce);
+    return error;
+}
+int pw_supervisor_spawn(const struct wine_ps5_title_spawn *spawn)
+{
+    struct pw_p1c_bootstrap bootstrap;
+    int index, error;
+    uint64_t nonce = random_id();
+    int64_t requested, lock_ms;
+    if (!spawn || spawn->size != sizeof(*spawn) || !pw_socket_valid(spawn->server_socket)) return EINVAL;
+    error = pw_p1c_bootstrap_init(&bootstrap, generation, nonce, spawn->windows_pid, spawn->argv, spawn->unix_cwd);
+    if (error) return error;
+    requested = io_now_ms();
+    pthread_mutex_lock(&lock);
+    while (background_busy) pthread_cond_wait(&children_changed, &lock);
+    lock_ms = io_now_ms() - requested;
+    index = reserve_spawn_slot(spawn, nonce);
+    if (index < 0) error = errno;
+    else if (spawn->background) error = start_child_in_background(index, &bootstrap, spawn, lock_ms);
+    else error = start_child(index, &bootstrap, spawn, lock_ms);
     pthread_mutex_unlock(&lock);
     return error;
 }
@@ -1958,16 +2038,19 @@ int pw_supervisor_signal(int pid, unsigned int thread_id, void *teb, int sig)
     if (error) { errno = error; return -1; }
     return 0;
 }
-/* By Windows PID: the caller may not know the native one of a new child yet. */
+/* By Windows PID: the caller may not know the native one of a new child yet.
+ * A background start that is still running ends the child itself. */
 int pw_supervisor_terminate(unsigned int windows_pid)
 {
     struct pw_slot *slot = NULL;
     int result;
     pthread_mutex_lock(&lock);
     for (unsigned int i = 0; i < PW_CHILDREN && !slot; ++i)
-        if (slots[i].windows_pid == windows_pid && pw_slot_routable(&slots[i], generation, slots[i].unix_pid))
+        if (slots[i].windows_pid == windows_pid &&
+            (slots[i].starting || pw_slot_routable(&slots[i], generation, slots[i].unix_pid)))
             slot = &slots[i];
     if (!slot) { errno = ESRCH; result = -1; }
+    else if (slot->starting) { slot->kill_requested = 1; result = 0; }
     else result = kill_slot(slot);
     int error = errno;
     pthread_mutex_unlock(&lock);
@@ -1990,6 +2073,8 @@ void pw_supervisor_shutdown(void)
     io_log("p1c supervisor shutdown grace_ms=0 kill_wait_ms=2000");
     pthread_mutex_unlock(&lock);
     pthread_join(reaper, NULL);
+    if (background_joinable) pthread_join(background_thread, NULL);
+    background_joinable = 0;
 #if !PW_RUNTIME_HEADLESS
     pw_desktop_stop();
 #endif
