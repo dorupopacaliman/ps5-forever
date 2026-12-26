@@ -184,6 +184,17 @@ int main(void)
     stop_during_wait = 1;
     assert(admit(renderer) == -1 && errno == EAGAIN && !kill_calls);
 
-    puts("supervisor admission: helper yield/forced EOF, stale identity, reserve and shutdown PASS");
+    /* Windows PIDs of the fixture are 100..105; only the last child is up. */
+    fixture(6, 1);
+    slots[5].control = 3; slots[5].handle = 4; slots[5].unix_pid = 99;
+    assert(!pw_supervisor_terminate(105) && kill_calls == 1 && slots[5].kill_requested);
+    assert(pw_supervisor_terminate(104) == -1 && errno == ESRCH); /* no control channel yet */
+    assert(pw_supervisor_terminate(99) == -1 && errno == ESRCH);  /* a native PID is no match */
+    slots[5].failed = 1;
+    assert(pw_supervisor_terminate(105) == -1 && errno == ESRCH && kill_calls == 1);
+    assert(!pthread_mutex_trylock(&lock));
+    pthread_mutex_unlock(&lock);
+
+    puts("supervisor admission: helper yield/forced EOF, stale identity, reserve, terminate and shutdown PASS");
     return 0;
 }

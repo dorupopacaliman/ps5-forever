@@ -1801,10 +1801,13 @@ int pw_supervisor_spawn(const struct wine_ps5_title_spawn *spawn)
     struct pw_control hello;
     int pair[2] = {-1, -1}, index = -1, error;
     uint64_t nonce = random_id();
+    int64_t requested, locked, creating, created, admitted;
     if (!spawn || spawn->size != sizeof(*spawn) || !pw_socket_valid(spawn->server_socket)) return EINVAL;
     error = pw_p1c_bootstrap_init(&bootstrap, generation, nonce, spawn->windows_pid, spawn->argv, spawn->unix_cwd);
     if (error) return error;
+    requested = io_now_ms();
     pthread_mutex_lock(&lock);
+    locked = io_now_ms();
     index = reserve_spawn_slot(spawn, nonce);
     if (index < 0)
     {
@@ -1820,7 +1823,9 @@ int pw_supervisor_spawn(const struct wine_ps5_title_spawn *spawn)
     const struct local_process_param param = {.size = sizeof(param), .socket_fd = pair[1],
         .field_8 = 1, .field_c = -1, .field_10 = 1};
     int64_t deadline = io_now_ms() + PW_OVERALL_MS;
+    creating = io_now_ms();
     slots[index].handle = sceSystemServiceAddLocalProcessForPsmKit(child_path, argv, &param);
+    created = io_now_ms();
     close(pair[1]); pair[1] = -1;
     if (slots[index].handle < 0) { error = EIO; goto failed; }
     int fd = slots[index].control;
@@ -1861,6 +1866,7 @@ int pw_supervisor_spawn(const struct wine_ps5_title_spawn *spawn)
         }
         pthread_detach(thread);
     }
+    admitted = io_now_ms();
     size_t flexible = 0;
     int32_t flexible_status = sceKernelAvailableFlexibleMemorySize(&flexible);
     int flexible_error = errno;
@@ -1891,6 +1897,9 @@ int pw_supervisor_spawn(const struct wine_ps5_title_spawn *spawn)
     io_log("p1c supervisor spawn slot=%d generation=%llx pid=%d windows_pid=%u handle=%#x command=%s",
            index, (unsigned long long)generation, slots[index].unix_pid, spawn->windows_pid,
            (unsigned int)slots[index].handle, spawn_command(spawn, command, sizeof(command)));
+    io_log("p1c supervisor spawn timing windows_pid=%u lock_ms=%lld create_ms=%lld handshake_ms=%lld log_ms=%lld",
+           spawn->windows_pid, (long long)(locked - requested), (long long)(created - creating),
+           (long long)(admitted - created), (long long)(io_now_ms() - admitted));
     error = 0;
     goto complete;
 failed:
@@ -1949,11 +1958,15 @@ int pw_supervisor_signal(int pid, unsigned int thread_id, void *teb, int sig)
     if (error) { errno = error; return -1; }
     return 0;
 }
-int pw_supervisor_terminate(int pid)
+/* By Windows PID: the caller may not know the native one of a new child yet. */
+int pw_supervisor_terminate(unsigned int windows_pid)
 {
-    pthread_mutex_lock(&lock);
-    struct pw_slot *slot = find_child(pid);
+    struct pw_slot *slot = NULL;
     int result;
+    pthread_mutex_lock(&lock);
+    for (unsigned int i = 0; i < PW_CHILDREN && !slot; ++i)
+        if (slots[i].windows_pid == windows_pid && pw_slot_routable(&slots[i], generation, slots[i].unix_pid))
+            slot = &slots[i];
     if (!slot) { errno = ESRCH; result = -1; }
     else result = kill_slot(slot);
     int error = errno;

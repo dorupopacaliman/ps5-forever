@@ -9,7 +9,7 @@ int pw_open_url(const char *);
 void pw_supervisor_shutdown(void);
 int pw_supervisor_spawn(const struct wine_ps5_title_spawn *);
 int pw_supervisor_signal(int, unsigned int, void *, int);
-int pw_supervisor_terminate(int);
+int pw_supervisor_terminate(unsigned int windows_pid);
 void pw_supervisor_end_children(void);
 /* Refuse new children, end all supervised Battle.net/Agent processes and wait
  * until their control channels close. The desktop parent remains alive. */
