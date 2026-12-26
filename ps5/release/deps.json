@@ -9,9 +9,9 @@
     {
       "name": "ps5-wine",
       "url": "https://github.com/dorupopacaliman/ps5-forever-wine.git",
-      "commit": "742a3936e68a1b9489d63f683219b3a64a08280d",
+      "commit": "71cb57e6655ddc54e92a16d02621b5a9c67b4ec7",
       "original_commit": "01a7ca665585cc7f80da2edb4e02d029c86312b2",
-      "content_sha256": "1c829d92929fac869905977519cb172cf369fa326cd9fe4cf093cd3643221541",
+      "content_sha256": "46f72f1520e18295c32851762c01667cc4d920d41416abc1ec9006a2fad6a39f",
       "describe": "wine-8.0-21023-forever-02.000.001",
       "path": "ps5-proton/ps5-wine"
     },
