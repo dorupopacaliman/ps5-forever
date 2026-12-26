@@ -172,6 +172,7 @@ test: $(HOST_OUT)/test-protocol $(HOST_OUT)/test-supervisor-admission $(HOST_OUT
 	$(HOST_OUT)/test-addon-worker-elf
 	$(HOST_OUT)/test-addon-worker-request
 	$(HOST_OUT)/test-registry-save
+	$(HOST_OUT)/test-registry-writer
 	$(HOST_OUT)/test-forever-menu-diag
 	$(HOST_OUT)/test-title-icon
 	$(HOST_OUT)/test-desktop-surface
@@ -300,10 +301,11 @@ test-prefix-init: $(HOST_OUT)/test-forever-setup
 .PHONY: test-registry-save
 test-registry-save: $(HOST_OUT)/test-registry-save
 	$(HOST_OUT)/test-registry-save
+	$(HOST_OUT)/test-registry-writer
 
-$(HOST_OUT)/test-registry-save: build-registry-save-test.py test-registry-save.c \
+$(HOST_OUT)/test-registry-save: build-registry-save-test.py test-registry-save.c test-registry-writer.c \
 		build-desktop-surface-test.py $(WINE_SRC)/server/registry.c \
-		$(WINE_SRC)/server/file.c $(WINE_SRC)/programs/wineboot/ps5-crypto.h \
+		$(WINE_SRC)/server/file.c $(WINE_SRC)/server/unicode.c $(WINE_SRC)/programs/wineboot/ps5-crypto.h \
 		$(WINE_SRC)/include/wine/ps5_prefix_init.h
 	python3 build-registry-save-test.py --wine "$(WINE_SRC)" --output "$@" --cc "$(HOST_CC)"
 $(HOST_OUT)/test-forever-setup: test-forever-setup.c forever-setup.h $(PREFIX_INIT_HEADER) wow-channels.h sha256.h \
