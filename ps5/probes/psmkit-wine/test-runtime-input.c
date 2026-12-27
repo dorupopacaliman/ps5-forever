@@ -17,6 +17,7 @@ static FILE *test_voice_fopen(const char *, const char *);
 #define usleep test_usleep
 #define pthread_create test_pthread_create
 #include "runtime-input.c"
+#include "pad-report.h"
 #undef clock_gettime
 #undef usleep
 #undef fopen
@@ -88,6 +89,8 @@ static int test_usleep(useconds_t usecs)
 int input_open(int *status) { *status = 0; return 1; }
 const char *input_describe(void) { return "host test"; }
 int input_pad_handle(void) { return 7; }
+static int pad_error_ready;
+int input_take_pad_error(int *error) { *error = -5; return pad_error_ready && pad_error_ready--; }
 unsigned input_keyboard_diagnostic_count(void) { return 1; }
 void input_take_pad_order_stats(unsigned *multi, unsigned *reordered) { *multi = *reordered = 0; }
 int input_take_keyboard_open_diagnostic(unsigned slot, struct input_keyboard_open_diagnostic *out)
@@ -129,20 +132,23 @@ int input_take_keyboard_raw_diagnostic(unsigned slot, unsigned source, unsigned 
 int input_keyboard_set_process_privilege(void) { privilege_calls++; return 123; }
 void input_keyboard_request_zero_param_phase(void) { phase_switch_calls++; }
 static struct trigger_effect triggers;
+static int trigger_calls, trigger_result, light_calls, motion_calls;
 int scePadSetTriggerEffect(int handle, const struct trigger_effect *effect)
 {
     assert(handle == 7);
-    triggers = *effect;
-    return 0;
+    if (trigger_result >= 0) triggers = *effect;
+    trigger_calls++;
+    return trigger_result;
 }
 static uint8_t light[4];
 int scePadSetLightBar(int handle, const void *value)
 {
     assert(handle == 7);
     memcpy(light, value, sizeof(light));
+    light_calls++;
     return 0;
 }
-int scePadSetMotionSensorState(int handle, int enabled) { return handle == 7 && enabled ? 0 : -1; }
+int scePadSetMotionSensorState(int handle, int enabled) { motion_calls++; return handle == 7 && enabled ? 0 : -1; }
 static int mode_calls, mode_result;
 int scePadSetVibrationMode(int handle, int mode)
 {
@@ -153,7 +159,7 @@ int scePadSetVibrationMode(int handle, int mode)
 int scePadSetVibration(int handle, const void *value)
 {
     assert(handle == 7);
-    memcpy(motors, value, sizeof(motors));
+    if (vibration_result >= 0) memcpy(motors, value, sizeof(motors));
     vibration_calls++;
     return vibration_result;
 }
@@ -1605,6 +1611,316 @@ static void test_dualsense(void)
     assert(!pw_pad_exchange(input, NULL) && input[1] == 128 && input[37] == 128 && !input[5]);
 }
 
+static uint32_t sensor_clock(void)
+{
+    uint8_t input[64];
+    uint32_t clock;
+    assert(!pw_pad_exchange(input, NULL));
+    memcpy(&clock, input + 28, sizeof(clock));
+    return clock;
+}
+
+/* The sensor clock never steps back: SDL would jump 24 minutes ahead. */
+static void test_sensor_clock(void)
+{
+    struct input_event sample = {.kind = INPUT_PAD, .connected = 1,
+        .lx = 128, .ly = 128, .rx = 128, .ry = 128};
+    uint64_t now = input_now_us() + 3000000000ull;
+    sample.pad_timestamp = usb_clock_at + 1000;
+    route_pad(&sample, now, NULL);
+    uint32_t clock = sensor_clock();
+    sample.pad_timestamp += 500;
+    route_pad(&sample, now + 4000, NULL);
+    assert(sensor_clock() == clock + 1500);
+    route_pad(&sample, now + 8000, NULL); /* the same sample again */
+    assert(sensor_clock() == clock + 1500);
+    osk_open = 1;
+    sample.pad_timestamp += 100;
+    route_pad(&sample, now + 12000, NULL);
+    assert(sensor_clock() == clock + 1800);
+    osk_open = 0;
+    route_pad(&sample, now + 1000000, NULL);
+    struct input_event gone = {.kind = INPUT_PAD, .lx = 128, .ly = 128, .rx = 128, .ry = 128};
+    route_pad(&gone, now + 1004000, NULL);
+    assert(sensor_clock() == clock + 1800);
+    /* It comes back with a clock of its own that starts lower. */
+    sample.pad_timestamp = 50;
+    route_pad(&sample, now + 1008000, NULL);
+    assert(sensor_clock() == clock + 1800);
+    sample.pad_timestamp = 150;
+    route_pad(&sample, now + 1012000, NULL);
+    assert(sensor_clock() == clock + 2100);
+    /* The 32-bit counter itself still wraps. */
+    sample.pad_timestamp += 0x100000000ull + 10;
+    route_pad(&sample, now + 1016000, NULL);
+    assert(sensor_clock() == clock + 2130);
+}
+
+/* A pad that comes back is set up like at the start. */
+static void test_reconnect(void)
+{
+    struct input_event sample = {.kind = INPUT_PAD, .connected = 1,
+        .lx = 128, .ly = 128, .rx = 128, .ry = 128};
+    struct input_event gone = sample;
+    uint8_t output[48] = {2, 8, 4, [22] = 0x21, 2, [25] = 0x18, [45] = 1, 2, 3};
+    uint64_t now = input_now_us() + 4000000000ull;
+    gone.connected = 0;
+    route_pad(&sample, now, NULL);
+    pad_setup_tick(now);
+    int modes = mode_calls, motions = motion_calls;
+    assert(!pw_pad_exchange(NULL, output));
+    pad_setup_tick(now + 4000);
+    assert(mode_calls == modes && motion_calls == motions);
+    route_pad(&gone, now + 8000, NULL);
+    pad_setup_tick(now + 8000);
+    assert(mode_calls == modes);
+    /* What the game sets meanwhile waits for the pad. */
+    int lights = light_calls, effects = trigger_calls;
+    output[45] = 9;
+    output[1] = 4;
+    output[11] = 0x26; output[12] = 4; output[14] = 0; output[20] = 40;
+    assert(!pw_pad_exchange(NULL, output));
+    assert(light_calls == lights && trigger_calls == effects);
+    mode_result = -1; /* refused at first */
+    route_pad(&sample, now + 12000, NULL);
+    pad_setup_tick(now + 12000);
+    assert(mode_calls == modes + 1 && motion_calls == motions + 1);
+    assert(light_calls == lights + 1 && light[0] == 9 && light[1] == 2);
+    assert(trigger_calls == effects + 1 && triggers.mask == 3 && triggers.side[0].mode == 4 &&
+           triggers.side[1].mode == 6);
+    pad_setup_tick(now + 16000);
+    assert(mode_calls == modes + 1);
+    mode_result = 0;
+    pad_setup_tick(now + 600000);
+    assert(mode_calls == modes + 2);
+    pad_setup_tick(now + 1200000);
+    assert(mode_calls == modes + 2);
+    /* No sample was missed: nothing to do again. */
+    route_pad(&sample, now + 1204000, NULL);
+    pad_setup_tick(now + 1204000);
+    assert(mode_calls == modes + 2);
+    /* Always refused: it stops asking. */
+    route_pad(&gone, now + 1300000, NULL);
+    mode_result = -1;
+    route_pad(&sample, now + 1304000, NULL);
+    for (unsigned i = 1; i < 20; i++) pad_setup_tick(now + 1300000 + i * 600000);
+    assert(mode_calls == modes + 7);
+    mode_result = 0;
+}
+
+/* The state is sent again when the PS5 may have ignored or refused it. */
+static void test_rumble_again(void)
+{
+    struct input_event sample = {.kind = INPUT_PAD, .connected = 1,
+        .lx = 128, .ly = 128, .rx = 128, .ry = 128};
+    uint8_t start[48] = {2, 2, [4] = 255, [39] = 4}, stop[48] = {2};
+    uint64_t now = input_now_us() + 5000000000ull;
+    voice_pulses = 0;
+    pad_polled_at = 0;
+    route_pad(&sample, now, NULL);
+    pad_setup_tick(now);
+    now += 10000000;
+    rumble_again_until = 0;
+    /* In play, each change goes out once. */
+    assert(!pw_pad_exchange(NULL, start));
+    int calls = vibration_calls;
+    vibration_tick(now);
+    vibration_tick(now + 200000);
+    assert(vibration_calls == calls + 1 && motors[0] == 255);
+    assert(!pw_pad_exchange(NULL, stop));
+    vibration_tick(now + 400000);
+    vibration_tick(now + 600000);
+    assert(vibration_calls == calls + 2 && !motors[0]);
+    /* Just after the PS5 keyboard: again, until two seconds later. */
+    now += 10000000;
+    osk_open = 1;
+    route_pad(&sample, now - 4000, NULL);
+    osk_open = 0;
+    route_pad(&sample, now, NULL);
+    calls = vibration_calls;
+    vibration_tick(now + 1000); /* nothing to send again */
+    assert(vibration_calls == calls);
+    assert(!pw_pad_exchange(NULL, start));
+    vibration_tick(now + 4000);
+    motors[0] = 0; /* ignored */
+    vibration_tick(now + 50000);
+    assert(!motors[0]);
+    vibration_tick(now + 104000);
+    assert(motors[0] == 255 && vibration_calls == calls + 2);
+    /* A stop is never undone by it. */
+    assert(!pw_pad_exchange(NULL, stop));
+    vibration_tick(now + 108000);
+    vibration_tick(now + 300000);
+    assert(!motors[0] && vibration_calls == calls + 4);
+    calls = vibration_calls;
+    vibration_tick(now + 2000001);
+    assert(vibration_calls == calls);
+    /* The PS5's own menu: once while it is up, however long, then again. */
+    sample.intercepted = 1;
+    now += 10000000;
+    route_pad(&sample, now, NULL);
+    assert(!pw_pad_exchange(NULL, start));
+    for (unsigned i = 0; i < 100; i++)
+    {
+        route_pad(&sample, now + i * 100000, NULL);
+        vibration_tick(now + i * 100000);
+    }
+    assert(vibration_calls == calls + 1);
+    /* A stop refused behind it is sent when the pad is back. */
+    vibration_result = -1;
+    assert(!pw_pad_exchange(NULL, stop));
+    vibration_tick(now + 10000000);
+    assert(vibration_calls == calls + 2 && motors[0] == 255);
+    vibration_result = 0;
+    sample.intercepted = 0;
+    now += 20000000;
+    vibration_tick(now);
+    assert(vibration_calls == calls + 2);
+    route_pad(&sample, now, NULL);
+    vibration_tick(now);
+    assert(vibration_calls == calls + 3 && !motors[0]);
+    /* So is one that was ignored without a word, long ago. */
+    now += 10000000;
+    assert(!pw_pad_exchange(NULL, start));
+    vibration_tick(now);
+    sample.intercepted = 1;
+    route_pad(&sample, now, NULL);
+    assert(!pw_pad_exchange(NULL, stop));
+    vibration_tick(now + 4000);
+    motors[0] = 255;
+    now += 20000000;
+    sample.intercepted = 0;
+    route_pad(&sample, now, NULL);
+    vibration_tick(now);
+    assert(!motors[0]);
+    /* Taken once more within the two seconds: quiet again. */
+    calls = vibration_calls;
+    sample.intercepted = 1;
+    route_pad(&sample, now + 200000, NULL);
+    vibration_tick(now + 200000);
+    assert(vibration_calls == calls);
+    sample.intercepted = 0;
+    route_pad(&sample, now + 300000, NULL);
+    vibration_tick(now + 300000);
+    assert(vibration_calls == calls + 1);
+    /* A refused stop in play is tried again, for two seconds at most. */
+    now += 10000000;
+    assert(!pw_pad_exchange(NULL, start));
+    vibration_tick(now - 100000);
+    vibration_result = -1;
+    assert(!pw_pad_exchange(NULL, stop));
+    calls = vibration_calls;
+    for (unsigned i = 0; i < 100; i++) vibration_tick(now + i * 100000);
+    assert(vibration_calls == calls + 20);
+    vibration_result = 0;
+}
+
+/* Nothing keeps running without a pad, or without a game that reads it. */
+static void test_rumble_stop(void)
+{
+    struct input_event sample = {.kind = INPUT_PAD, .connected = 1,
+        .lx = 128, .ly = 128, .rx = 128, .ry = 128};
+    struct input_event gone = sample;
+    uint8_t start[48] = {2, 2 | 8, [4] = 255, [22] = 0x21, 2, [25] = 0x18, [39] = 4}, input[64];
+    uint64_t now = input_now_us() + 6000000000ull;
+    gone.connected = 0;
+    pad_polled_at = 0;
+    route_pad(&sample, now, NULL);
+    vibration_tick(now);
+    now += 10000000;
+    assert(!pw_pad_exchange(NULL, start));
+    vibration_tick(now);
+    assert(motors[0] == 255);
+    route_pad(&gone, now + 4000, NULL);
+    vibration_tick(now + 4000);
+    assert(!motors[0]);
+    int calls = vibration_calls;
+    /* A stop asked for just before it goes is not lost either. */
+    route_pad(&sample, now + 5000, NULL);
+    pad_setup_tick(now + 5000);
+    assert(!pw_pad_exchange(NULL, start));
+    vibration_tick(now + 5000);
+    uint8_t stop[48] = {2};
+    assert(motors[0] == 255 && !pw_pad_exchange(NULL, stop));
+    route_pad(&gone, now + 6000, NULL);
+    vibration_tick(now + 6000);
+    assert(!motors[0]);
+    calls = vibration_calls;
+    route_pad(&gone, now + 8000, NULL);
+    vibration_tick(now + 8000);
+    assert(vibration_calls == calls);
+    now += 10000000;
+    route_pad(&sample, now, NULL);
+    assert(!pw_pad_exchange(NULL, start) && !pw_pad_exchange(input, NULL));
+    pad_polled_at = now;
+    vibration_tick(now);
+    vibration_tick(now + 2000000);
+    assert(motors[0] == 255 && triggers.side[0].mode == 4);
+    vibration_tick(now + 2004000);
+    assert(!motors[0] && triggers.mask & 1 && !triggers.side[0].mode);
+    calls = vibration_calls;
+    /* A later voice pulse does not bring it back. */
+    voice_pulse(1, now + 3000000);
+    vibration_tick(now + 3000000);
+    vibration_tick(now + 3070000);
+    assert(vibration_calls == calls + 2 && !motors[0]);
+    /* A stop refused as the pad goes is sent when it is back, much later. */
+    now += 10000000;
+    route_pad(&sample, now, NULL);
+    pad_setup_tick(now);
+    pad_polled_at = 0;
+    assert(!pw_pad_exchange(NULL, start));
+    vibration_tick(now);
+    vibration_result = -1;
+    route_pad(&gone, now + 4000, NULL);
+    vibration_tick(now + 4000);
+    assert(motors[0] == 255);
+    vibration_result = 0;
+    now += 20000000;
+    route_pad(&sample, now, NULL);
+    pad_setup_tick(now);
+    vibration_tick(now);
+    assert(!motors[0]);
+    /* Triggers the PS5 won't release at first, or of a pad that is away. */
+    for (unsigned away = 0; away < 2; away++)
+    {
+        now += 10000000;
+        route_pad(&sample, now, NULL);
+        pad_setup_tick(now);
+        assert(!pw_pad_exchange(NULL, start) && triggers.side[0].mode == 4);
+        pad_polled_at = now;
+        if (away) route_pad(&gone, now, NULL);
+        else trigger_result = -1;
+        vibration_tick(now + 2004000);
+        assert(triggers.side[0].mode == 4);
+        trigger_result = 0;
+        if (away)
+        {
+            route_pad(&sample, now + 2600000, NULL);
+            pad_setup_tick(now + 2600000);
+        }
+        else vibration_tick(now + 2600000);
+        assert(triggers.mask & 1 && !triggers.side[0].mode);
+    }
+}
+
+static void test_pad_report(void)
+{
+    struct input_event sample = {.kind = INPUT_PAD, .connected = 1, .code = PAD_CROSS,
+        .lx = 0, .ly = 1, .rx = 2, .ry = 3, .l2 = 9, .pad_timestamp = usb_clock_at + 5};
+    uint8_t report[64], next[64];
+    gamepad_update(&sample, sample.code);
+    assert(!pw_pad_exchange(report, NULL) && !pw_pad_exchange(next, NULL));
+    assert(report[8] == (8 | 32) && !report[1]);
+    pw_pad_report_release(report);
+    /* What a pad at rest sends next, with the same clock. */
+    sample = (struct input_event){.kind = INPUT_PAD, .connected = 1, .lx = 128, .ly = 128,
+        .rx = 128, .ry = 128, .pad_timestamp = usb_clock_at};
+    gamepad_update(&sample, 0);
+    usb_sequence--;
+    assert(!pw_pad_exchange(next, NULL) && !memcmp(report, next, 64));
+}
+
 int main(void)
 {
     union ps5_title_input event;
@@ -1899,6 +2215,11 @@ int main(void)
     test_cursor_jump();
     test_text_focus();
     test_dualsense();
+    test_sensor_clock();
+    test_reconnect();
+    test_rumble_again();
+    test_rumble_stop();
+    test_pad_report();
     puts("runtime GPU input queue/routing/DualSense/IME: PASS");
     return 0;
 }

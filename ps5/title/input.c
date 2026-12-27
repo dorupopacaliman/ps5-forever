@@ -109,7 +109,14 @@ struct keyboard
 };
 
 static const struct keyboard_open_param keyboard_zero_param;
-static int pad = -1;
+static int pad = -1, pad_user = -1;
+/* Polls in a row without a readable pad. After PAD_LOST_POLLS nothing stays
+ * pressed; every PAD_REOPEN_POLLS a pad without a valid handle is opened. */
+#define PAD_LOST_POLLS 25
+#define PAD_REOPEN_POLLS 250
+#define PAD_ERROR_INVALID_HANDLE ((int)0x80920003)
+static unsigned pad_failures;
+static int pad_error, pad_error_pending;
 static struct keyboard keyboards[KEYBOARD_SLOT_CAPACITY];
 static unsigned keyboard_count, keyboard_user_count;
 static int keyboard_login_rc;
@@ -170,7 +177,10 @@ int input_open(int *status)
     keyboard_user_count = user_count;
 
     scePadInit();
-    pad = scePadOpen(user, 0, 0, NULL);
+    pad_user = user;
+    pad_failures = 0;
+    pad_error_pending = 0;
+    __atomic_store_n(&pad, scePadOpen(user, 0, 0, NULL), __ATOMIC_RELEASE);
     sceSysmoduleLoadModule(0x0106);
     sceKeyboardInit();
     keyboard_count = 0;
@@ -213,7 +223,36 @@ const char *input_describe(void)
 
 int input_pad_handle(void)
 {
-    return pad;
+    return __atomic_load_n(&pad, __ATOMIC_ACQUIRE);
+}
+
+int input_take_pad_error(int *error)
+{
+    if (!pad_error_pending) return 0;
+    pad_error_pending = 0;
+    *error = pad_error;
+    return 1;
+}
+
+/* The pad could not be read. An empty read is not a failure. */
+static void pad_failed(int error, void (*handler)(const struct input_event *event, void *context),
+                       void *context)
+{
+    pad_failures++;
+    if (pad_failures == PAD_LOST_POLLS)
+    {
+        pad_error = error;
+        pad_error_pending = 1;
+        handler(&(struct input_event){.kind = INPUT_PAD, .lx = 128, .ly = 128,
+                                      .rx = 128, .ry = 128}, context);
+    }
+    /* Any other error can pass, and its handle is still open. */
+    if (pad_user >= 0 && !(pad_failures % PAD_REOPEN_POLLS) &&
+        (pad < 0 || error == PAD_ERROR_INVALID_HANDLE))
+    {
+        int handle = scePadOpen(pad_user, 0, 0, NULL);
+        if (handle >= 0) __atomic_store_n(&pad, handle, __ATOMIC_RELEASE);
+    }
 }
 
 unsigned input_keyboard_diagnostic_count(void)
@@ -478,6 +517,8 @@ void input_poll(void (*handler)(const struct input_event *event, void *context),
     {
         struct pad_record records[PAD_RECORDS];
         int count = scePadRead(pad, records, PAD_RECORDS);
+        if (count < 0) pad_failed(count, handler, context);
+        else pad_failures = 0;
 
         /* Every state, so a press and release between polls both arrive, in
          * time order: a reversed batch would end a held chord or button. */
@@ -503,6 +544,7 @@ void input_poll(void (*handler)(const struct input_event *event, void *context),
             int touches = live && r->touch_count <= 2 ? r->touch_count : 0;
             handler(&(struct input_event){.kind = INPUT_PAD, .code = live ? r->buttons : 0,
                                           .connected = !!r->connected,
+                                          .intercepted = r->connected && (r->buttons & PAD_INTERCEPTED),
                                           .lx = live ? r->lx : 128, .ly = live ? r->ly : 128,
                                           .rx = live ? r->rx : 128, .ry = live ? r->ry : 128,
                                           .l2 = live ? r->l2 : 0, .r2 = live ? r->r2 : 0,
@@ -523,6 +565,7 @@ void input_poll(void (*handler)(const struct input_event *event, void *context),
                     context);
         }
     }
+    else pad_failed(pad, handler, context);
     if (keyboard_zero_phase_requested && !keyboard_zero_phase_active)
         switch_keyboard_to_zero_param(handler, context);
     for (unsigned i = 0; i < keyboard_count; i++)

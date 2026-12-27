@@ -1,6 +1,7 @@
 /* One title-safe runtime: parent server host or admitted shared-server child. */
 #include "elf-runtime.h"
 #include "protocol.h"
+#include "pad-report.h"
 #include "runtime-relaunch.h"
 #include "writebroker-autostart.h"
 #include "writebroker-menu.h"
@@ -695,7 +696,7 @@ static int pw_child_game_launch(const struct wine_ps5_title_game_launch *launch)
 /* A resolver lookup can take the DNS timeouts; the parent bounds nothing else. */
 #define PW_NATIVE_REPLY_MS 120000
 static int child_net_errno;
-static int pw_child_native(struct pw_native_request *request, struct pw_native_reply *reply)
+static int pw_child_transact(struct pw_native_request *request, struct pw_native_reply *reply)
 {
     const uint32_t kind = PW_CHILD_NATIVE;
     int error = 0;
@@ -713,24 +714,47 @@ static int pw_child_native(struct pw_native_request *request, struct pw_native_r
     pthread_mutex_unlock(&spawn_lock);
     if (error)
     {
-        io_log("b1 child native op=%u failed errno=%d", request->op, error);
+        /* The pad asks 125 times a second, also on a closed channel. */
+        static atomic_uint logged;
+        if (atomic_load(&logged) < 64 && atomic_fetch_add(&logged, 1) < 64)
+            io_log("b1 child native op=%u failed errno=%d", request->op, error);
         reply->result = -1;
         reply->net_errno = error;
     }
-    child_net_errno = reply->net_errno;
     return reply->result;
 }
 
+static int pw_child_native(struct pw_native_request *request, struct pw_native_reply *reply)
+{
+    int result = pw_child_transact(request, reply);
+    child_net_errno = reply->net_errno;
+    return result;
+}
+
 #if PW_RUNTIME_GPU
-/* The shared child channel serializes complete requests with spawn_lock. */
+/* The shared child channel serializes complete requests with spawn_lock.
+ * Not a network call: child_net_errno keeps its value. Winebus ends its loop
+ * for good when a poll fails, with the last buttons still held, so a lost
+ * channel gives it a pad with nothing pressed instead. */
 static int child_pad_exchange(uint8_t *input, const uint8_t *output)
 {
+    static uint8_t last[64]; /* winebus polls from one thread */
     struct pw_native_request request = {.op = output ? PW_PAD_OUTPUT : PW_PAD_INPUT};
     struct pw_native_reply reply = {0};
     if (!!input == !!output) return -1;
     if (output) memcpy(request.text, output, 48);
-    if (pw_child_native(&request, &reply)) return -1;
-    if (input) memcpy(input, reply.data, 64);
+    if (pw_child_transact(&request, &reply))
+    {
+        if (!input) return -1;
+        pw_pad_report_release(last);
+        memcpy(input, last, 64);
+        return 0;
+    }
+    if (input)
+    {
+        memcpy(input, reply.data, 64);
+        memcpy(last, input, 64);
+    }
     return 0;
 }
 

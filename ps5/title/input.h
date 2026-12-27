@@ -52,6 +52,7 @@ struct input_event
     uint32_t code;
     int down;
     int connected; /* physical pad connection, even while system-intercepted */
+    int intercepted; /* the PS5 has the pad: its menu or keyboard is up */
     int dx, dy;
     uint8_t lx, ly, rx, ry, l2, r2;
     uint8_t touches, touch_id;
@@ -97,8 +98,11 @@ enum input_keyboard_diagnostic_source
 int input_open(int *status);
 /* What opened, for the log. */
 const char *input_describe(void);
-/* Handle for GPU-only vibration; -1 when no pad was opened. */
+/* Handle for GPU-only vibration; -1 when no pad was opened. input_poll can
+ * replace it: it opens the pad again when the handle is no longer valid. */
 int input_pad_handle(void);
+/* Nonzero once each time the pad stops being readable, with its error. */
+int input_take_pad_error(int *error);
 /* Number of logical user/index/parameter probes. */
 unsigned input_keyboard_diagnostic_count(void);
 /* One open result, once per logical probe. */

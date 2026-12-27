@@ -59,16 +59,19 @@ int sceSysmoduleLoadModule(uint16_t id)
 }
 
 int scePadInit(void) { return 0; }
+static int pad_open_result = -1, pad_opens, pad_read_result;
+static struct pad_record pad_state;
 int scePadOpen(int user, int type, int index, const void *param)
 {
     assert(user == 77 && !type && !index && !param);
-    return -1;
+    pad_opens++;
+    return pad_open_result;
 }
 int scePadRead(int handle, void *records, int count)
 {
-    (void)handle; (void)records; (void)count;
-    assert(0 && "closed pad must not be read");
-    return -1;
+    assert(handle >= 0 && handle == pad && count == PAD_RECORDS);
+    if (pad_read_result > 0) memcpy(records, &pad_state, sizeof(pad_state));
+    return pad_read_result;
 }
 
 int sceKeyboardInit(void) { return 0; }
@@ -178,6 +181,49 @@ static void check_raw_source(unsigned slot, unsigned source)
     assert(!input_take_keyboard_raw_diagnostic(slot, source, &ordinal, &handle, (uint8_t *)&raw));
 }
 
+
+/* A pad that can't be read holds nothing down, and is opened again. */
+static void test_pad_failure(void)
+{
+    int error;
+    pad = -1;
+    pad_failures = event_count = 0;
+    pad_opens = 0;
+    for (unsigned i = 0; i < 249; i++) input_poll(capture, NULL);
+    assert(!pad_opens && event_count == 1 && events[0].kind == INPUT_PAD && !events[0].connected);
+    assert(input_take_pad_error(&error) && error == -1 && !input_take_pad_error(&error));
+    pad_open_result = 5;
+    input_poll(capture, NULL);
+    assert(pad_opens == 1 && input_pad_handle() == 5);
+
+    event_count = 0;
+    pad_state = (struct pad_record){.buttons = PAD_CROSS, .ly = 7, .connected = 1};
+    pad_read_result = 1;
+    input_poll(capture, NULL);
+    assert(event_count == 1 && events[0].connected && !events[0].intercepted);
+    assert(events[0].code == PAD_CROSS && events[0].ly == 7);
+    /* No news is no failure, and a short one is not a lost pad. */
+    pad_read_result = 0;
+    for (unsigned i = 0; i < 100; i++) input_poll(capture, NULL);
+    pad_read_result = -9;
+    for (unsigned i = 0; i < 24; i++) input_poll(capture, NULL);
+    pad_read_result = 0;
+    input_poll(capture, NULL);
+    assert(event_count == 1);
+    pad_read_result = -9;
+    pad_open_result = 6;
+    for (unsigned i = 0; i < 260; i++) input_poll(capture, NULL);
+    assert(event_count == 2 && !events[1].connected && !events[1].code && events[1].ly == 128);
+    assert(input_take_pad_error(&error) && error == -9);
+    assert(pad_opens == 1 && input_pad_handle() == 5); /* that handle is still open */
+    pad_read_result = PAD_ERROR_INVALID_HANDLE;
+    for (unsigned i = 0; i < 250; i++) input_poll(capture, NULL);
+    assert(pad_opens == 2 && input_pad_handle() == 6 && event_count == 2);
+    pad_state.buttons = PAD_CROSS | PAD_INTERCEPTED;
+    pad_read_result = 1;
+    input_poll(capture, NULL);
+    assert(event_count == 3 && events[2].connected && events[2].intercepted && !events[2].code);
+}
 
 int main(void)
 {
@@ -289,6 +335,7 @@ int main(void)
     assert(event_count == 1);
     expect(0, 0x28, 1);
 
+    test_pad_failure();
     puts("title keyboard users/params/ReadState/Read/privilege diagnostic: PASS");
     return 0;
 }

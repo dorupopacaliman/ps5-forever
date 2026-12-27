@@ -46,7 +46,7 @@ runtime-b1: $(HOST_OUT)/test-staged-runtime build-runtime.py runtime_profiles.py
 		runtime_imports.py runtime-import-policy-b1.json native-entry.c runtime-parent.c \
 		runtime-parent.h runtime-relaunch.h wow-channels.h writebroker-autostart.h writebroker-menu.h \
 		forever-menu-settings.h forever-setup.h $(PREFIX_INIT_HEADER) sha256.h addon-worker-elf.h runtime-vulkan.c runtime-profile.h runtime-input.c \
-		protocol.c protocol.h title-log.c title-log.h $(TITLE_DESKTOP) $(TITLE_VOICE) \
+		pad-report.h protocol.c protocol.h title-log.c title-log.h $(TITLE_DESKTOP) $(TITLE_VOICE) \
 		../../title/installer-continue.h \
 		../../title/forever-menu.h ../../title/addonforge-client.h \
 		../../title/addonforge-security.h ../../title/menu-font.h \
@@ -420,7 +420,7 @@ $(HOST_OUT)/test-battlenet-button: test-battlenet-button.c \
 	$(HOST_CC) -std=c11 -O2 -g -Wall -Wextra -Werror \
 		-I "$(WINE_SRC)/programs/explorer" $< -o $@
 
-$(HOST_OUT)/test-runtime-input: test-runtime-input.c runtime-input.c ../../title/pointer.c \
+$(HOST_OUT)/test-runtime-input: test-runtime-input.c runtime-input.c pad-report.h ../../title/pointer.c \
 		../../title/input.h ../../title/pointer.h ../../title/ime.h ../../title/cursor-arrow.h \
 		../../title/voice.h ../../title/voice-state.h ../../title/voice-state.c \
 		forever-menu-settings.h forever-setup.h $(PREFIX_INIT_HEADER) ../../title/forever-menu.h \
