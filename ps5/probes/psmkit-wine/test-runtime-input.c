@@ -1894,6 +1894,13 @@ static void test_rumble_stop(void)
         vibration_tick(now + 2004000);
         assert(triggers.side[0].mode == 4);
         trigger_result = 0;
+        if (!away)
+        {
+            /* A new effect on the other side does not end the retry. */
+            uint8_t right[48] = {2, 4, [11] = 0x21, 2, [14] = 0x18};
+            assert(!pw_pad_exchange(NULL, right));
+            assert(triggers.mask == 2 && triggers.side[1].mode == 4);
+        }
         if (away)
         {
             route_pad(&sample, now + 2600000, NULL);
@@ -1901,6 +1908,7 @@ static void test_rumble_stop(void)
         }
         else vibration_tick(now + 2600000);
         assert(triggers.mask & 1 && !triggers.side[0].mode);
+        assert(away || triggers.side[1].mode == 4);
     }
 }
 

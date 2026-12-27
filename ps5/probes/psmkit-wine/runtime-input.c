@@ -517,8 +517,7 @@ int pw_pad_exchange(uint8_t *input, const uint8_t *output)
             if (output[1] & 4) { effect.mask |= 2; unpack_trigger(&effect.side[1], output + 11); }
             for (unsigned i = 0; i < 2; i++)
                 if (effect.mask & (1u << i)) trigger_state.side[i] = effect.side[i];
-            trigger_state.mask |= effect.mask;
-            triggers_off_tries = 0;
+            trigger_state.mask |= effect.mask; /* also what a retry sends */
             if (gamepad_connected) send_triggers(&effect);
         }
         if (output[2] & 4)
