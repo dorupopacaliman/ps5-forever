@@ -8,10 +8,10 @@ Battle.net launcher for World of Warcraft (Retail, Classic and Forever) with a b
 
 ### Forever Launcher 2.0.2
 
-**Fewer stutters in WoW, and a shorter login.**
+**A stutter fixed in WoW, and a shorter login.**
 
-- Fixed short stutters, up to about half a second, that could come while you
-  play. They happened when WoW started Battle.net's helper program.
+- Fixed a stutter, up to about half a second, that could happen while you play
+  when WoW started Battle.net's helper program.
 - The long pause between login and the character screen is about 5 seconds
   shorter.
 
