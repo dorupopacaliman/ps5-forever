@@ -577,6 +577,9 @@ struct forever_menu_result forever_menu_addon_button(
                     menu->addon_tab == FOREVER_ADDON_UPDATES))
         {
             ask(menu, FOREVER_MENU_COMMAND_ADDONS_REMOVE, row);
+            /* As for a ZIP: what was agreed to, then what it is about. */
+            snprintf(menu->addon_confirm.key, sizeof(menu->addon_confirm.key), "%s|%.*s", row->removal,
+                     (int)(sizeof(row->key) - sizeof(row->removal) - 1), row->key);
         }
         return none();
     default:

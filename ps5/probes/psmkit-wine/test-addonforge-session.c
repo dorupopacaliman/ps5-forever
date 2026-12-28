@@ -395,7 +395,7 @@ int main(void)
     LOCKED(requests[0] = 0);
     assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REFRESH, 0, NULL));
     UNTIL(strstr(requests, "check_updates"));
-    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REMOVE, 0, "cat:a"));
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REMOVE, 0, "12ab|cat:a"));
     close_page();
     atomic_store(&hold, 0);
     UNTIL(stops == 4);
@@ -455,7 +455,7 @@ int main(void)
     LOCKED(requests[0] = 0);
     assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REFRESH, 0, NULL));
     UNTIL(strstr(requests, "check_updates"));
-    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REMOVE, 0, "cat:a"));
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REMOVE, 0, "12ab|cat:a"));
     atomic_store(&hold, 0);
     UNTIL(strstr(requests, "remove_package;" RELOADED "catalog_refresh;catalog_list;bundles;check_updates;"));
 

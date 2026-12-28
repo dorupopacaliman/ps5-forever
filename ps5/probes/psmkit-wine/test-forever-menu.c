@@ -1514,6 +1514,8 @@ static void test_state_machine(void)
         assert(menu.page == FOREVER_MENU_ADDON_PAGE);
     }
 
+    for (size_t i = 0; i < menu.addon_lists[FOREVER_ADDON_INSTALLED].count; i++)
+        strcpy(menu.addon_installed_rows[i].removal, "12ab");
     result = forever_menu_addon_button(&menu, FOREVER_ADDON_R3);
     assert(result.command == FOREVER_MENU_COMMAND_NONE);
     assert(menu.page == FOREVER_MENU_ADDON_CONFIRM && !menu.confirmation_selected);
@@ -1529,7 +1531,7 @@ static void test_state_machine(void)
     forever_menu_addon_button(&menu, FOREVER_ADDON_R3);
     forever_menu_move(&menu, 1);
     result = forever_menu_select(&menu);
-    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_REMOVE && !strcmp(result.key, "cat:beta"));
+    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_REMOVE && !strcmp(result.key, "12ab|cat:beta"));
 
     /* Another WoW: the old lists go at once, a late one of the old WoW is not kept. */
     menu.addon_loading = 0;

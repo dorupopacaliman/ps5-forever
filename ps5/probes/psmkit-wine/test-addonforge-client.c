@@ -191,12 +191,13 @@ static void test_installed_statuses_and_plain_errors(void)
     static const char nested_package[] =
         "{\"ok\":true,\"result\":[{\"missing_deps\":[{\"catalog_id\":null,"
         "\"folder\":\"Library\",\"name\":null}],\"key\":\"folder:parent\","
-        "\"name\":\"Parent Addon\",\"notes\":null,\"source\":null,\"modules\":7,"
+        "\"name\":\"Parent Addon\",\"notes\":null,\"source\":null,\"modules\":7,\"removal\":\"0123456789abcdef\","
         "\"status\":\"unknown\",\"note\":\"network unavailable\"}]}";
     assert(!addonforge_parse_snapshot(FOREVER_ADDON_INSTALLED, nested_package, &snapshot,
                                      error, sizeof(error)));
     assert(snapshot.count == 1);
     assert(!strcmp(snapshot.rows[0].name, "Parent Addon") && snapshot.rows[0].modules == 7);
+    assert(!strcmp(snapshot.rows[0].removal, "0123456789abcdef"));
     assert(snapshot.rows[0].check_failed);
     assert(!strcmp(snapshot.rows[0].status, "update unknown"));
     assert(!strcmp(snapshot.rows[0].description, "network unavailable"));

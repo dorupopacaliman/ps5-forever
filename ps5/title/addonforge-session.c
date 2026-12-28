@@ -218,14 +218,15 @@ static int is_wago(enum forever_menu_command command)
            command == FOREVER_MENU_COMMAND_WAGO_REMOVE;
 }
 
-/* "<fingerprint>|<file name>": installs exactly what was shown. */
-static int zip_arguments(const char *key, char *arguments, size_t size)
+/* "<fingerprint>|<file name or key>": does exactly what was agreed to. */
+static int agreed_arguments(const char *key, const char *what, const char *agreed,
+                            char *arguments, size_t size)
 {
     char fingerprint[FOREVER_ADDON_KEY_BYTES];
     const char *name = strchr(key, '|');
     if (!name) return -EINVAL;
     snprintf(fingerprint, sizeof(fingerprint), "%.*s", (int)(name - key), key);
-    return addonforge_arguments(arguments, size, "name", name + 1, "fingerprint", fingerprint);
+    return addonforge_arguments(arguments, size, what, name + 1, agreed, fingerprint);
 }
 
 static void change(const struct request *request)
@@ -265,7 +266,7 @@ static void change(const struct request *request)
         break;
     case FOREVER_MENU_COMMAND_ADDONS_INSTALL_ZIP:
         command = "install_archive";
-        error = zip_arguments(key, arguments, sizeof(arguments));
+        error = agreed_arguments(key, "name", "fingerprint", arguments, sizeof(arguments));
         break;
     case FOREVER_MENU_COMMAND_ADDONS_UPDATE:
         command = "update_package";
@@ -275,7 +276,7 @@ static void change(const struct request *request)
     case FOREVER_MENU_COMMAND_ADDONS_REMOVE:
         command = "remove_package";
         done = "Removed";
-        error = addonforge_arguments(arguments, sizeof(arguments), "key", key, NULL, NULL);
+        error = agreed_arguments(key, "key", "removal", arguments, sizeof(arguments));
         break;
     case FOREVER_MENU_COMMAND_ADDONS_UPDATE_ALL:
         command = "update_all";

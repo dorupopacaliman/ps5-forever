@@ -157,6 +157,7 @@ struct forever_addon_row
     int curse_only;
     int checking; /* its update check has not answered yet */
     unsigned modules; /* installed parts that are removed with it */
+    char removal[20]; /* stands for the folders that Remove takes */
 };
 
 enum forever_wago_key_status
