@@ -59,10 +59,10 @@ overrides it for 65 ms, then its latest vibration returns.
 `/if vibe` tests each motor. Steps 3 and 4 (LTrigger and RTrigger) stay silent,
 because SDL2 has no trigger rumble for the DualSense.
 
-Tested on the console on 2026-12-27: Low, High and both together were felt.
-Run the test with a delay, so the PS5 keyboard is closed before it starts:
-`/run C_Timer.After(5,ImprovedForever.Vibe.TestSides)`. With plain `/if vibe`,
-step 1 (Low) was not felt.
+Tested on the console: Low, High and both together are felt. Up to 2.0.2, plain
+`/if vibe` lost its first step (Low), most likely because the PS5 keyboard was
+still closing. The launcher now repeats motor commands at that point, and the
+first step is felt.
 
 ## What was verified
 
@@ -84,6 +84,16 @@ version inside WoW's client. The input and output report layouts, calibration
 and feature report sizes match it, and the controller tests pass on the Mac. The
 battery byte stays 0, which is harmless: SDL2 reports a USB controller as wired.
 
+On 2026-12-28 the user confirmed on the console, with commit `f8144b4`:
+
+- Plain `/if vibe` right after the PS5 keyboard: Low is felt.
+- PS5 menu opened during a vibration, then closed: nothing keeps buzzing, also
+  after a voice recording.
+- Controller turned off while running and on again: the character stops, then
+  movement and vibration work again.
+
+The console log was not recorded during this test.
+
 ### Not tested on the console
 
 - Adaptive triggers and light bar colors. Look for `title pad triggers` and
@@ -92,7 +102,7 @@ battery byte stays 0, which is harmless: SDL2 reports a USB controller as wired.
 - Gyro direction in WoW, and two-finger tracking.
 - Stopping a rumble mid-effect. The Low pulse may have ended by itself before
   the zero command.
-- Reconnecting the controller during play.
+- A broken connection between winebus and the launcher, described below.
 - `GamePadBackend 0` (Default) on its own. 1 is SDL and 2 is Paddle.
 
 ### When something fails
@@ -106,8 +116,7 @@ battery byte stays 0, which is harmless: SDL2 reports a USB controller as wired.
 - After a reconnect, compatible rumble, motion, the light bar color and the
   trigger effects are set again. A rumble that was playing is not.
 - Motor commands are sent again for 2 seconds after the PS5 keyboard or menu
-  gives the controller back, and after the PS5 refuses one. Without this,
-  `/if vibe` lost its first step while the keyboard was closing.
+  gives the controller back, and after the PS5 refuses one.
 - The motion clock never steps back. SDL2 would read that as a counter wrap and
   jump about 24 minutes ahead.
 
