@@ -1249,6 +1249,12 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
     {
         int removing = menu->addon_confirmation == FOREVER_MENU_COMMAND_ADDONS_REMOVE;
         int zip = menu->addon_confirmation == FOREVER_MENU_COMMAND_ADDONS_INSTALL_ZIP;
+        char stays[96] = "Your settings for it stay.";
+        if (menu->addon_confirm.modules == 1)
+            snprintf(stays, sizeof(stays), "Its module is removed too. Your settings stay.");
+        else if (menu->addon_confirm.modules)
+            snprintf(stays, sizeof(stays), "Its %u modules are removed too. Your settings stay.",
+                     menu->addon_confirm.modules);
         snprintf(text, size,
                  " %s?\n"
                  " ---------------------------------------------\n"
@@ -1262,7 +1268,7 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
                  removing ? "Remove addon" : zip ? "Install from ZIP" : "Install starter pack",
                  menu->addon_confirm.name, zip && menu->addon_zip.version[0] ? " " : "",
                  zip ? menu->addon_zip.version : "",
-                 zip ? menu->addon_zip.note : removing ? "Your settings for it stay." :
+                 zip ? menu->addon_zip.note : removing ? stays :
                  "Installs every addon of this pack.",
                  /* Always as many lines, which are clicked by their number. */
                  zip ? "File: " : "Changes load the next time WoW starts, or type",

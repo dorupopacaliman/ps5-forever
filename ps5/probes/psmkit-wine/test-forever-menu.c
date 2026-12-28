@@ -1517,6 +1517,14 @@ static void test_state_machine(void)
     result = forever_menu_addon_button(&menu, FOREVER_ADDON_R3);
     assert(result.command == FOREVER_MENU_COMMAND_NONE);
     assert(menu.page == FOREVER_MENU_ADDON_CONFIRM && !menu.confirmation_selected);
+    forever_menu_render(&menu, text, sizeof(text));
+    assert(strstr(text, " Your settings for it stay.\n"));
+    menu.addon_confirm.modules = 1;
+    forever_menu_render(&menu, text, sizeof(text));
+    assert(strstr(text, " Its module is removed too. Your settings stay.\n"));
+    menu.addon_confirm.modules = 7;
+    forever_menu_render(&menu, text, sizeof(text));
+    assert(strstr(text, " Its 7 modules are removed too. Your settings stay.\n"));
     assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_NONE);
     forever_menu_addon_button(&menu, FOREVER_ADDON_R3);
     forever_menu_move(&menu, 1);

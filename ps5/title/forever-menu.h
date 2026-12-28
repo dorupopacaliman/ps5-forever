@@ -156,6 +156,7 @@ struct forever_addon_row
     char github[144]; /* catalogue: owner/repo, to find the row of a link */
     int curse_only;
     int checking; /* its update check has not answered yet */
+    unsigned modules; /* installed parts that are removed with it */
 };
 
 enum forever_wago_key_status

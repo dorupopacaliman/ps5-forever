@@ -8,5 +8,28 @@
     "hide-anything": {"catalogue": "1477704285"},
     "spoken": {"catalogue": "1360371543:spoken"},
     "tomtom": {"wowi": 7032}
+  },
+  "suites": {
+    "1403978569": {
+      "github": "markgravity/ImprovedForever",
+      "name": "Improved Forever",
+      "desc": "Quality of life for playing with a controller: the core that every Improved Forever module needs. The modules are separate entries.",
+      "core": {"folder": "ImprovedForever", "tag": "Core-v"},
+      "modules": [
+        {"folder": "ImprovedForever_Auction", "tag": "Auction-v", "name": "Auction", "desc": "A controller auction house: prices over time, buy, sell, your auctions and tasks."},
+        {"folder": "ImprovedForever_Camp", "tag": "Camp-v", "name": "Camp", "desc": "Sitting by a campfire as a cutscene."},
+        {"folder": "ImprovedForever_Chat", "tag": "Chat-v", "name": "Chat", "desc": "Chat with the controller: an on-screen keyboard, a channel picker, and the lines and links of the chat."},
+        {"folder": "ImprovedForever_Fishing", "tag": "Fishing-v", "name": "Fishing", "desc": "Fishing from the controller, each cast as a scene of its own.", "needs": ["ImprovedForever_Wiki"]},
+        {"folder": "ImprovedForever_Immersion", "tag": "Immersion-v", "name": "Immersion", "desc": "The game's HUD made immersive. Also needs the addon Spoken.", "needs": ["ImprovedForever_Journal"]},
+        {"folder": "ImprovedForever_Journal", "tag": "Journal-v", "name": "Journal", "desc": "A diary of your days, read back as a book."},
+        {"folder": "ImprovedForever_Junk", "tag": "Junk-v", "name": "Junk", "desc": "Marks junk, sells it at the vendor or destroys it from the controller."},
+        {"folder": "ImprovedForever_Map", "tag": "Map-v", "name": "Map", "desc": "The peek map."},
+        {"folder": "ImprovedForever_Minimap", "tag": "Minimap-v", "name": "Minimap", "desc": "Names beside the minimap's dots and gathering alerts."},
+        {"folder": "ImprovedForever_QuestTracker", "tag": "QuestTracker-v", "name": "Quest Tracker", "desc": "The objective tracker, rebuilt with full controller support."},
+        {"folder": "ImprovedForever_Vibration", "tag": "Vibration-v", "name": "Vibration", "desc": "Vibration on game events and spell casts."},
+        {"folder": "ImprovedForever_Wheel", "tag": "Wheel-v", "name": "Wheel", "desc": "Wheels on R3 combos and the recent action slot."},
+        {"folder": "ImprovedForever_Wiki", "tag": "Wiki-v", "name": "Wiki", "desc": "Everything about an item: where it comes from, recipes, quests and auction prices."}
+      ]
+    }
   }
 }

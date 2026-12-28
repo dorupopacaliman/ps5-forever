@@ -601,6 +601,7 @@ static int parse_row(enum forever_addon_tab tab, const char *begin, const char *
     copy_date(row->updated, sizeof(row->updated), updated);
     row->downloads = json_u64(begin, end, "downloads");
     row->update_available = json_bool(begin, end, "update_available");
+    row->modules = (unsigned)json_u64(begin, end, "modules");
     github = json_present(begin, end, "github");
     wago = json_present(begin, end, "wago");
     wowi = json_present(begin, end, "wowi");
