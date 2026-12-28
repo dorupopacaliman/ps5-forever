@@ -457,7 +457,7 @@ int main(void)
     UNTIL(strstr(requests, "check_updates"));
     assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REMOVE, 0, "cat:a"));
     atomic_store(&hold, 0);
-    UNTIL(strstr(requests, "remove_package;" RELOADED "catalog_refresh;"));
+    UNTIL(strstr(requests, "remove_package;" RELOADED "catalog_refresh;catalog_list;bundles;check_updates;"));
 
     /* But another WoW that cannot be selected does drop it: it was for the one before. */
     LOCKED(snprintf(held, sizeof(held), "check_updates"));
