@@ -1373,6 +1373,9 @@ static void test_state_machine(void)
     assert(!menu.addon_installed_rows[1].checking && !strcmp(menu.addon_installed_rows[1].status, "check failed"));
     for (size_t i = 0; i < menu.addon_count; i++) menu.addon_installed_rows[i].update_available = 0;
     assert(forever_menu_addon_button(&menu, FOREVER_ADDON_TRIANGLE).command == FOREVER_MENU_COMMAND_NONE);
+    assert(!strcmp(menu.status, "No answer."));
+    menu.addon_lists[FOREVER_ADDON_INSTALLED].notice[0] = 0;
+    forever_menu_addon_button(&menu, FOREVER_ADDON_TRIANGLE);
     assert(strstr(menu.status, "some addons could not be checked"));
     snapshot.failed = 0;
     snapshot.notice[0] = 0;

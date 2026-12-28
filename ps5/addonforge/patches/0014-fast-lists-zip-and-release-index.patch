@@ -483,7 +483,7 @@ index 880e4f0..184d5ee 100644
          start_trash_cleanup(vec![trash.clone()], std::sync::Arc::new(
              std::sync::atomic::AtomicUsize::new(0))).join().unwrap();
 diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
-index a52d6e6..0f332eb 100644
+index a52d6e6..0fc75ed 100644
 --- a/src-tauri/src/lib.rs
 +++ b/src-tauri/src/lib.rs
 @@ -6,24 +6,27 @@ mod flavor;
@@ -1480,7 +1480,7 @@ index a52d6e6..0f332eb 100644
          progress: Arc::new(std::sync::Mutex::new(String::new())),
          operations: operations.clone(),
          last_install_timing: Mutex::new(None),
-@@ -1758,45 +2049,110 @@ fn string_arg(args: &Value, name: &str) -> Result<String, String> {
+@@ -1758,45 +2049,115 @@ fn string_arg(args: &Value, name: &str) -> Result<String, String> {
          .ok_or_else(|| format!("missing string argument: {name}"))
  }
  
@@ -1552,10 +1552,15 @@ index a52d6e6..0f332eb 100644
 -    let mut updated = Vec::with_capacity(keys.len());
 -    for key in keys {
 -        updated.push(update_package_impl(&app, key, Some(false)).await?);
++    let unchecked = packages.iter().any(|p| matches!(p.status.as_str(), "error" | "unknown"));
 +    let mut batch = Batch::default();
 +    for package in packages.into_iter().filter(|p| p.update_available && !p.pinned) {
 +        let result = update_package_impl(&app, package.key, Some(false)).await;
 +        batch.add(package.name, result);
++    }
++    if unchecked && batch.done.is_empty() && batch.failed.is_empty() {
++        return Ok(serde_json::json!({
++            "message": "No updates found, but some addons could not be checked.", "packages": []}));
      }
 -    Ok(updated)
 +    batch.finish("Updated")
@@ -1619,7 +1624,7 @@ index a52d6e6..0f332eb 100644
  }
  
  async fn catalog_view(app: &App, rows: Value, unavailable_notice: &str) -> Result<Value, String> {
-@@ -1812,9 +2168,13 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
+@@ -1812,9 +2173,13 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
          return Ok(serde_json::json!({"message": message}));
      }
      let _pending = OperationGuard::new(app.operations.clone());
@@ -1635,7 +1640,7 @@ index a52d6e6..0f332eb 100644
      }
      if request.command == "shutdown" {
          app.shutting_down.store(true, Ordering::Release);
-@@ -1831,17 +2191,36 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
+@@ -1831,17 +2196,36 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
              let path = string_arg(args, "path")?;
              serde_json::to_value(set_install_path_impl(&app, path).await?).map_err(err)
          }
@@ -1678,7 +1683,7 @@ index a52d6e6..0f332eb 100644
          }
          "install_catalog" => {
              let id = string_arg(args, "id")?;
-@@ -1850,30 +2229,11 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
+@@ -1850,30 +2234,11 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
          }
          "install_github" => {
              let repo = string_arg(args, "repo")?;
@@ -1711,7 +1716,7 @@ index a52d6e6..0f332eb 100644
          }
          "remove_package" => {
              let key = string_arg(args, "key")?;
-@@ -2314,14 +2674,11 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -2314,14 +2679,11 @@ pub fn cli(args: &[String]) -> i32 {
              }
              "scan" => Ok(serde_json::to_value(scan_packages(&app).await?).unwrap()),
              "check" => {
@@ -1728,7 +1733,7 @@ index a52d6e6..0f332eb 100644
              }
              "resolve" => {
                  let cat = catalog_cached(&app).await;
-@@ -2597,7 +2954,7 @@ mod tests {
+@@ -2597,7 +2959,7 @@ mod tests {
          state.save().unwrap();
          let app = make_app_with_worker_token(Some("native-worker-token".into()));
          prime_catalog_cache();
@@ -1737,7 +1742,7 @@ index a52d6e6..0f332eb 100644
          let removed = dispatch_headless(app.clone(), HeadlessRequest {
              command: "remove_package".into(), args: serde_json::json!({"key": "github:local/fixture"}),
          }).await.unwrap();
-@@ -2612,7 +2969,7 @@ mod tests {
+@@ -2612,7 +2974,7 @@ mod tests {
          assert!(!addons.join("Fixture").exists());
          drop(app);
          let local = make_app();
@@ -1746,7 +1751,7 @@ index a52d6e6..0f332eb 100644
          tokio::time::sleep(std::time::Duration::from_millis(150)).await;
          assert!(install::pending_trash(&addons).is_empty());
          std::fs::create_dir_all(addons.join("Fixture")).unwrap();
-@@ -2663,7 +3020,7 @@ mod tests {
+@@ -2663,7 +3025,7 @@ mod tests {
          std::env::set_var("ADDONFORGE_STATE_DIR", root.join("state"));
          let app = make_app();
          prime_catalog_cache();
@@ -1755,7 +1760,7 @@ index a52d6e6..0f332eb 100644
          let clients = [
              ("_retail_", "wow", 12, 1, 5, "Mainline"),
              ("_classic_era_", "wow_classic_era", 1, 15, 9, "Classic"),
-@@ -2745,7 +3102,7 @@ mod tests {
+@@ -2745,7 +3107,7 @@ mod tests {
          std::env::set_var("ADDONFORGE_STATE_DIR", root.join("state"));
          let app = make_app();
          prime_catalog_cache();
@@ -1764,7 +1769,7 @@ index a52d6e6..0f332eb 100644
          let channels = [
              ("_retail_", "wow", 12, 1, 5), ("_classic_era_", "wow_classic_era", 1, 15, 9),
              ("_anniversary_", "wow_anniversary", 2, 5, 6), ("_classic_", "wow_classic", 5, 5, 4),
-@@ -3111,12 +3468,13 @@ mod tests {
+@@ -3111,12 +3473,13 @@ mod tests {
              let mut st = app.state.blocking_lock();
              st.install_path = Some(product.to_string_lossy().to_string());
          }
@@ -1781,7 +1786,7 @@ index a52d6e6..0f332eb 100644
          );
  
          let zip_path = root.join("fixture.zip");
-@@ -3161,6 +3519,92 @@ mod tests {
+@@ -3161,6 +3524,92 @@ mod tests {
          let _ = std::fs::remove_dir_all(root);
      }
  
@@ -1874,7 +1879,7 @@ index a52d6e6..0f332eb 100644
      #[test]
      fn headless_http_requires_the_exact_bearer_token() {
          let token = "0123456789abcdef0123456789abcdef";
-@@ -3193,12 +3637,12 @@ mod tests {
+@@ -3193,12 +3642,12 @@ mod tests {
          runtime.block_on(async {
              let _environment = STATE_ENV.lock().await;
              let app = make_app();

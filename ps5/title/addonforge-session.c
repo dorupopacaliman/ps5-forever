@@ -553,7 +553,10 @@ static void *session_worker(void *unused)
         {
             session.changing = 1;
             /* The lists are read again after it, but nothing else asks for the newer catalogue. */
-            if (request.command != FOREVER_MENU_COMMAND_ADDONS_INSPECT_ZIP)
+            if (request.command == FOREVER_MENU_COMMAND_ADDONS_OPEN ||
+                request.command == FOREVER_MENU_COMMAND_ADDONS_REFRESH)
+                session.load = 0;
+            else if (request.command != FOREVER_MENU_COMMAND_ADDONS_INSPECT_ZIP)
                 session.load &= LOAD_NEWER_CATALOG;
         }
         pthread_mutex_unlock(&session.lock);

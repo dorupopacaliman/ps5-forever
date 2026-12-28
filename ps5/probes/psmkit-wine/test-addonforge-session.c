@@ -458,6 +458,19 @@ int main(void)
     assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REMOVE, 0, "cat:a"));
     atomic_store(&hold, 0);
     UNTIL(strstr(requests, "remove_package;" RELOADED "catalog_refresh;"));
+
+    /* But another WoW that cannot be selected does drop it: it was for the one before. */
+    LOCKED(snprintf(held, sizeof(held), "check_updates"));
+    atomic_store(&hold, 1);
+    LOCKED(requests[0] = 0);
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REFRESH, 0, NULL));
+    UNTIL(strstr(requests, "check_updates"));
+    LOCKED(channel_error = 1; requests[0] = 0);
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REFRESH, 1, NULL));
+    atomic_store(&hold, 0);
+    UNTIL(strstr(requests, "list_archives"));
+    usleep(100000);
+    LOCKED(assert(!strcmp(requests, "set_install_path;list_archives;")));
     puts("addonforge session: PASS (loading order, interruption, changes, channels, reopening)");
     return 0;
 }

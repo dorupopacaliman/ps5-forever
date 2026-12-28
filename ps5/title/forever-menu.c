@@ -328,6 +328,9 @@ static void forget_lists(struct forever_menu_state *menu)
 
 static const char *no_updates(const struct forever_menu_state *menu)
 {
+    /* The list itself could not be read. */
+    if (menu->addon_lists[FOREVER_ADDON_INSTALLED].notice[0])
+        return menu->addon_lists[FOREVER_ADDON_INSTALLED].notice;
     for (size_t i = 0; i < menu->addon_lists[FOREVER_ADDON_INSTALLED].count; i++)
         if (menu->addon_installed_rows[i].check_failed)
             return "No updates found, but some addons could not be checked.";
