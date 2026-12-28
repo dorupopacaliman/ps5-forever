@@ -446,7 +446,7 @@ index f568251..3fd1169 100644
  impl Flavor {
      pub fn id(self) -> &'static str {
 diff --git a/src-tauri/src/install.rs b/src-tauri/src/install.rs
-index 880e4f0..184d5ee 100644
+index 880e4f0..db9d4e6 100644
 --- a/src-tauri/src/install.rs
 +++ b/src-tauri/src/install.rs
 @@ -439,7 +439,7 @@ pub fn place_timed_with_progress(
@@ -482,6 +482,31 @@ index 880e4f0..184d5ee 100644
          assert!(trash.join("Removed").is_dir());
          start_trash_cleanup(vec![trash.clone()], std::sync::Arc::new(
              std::sync::atomic::AtomicUsize::new(0))).join().unwrap();
+@@ -1028,9 +1028,10 @@ mod tests {
+ 
+     #[tokio::test]
+     async fn issue5_audio_download_progress_outlives_metadata_deadline() {
+-        let timeout = std::time::Duration::from_millis(200);
++        // Wide enough for a first request in an emulated build container.
++        let timeout = std::time::Duration::from_millis(1500);
+         let payload = audio_zip();
+-        let (url, server) = audio_download_server(payload.clone(), std::time::Duration::from_millis(80));
++        let (url, server) = audio_download_server(payload.clone(), std::time::Duration::from_millis(500));
+         let root = std::env::temp_dir().join(format!("af-audio-progress-{}", unique()));
+         let mut received = Vec::new();
+         let result = download_with_progress(&download_client(timeout), &url, &root, "SpokenQuestsAudioAll-2.4.0.zip",
+@@ -1048,9 +1049,9 @@ mod tests {
+ 
+     #[tokio::test]
+     async fn issue5_audio_download_idle_deadline_still_cleans_partial_archive() {
+-        let (url, server) = audio_download_server(audio_zip(), std::time::Duration::from_millis(200));
++        let (url, server) = audio_download_server(audio_zip(), std::time::Duration::from_millis(3000));
+         let root = std::env::temp_dir().join(format!("af-audio-idle-{}", unique()));
+-        let error = download_with_progress(&download_client(std::time::Duration::from_millis(50)),
++        let error = download_with_progress(&download_client(std::time::Duration::from_millis(1000)),
+             &url, &root, "SpokenQuestsAudioAll-2.4.0.zip", |_, _| {}).await.unwrap_err();
+         server.join().unwrap();
+         let message = error.to_string();
 diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
 index a52d6e6..0fc75ed 100644
 --- a/src-tauri/src/lib.rs
