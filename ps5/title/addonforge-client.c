@@ -496,27 +496,6 @@ static unsigned long long json_u64(const char *begin, const char *end, const cha
     return value;
 }
 
-static int object_end(const char *begin, const char *end, const char **after);
-
-static int json_array_any_bool(const char *begin, const char *end,
-                               const char *array_name, const char *member_name)
-{
-    const char *at = json_value(begin, end, array_name);
-    if (!at || at >= end || *at++ != '[') return 0;
-    for (;;)
-    {
-        const char *after;
-        json_space(&at, end);
-        if (at >= end || *at == ']') return 0;
-        if (!object_end(at, end, &after)) return 0;
-        if (json_bool(at, after, member_name)) return 1;
-        at = after;
-        json_space(&at, end);
-        if (at < end && *at == ']') return 0;
-        if (at >= end || *at++ != ',') return 0;
-    }
-}
-
 static int json_present(const char *begin, const char *end, const char *key)
 {
     const char *at = json_value(begin, end, key);
@@ -550,7 +529,7 @@ static void copy_date(char *output, size_t size, const char *input)
 static int parse_row(enum forever_addon_tab tab, const char *begin, const char *end,
                      struct forever_addon_row *row)
 {
-    char id[FOREVER_ADDON_KEY_BYTES] = {0}, updated[64] = {0}, raw_status[48] = {0};
+    char updated[64] = {0}, raw_status[48] = {0};
     char source_kind[24] = {0}, source_id[FOREVER_ADDON_SOURCE_BYTES] = {0};
     char update_note[FOREVER_ADDON_DETAIL_BYTES] = {0};
     const char *source_object, *source_end;
@@ -627,14 +606,6 @@ static int parse_row(enum forever_addon_tab tab, const char *begin, const char *
                  wago_only ? "Wago key required" :
                  row->downloads ? "available" : "catalogue");
     }
-    else if (tab == FOREVER_ADDON_STARTER_PACKS)
-    {
-        if (!json_string(begin, end, "id", id, sizeof(id))) return 0;
-        snprintf(row->key, sizeof(row->key), "starter:%s", id);
-        row->installable = json_array_any_bool(begin, end, "addons", "installable");
-        snprintf(row->source, sizeof(row->source), "Starter pack");
-        snprintf(row->status, sizeof(row->status), "%s", row->installable ? "ready" : "unavailable");
-    }
     else
     {
         json_string(begin, end, "status", raw_status, sizeof(raw_status));
@@ -682,7 +653,10 @@ void addonforge_plain_error(const char *technical, char *plain, size_t size)
 {
     if (!size) return;
     if (!technical) technical = "";
-    if (strstr(technical, "timed out") || strstr(technical, "timeout") ||
+    /* What was done before it failed is the more important part. */
+    if (!strncmp(technical, "Only installed ", 15) || !strncmp(technical, "Updated ", 8))
+        snprintf(plain, size, "%s", technical);
+    else if (strstr(technical, "timed out") || strstr(technical, "timeout") ||
              strstr(technical, "ETIMEDOUT"))
         snprintf(plain, size, "The addon service did not answer in time.");
     else if (strstr(technical, "No WoW install") || strstr(technical, "install selected"))
@@ -746,7 +720,7 @@ int addonforge_parse_snapshot(enum forever_addon_tab tab, const char *response,
         !(result = json_value(response, end, "result")) || result >= end) return -EPROTO;
     memset(snapshot, 0, offsetof(struct forever_addon_snapshot, rows));
     snapshot->tab = tab;
-    if (tab == FOREVER_ADDON_FIND || tab == FOREVER_ADDON_STARTER_PACKS)
+    if (tab == FOREVER_ADDON_FIND)
     {
         const char *view_end;
         if (*result != '{' || !object_end(result, end, &view_end) ||

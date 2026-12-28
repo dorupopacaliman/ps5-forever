@@ -136,7 +136,6 @@ static struct forever_addon_row *tab_rows(struct forever_menu_state *menu, enum 
     switch (tab)
     {
     case FOREVER_ADDON_FIND: *capacity = FOREVER_ADDON_ROWS; return menu->addon_catalog_rows;
-    case FOREVER_ADDON_STARTER_PACKS: *capacity = FOREVER_ADDON_PACK_ROWS; return menu->addon_pack_rows;
     case FOREVER_ADDON_ZIPS: *capacity = FOREVER_ADDON_ZIP_ROWS; return menu->addon_zip_rows;
     default: *capacity = FOREVER_ADDON_INSTALLED_ROWS; return menu->addon_installed_rows;
     }
@@ -387,8 +386,7 @@ struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
             return none();
         }
         addon_working(menu, command == FOREVER_MENU_COMMAND_ADDONS_REMOVE ? "Removing addon..." :
-                      command == FOREVER_MENU_COMMAND_ADDONS_INSTALL_ZIP ? "Installing from ZIP..." :
-                      "Installing starter pack...");
+                      "Installing from ZIP...");
         return addon_result(menu, command, menu->addon_confirm.key);
     }
     if (question)
@@ -441,10 +439,6 @@ struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
             copy_status(menu, row->status[0] ? row->status :
                         "This catalogue entry cannot be installed here.");
             return none();
-        }
-        else if (menu->addon_tab == FOREVER_ADDON_STARTER_PACKS && row->installable)
-        {
-            ask(menu, FOREVER_MENU_COMMAND_ADDONS_INSTALL_PACK, row);
         }
         else if (menu->addon_tab == FOREVER_ADDON_ZIPS)
         {
@@ -619,6 +613,9 @@ void forever_menu_addon_snapshot(
     tab = list_of(snapshot->tab);
     rows = tab_rows(menu, tab, &capacity);
     menu->addon_lists[tab].loaded = 1;
+    /* Nothing may be done on the word of an earlier run. */
+    if (snapshot->failed && menu->addon_lists[tab].saved) menu->addon_lists[tab].count = 0;
+    menu->addon_lists[tab].saved = snapshot->saved;
     if (snapshot->failed)
     {
         /* What is shown is still the best known. */
@@ -1061,7 +1058,7 @@ static void append(struct text_writer *writer, const char *format, ...)
 
 static const char *addon_tab_name(enum forever_addon_tab tab)
 {
-    static const char *const names[] = {"Installed", "Updates", "Find", "Starter packs", "ZIP files"};
+    static const char *const names[] = {"Installed", "Updates", "Find", "ZIP files"};
     return (unsigned)tab < FOREVER_ADDON_TAB_COUNT ? names[tab] : "Installed";
 }
 
@@ -1268,11 +1265,10 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
                  "\n"
                  "%s Cancel\n"
                  "%s %s\n",
-                 removing ? "Remove addon" : zip ? "Install from ZIP" : "Install starter pack",
+                 removing ? "Remove addon" : "Install from ZIP",
                  menu->addon_confirm.name, zip && menu->addon_zip.version[0] ? " " : "",
                  zip ? menu->addon_zip.version : "",
-                 zip ? menu->addon_zip.note : removing ? stays :
-                 "Installs every addon of this pack.",
+                 zip ? menu->addon_zip.note : stays,
                  /* Always as many lines, which are clicked by their number. */
                  zip ? "File: " : "Changes load the next time WoW starts, or type",
                  zip ? strchr(menu->addon_confirm.key, '|') + 1 : "",

@@ -7,7 +7,6 @@
 #define FOREVER_MENU_STATUS_BYTES 256
 #define FOREVER_ADDON_ROWS 4096
 #define FOREVER_ADDON_INSTALLED_ROWS 1024
-#define FOREVER_ADDON_PACK_ROWS 64
 #define FOREVER_ADDON_ZIP_ROWS 256
 #define FOREVER_ADDON_VIEW_ROWS (FOREVER_ADDON_ROWS + 2)
 #define FOREVER_ADDON_KEY_BYTES 320 /* a ZIP's fingerprint and file name */
@@ -89,7 +88,6 @@ enum forever_menu_command
     FOREVER_MENU_COMMAND_ADDONS_UPDATE,
     FOREVER_MENU_COMMAND_ADDONS_UPDATE_ALL,
     FOREVER_MENU_COMMAND_ADDONS_REMOVE,
-    FOREVER_MENU_COMMAND_ADDONS_INSTALL_PACK,
     FOREVER_MENU_COMMAND_ADDONS_INSTALL_GITHUB,
     FOREVER_MENU_COMMAND_ADDONS_SEARCH_IME,
     FOREVER_MENU_COMMAND_ADDONS_LIST_ZIPS,
@@ -123,7 +121,6 @@ enum forever_addon_tab
     FOREVER_ADDON_INSTALLED,
     FOREVER_ADDON_UPDATES,
     FOREVER_ADDON_FIND,
-    FOREVER_ADDON_STARTER_PACKS,
     FOREVER_ADDON_ZIPS,
     FOREVER_ADDON_TAB_COUNT,
 };
@@ -174,6 +171,7 @@ struct forever_addon_snapshot
     enum forever_addon_tab tab;
     int failed;  /* there is no list; `message` and `notice` say why */
     int partial; /* what the user asked for has not finished with this list */
+    int saved;   /* of the last run: to look at until there is a real one */
     unsigned epoch; /* the service's, to recognise an answer that came too late */
     unsigned channel;
     enum forever_wago_key_status wago_status;
@@ -243,11 +241,11 @@ struct forever_menu_state
     {
         size_t count;
         int loaded;
+        int saved;
         char notice[FOREVER_MENU_STATUS_BYTES];
     } addon_lists[FOREVER_ADDON_TAB_COUNT];
     struct forever_addon_row addon_installed_rows[FOREVER_ADDON_INSTALLED_ROWS];
     struct forever_addon_row addon_catalog_rows[FOREVER_ADDON_ROWS];
-    struct forever_addon_row addon_pack_rows[FOREVER_ADDON_PACK_ROWS];
     struct forever_addon_row addon_zip_rows[FOREVER_ADDON_ZIP_ROWS];
     struct forever_addon_row addon_search_row, addon_github_row;
     unsigned short addon_order[FOREVER_ADDON_ROWS]; /* the catalogue as sorted */

@@ -2458,6 +2458,7 @@ static int forever_addons_init(void)
         .snapshot = title_desktop_addons_snapshot,
         .zip = title_desktop_addons_zip,
         .progress = title_desktop_addons_progress,
+        .saved = PW_RUNTIME_PREFIX "/drive_c/Forever/Addons/installed.json",
     };
     int error = forever_addons_control_secret_init();
     return error ? error : addonforge_session_init(&host);

@@ -754,7 +754,7 @@ Classic Era failure is not established.
   to the bundled GitHub snapshot or the curated starter pointers.
   Secondary compatibility filters require current 12.x/5.5.x/2.5.x/1.15.x/
   1.60.x families, not obsolete Retail or original-MoP builds.
-  Starter packs use verified author GitHub releases (BetterBags, BagSync,
+  Starter packs are no longer in the menu (the pinned core still has them). They used verified author GitHub releases (BetterBags, BagSync,
   ImproveAny, MinimapButtonButton, XanChat and Immersion), plus ElvUI from
   Tukui for Retail/MoP/Anniversary/Era. They need no Wago key. CurseForge is
   still information-only; no CurseForge download path is introduced.

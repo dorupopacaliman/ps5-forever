@@ -39,7 +39,6 @@ static const char *answer(const char *command, const char *request)
         return catalogue++ ? "{\"notice\":\"\",\"rows\":[{\"key\":\"cat:b\",\"name\":\"Beta\",\"github\":\"o/b\"},"
             "{\"key\":\"cat:c\",\"name\":\"Gamma\",\"github\":\"o/c\"}]}" :
             "{\"notice\":\"\",\"rows\":[{\"key\":\"cat:b\",\"name\":\"Beta\",\"github\":\"o/b\"}]}";
-    if (!strcmp(command, "bundles")) return "{\"notice\":\"No packs.\",\"rows\":[]}";
     if (!strcmp(command, "list_archives")) return "[{\"name\":\"x y.zip\",\"size\":1500000,\"modified\":1}]";
     if (!strcmp(command, "catalog_refresh")) return unchanged ? "{\"changed\":false}" : "{\"changed\":true}";
     if (!strcmp(command, "inspect_archive"))
@@ -212,6 +211,24 @@ static void close_page(void)
     assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_CLOSE, 0, NULL));
 }
 
+static char saved[] = "/tmp/forever-addons-saved-XXXXXX";
+
+static void write_saved(const char *text)
+{
+    FILE *file = fopen(saved, "wb");
+    assert(file && fputs(text, file) >= 0 && !fclose(file));
+}
+
+static int saved_has(const char *text)
+{
+    char content[4096];
+    FILE *file = fopen(saved, "rb");
+    assert(file);
+    content[fread(content, 1, sizeof(content) - 1, file)] = 0;
+    fclose(file);
+    return strstr(content, text) != NULL;
+}
+
 static struct forever_menu_result button(enum forever_addon_button which)
 {
     struct forever_menu_result result;
@@ -226,9 +243,9 @@ static struct forever_menu_result cross(void)
     return result;
 }
 
-#define ALL_LOADED "set_install_path;scan;catalog_list;bundles;list_archives;check_updates;" \
-    "catalog_refresh;catalog_list;bundles;check_updates;"
-#define RELOADED "scan;catalog_list;bundles;list_archives;check_updates;"
+#define ALL_LOADED "set_install_path;scan;catalog_list;list_archives;check_updates;" \
+    "catalog_refresh;catalog_list;check_updates;"
+#define RELOADED "scan;catalog_list;list_archives;check_updates;"
 
 int main(void)
 {
@@ -240,29 +257,38 @@ int main(void)
     assert(!pthread_create(&thread, NULL, serve, NULL));
     while (!atomic_load(&port_ready)) usleep(1000);
     host.port = port;
+    assert(!close(mkstemp(saved)));
+    host.saved = saved;
     forever_menu_init(&menu);
     assert(addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_OPEN, 0, NULL) == -ENOTSUP);
     assert(!addonforge_session_init(&host));
     assert(addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_UPDATE_ALL, 0, NULL) == -ESRCH);
 
-    /* Opening shows what is installed before the updates are known, then the rest. */
-    LOCKED(snprintf(held, sizeof(held), "check_updates"));
+    /* Opening shows what is installed before the updates are known, then the rest.
+     * Until the service answers it is the list of the last run, to look at only. */
+    LOCKED(snprintf(held, sizeof(held), "set_install_path"));
     atomic_store(&hold, 1);
+    write_saved("C:\\WoW\\_retail_\n{\"ok\":true,\"result\":[{\"key\":\"cat:old\",\"name\":\"Old\",\"status\":\"ok\"}]}");
     open_page();
+    UNTIL(menu.addon_count == 1);
+    LOCKED(assert(menu.addon_loading && !strcmp(menu.addon_installed_rows[0].key, "cat:old")));
+    assert(button(FOREVER_ADDON_R3).command == FOREVER_MENU_COMMAND_NONE);
+    LOCKED(assert(menu.page == FOREVER_MENU_ADDON_PAGE); snprintf(held, sizeof(held), "check_updates"));
     UNTIL(strstr(requests, "check_updates"));
     LOCKED(
         assert(!menu.addon_loading && menu.addon_count == 1);
         assert(menu.addon_installed_rows[0].checking);
         assert(menu.addon_lists[FOREVER_ADDON_FIND].count == 1));
     /* A tab change asks for nothing, and the ZIP tab looks again at once. */
-    assert(!apply(button(FOREVER_ADDON_RIGHT)) && !apply(button(FOREVER_ADDON_RIGHT)) &&
-           !apply(button(FOREVER_ADDON_RIGHT)));
+    assert(!apply(button(FOREVER_ADDON_RIGHT)) && !apply(button(FOREVER_ADDON_RIGHT)));
     result = button(FOREVER_ADDON_RIGHT);
     assert(result.command == FOREVER_MENU_COMMAND_ADDONS_LIST_ZIPS && !apply(result));
     UNTIL(strstr(requests, "check_updates;list_archives;check_updates;"));
     atomic_store(&hold, 0);
-    UNTIL(strstr(requests, "catalog_refresh;catalog_list;bundles;check_updates;"));
+    UNTIL(strstr(requests, "catalog_refresh;catalog_list;check_updates;"));
     UNTIL(menu.addon_installed_rows[0].update_available);
+    UNTIL(saved_has("\"status\":\"update\""));
+    assert(saved_has("C:\\WoW\\_retail_\n") && !saved_has("cat:old"));
     UNTIL(menu.addon_lists[FOREVER_ADDON_FIND].count == 2); /* the newer catalogue */
 
     /* ZIP: details first, then exactly that file; the tab stays usable. */
@@ -283,7 +309,7 @@ int main(void)
     atomic_store(&hold, 0);
     UNTIL(!menu.addon_loading);
     LOCKED(assert(!strcmp(menu.status, "Installed Xylo from x y.zip.")));
-    UNTIL(strstr(requests, "bundles;list_archives;check_updates;"));
+    UNTIL(strstr(requests, "catalog_list;list_archives;check_updates;"));
 
     /* A refused change says why, and the lists are read again. */
     LOCKED(fail_change = 1; requests[0] = 0; menu.addon_loading = 1);
@@ -375,7 +401,7 @@ int main(void)
     UNTIL(strstr(requests, "list_archives;scan;"));
     LOCKED(assert(menu.addon_loading));
     atomic_store(&hold, 0);
-    UNTIL(!menu.addon_loading && strstr(requests, "catalog_refresh;catalog_list;bundles;check_updates;"));
+    UNTIL(!menu.addon_loading && strstr(requests, "catalog_refresh;catalog_list;check_updates;"));
 
     /* An interrupted catalogue refresh is followed by a new list in any case. */
     LOCKED(snprintf(held, sizeof(held), "catalog_refresh"));
@@ -386,7 +412,7 @@ int main(void)
     LOCKED(unchanged = 1);
     assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_LIST_ZIPS, 0, NULL));
     atomic_store(&hold, 0);
-    UNTIL(strstr(requests, "list_archives;catalog_refresh;catalog_list;bundles;check_updates;"));
+    UNTIL(strstr(requests, "list_archives;catalog_refresh;catalog_list;check_updates;"));
     LOCKED(unchanged = 0);
 
     /* A change accepted during a list is made although the page closes. */
@@ -447,7 +473,7 @@ int main(void)
     atomic_store(&hold, 0);
     UNTIL(!menu.addon_loading);
     LOCKED(assert(menu.addon_count == 1));
-    UNTIL(strstr(requests, "catalog_refresh;catalog_list;bundles;check_updates;"));
+    UNTIL(strstr(requests, "catalog_refresh;catalog_list;check_updates;"));
 
     /* A change before the newer catalogue was asked for does not lose it. */
     LOCKED(snprintf(held, sizeof(held), "check_updates"));
@@ -457,7 +483,7 @@ int main(void)
     UNTIL(strstr(requests, "check_updates"));
     assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REMOVE, 0, "12ab|cat:a"));
     atomic_store(&hold, 0);
-    UNTIL(strstr(requests, "remove_package;" RELOADED "catalog_refresh;catalog_list;bundles;check_updates;"));
+    UNTIL(strstr(requests, "remove_package;" RELOADED "catalog_refresh;catalog_list;check_updates;"));
 
     /* But another WoW that cannot be selected does drop it: it was for the one before. */
     LOCKED(snprintf(held, sizeof(held), "check_updates"));
@@ -471,6 +497,7 @@ int main(void)
     UNTIL(strstr(requests, "list_archives"));
     usleep(100000);
     LOCKED(assert(!strcmp(requests, "set_install_path;list_archives;")));
+    unlink(saved);
     puts("addonforge session: PASS (loading order, interruption, changes, channels, reopening)");
     return 0;
 }

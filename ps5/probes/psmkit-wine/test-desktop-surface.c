@@ -635,14 +635,12 @@ static void test_menu_overlay(void)
     assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_ADDONS_OPEN);
     for (int tab = 0; tab < FOREVER_ADDON_TAB_COUNT; tab++)
     {
-        static const char *const names[] = {"installed", "updates", "find", "starter-packs", "zip-files"};
+        static const char *const names[] = {"installed", "updates", "find", "zip-files"};
         memset(&snapshot, 0, sizeof(snapshot));
         snapshot.tab = (enum forever_addon_tab)tab;
         snapshot.count = 1;
-        snprintf(snapshot.rows[0].key, sizeof(snapshot.rows[0].key), "%s",
-                 tab == FOREVER_ADDON_STARTER_PACKS ? "starter:essentials" : "cat:fixture");
-        snprintf(snapshot.rows[0].name, sizeof(snapshot.rows[0].name), "%s",
-                 tab == FOREVER_ADDON_STARTER_PACKS ? "Forever Essentials" : "Fixture Addon");
+        snprintf(snapshot.rows[0].key, sizeof(snapshot.rows[0].key), "cat:fixture");
+        snprintf(snapshot.rows[0].name, sizeof(snapshot.rows[0].name), "Fixture Addon");
         snprintf(snapshot.rows[0].status, sizeof(snapshot.rows[0].status), "%s",
                  tab == FOREVER_ADDON_UPDATES ? "update available" : "up to date");
         snprintf(snapshot.rows[0].description, sizeof(snapshot.rows[0].description),

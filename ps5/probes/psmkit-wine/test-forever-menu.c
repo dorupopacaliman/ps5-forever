@@ -1440,29 +1440,6 @@ static void test_state_machine(void)
     snapshot.failed = 0;
     snapshot.message[0] = 0;
 
-    assert(forever_menu_addon_button(&menu, FOREVER_ADDON_RIGHT).command == FOREVER_MENU_COMMAND_NONE);
-    assert(menu.addon_tab == FOREVER_ADDON_STARTER_PACKS);
-    snapshot.tab = FOREVER_ADDON_STARTER_PACKS;
-    add_row(&snapshot, "starter:essentials", "Forever Essentials", "");
-    forever_menu_addon_snapshot(&menu, &snapshot);
-    result = forever_menu_select(&menu);
-    assert(result.command == FOREVER_MENU_COMMAND_NONE);
-    assert(menu.page == FOREVER_MENU_ADDON_CONFIRM && !menu.confirmation_selected);
-    /* The question keeps its subject when the list below it changes. */
-    snapshot.count = 0;
-    add_row(&snapshot, "starter:other", "Other", "");
-    forever_menu_addon_snapshot(&menu, &snapshot);
-    forever_menu_render(&menu, text, sizeof(text));
-    assert(strstr(text, "Forever Essentials") && !strstr(text, "Other"));
-    forever_menu_move(&menu, 1);
-    result = forever_menu_select(&menu);
-    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_INSTALL_PACK);
-    assert(!strcmp(result.key, "starter:essentials"));
-    menu.addon_loading = 0;
-    forever_menu_select(&menu);
-    result = forever_menu_select(&menu); /* Cancel */
-    assert(result.command == FOREVER_MENU_COMMAND_NONE && menu.page == FOREVER_MENU_ADDON_PAGE);
-
     /* ZIP files: looked for again on every visit, asked about, then installed. */
     result = forever_menu_addon_button(&menu, FOREVER_ADDON_RIGHT);
     assert(result.command == FOREVER_MENU_COMMAND_ADDONS_LIST_ZIPS && menu.addon_tab == FOREVER_ADDON_ZIPS);
@@ -1530,8 +1507,38 @@ static void test_state_machine(void)
     assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_NONE);
     forever_menu_addon_button(&menu, FOREVER_ADDON_R3);
     forever_menu_move(&menu, 1);
+    /* The question keeps its subject when the list below it changes. */
+    static struct forever_addon_row before[FOREVER_ADDON_INSTALLED_ROWS];
+    memcpy(before, menu.addon_installed_rows, sizeof(before));
+    for (size_t i = 0; i < menu.addon_lists[FOREVER_ADDON_INSTALLED].count; i++)
+        strcpy(menu.addon_installed_rows[i].key, "cat:other");
     result = forever_menu_select(&menu);
+    memcpy(menu.addon_installed_rows, before, sizeof(before));
     assert(result.command == FOREVER_MENU_COMMAND_ADDONS_REMOVE && !strcmp(result.key, "12ab|cat:beta"));
+
+    /* A list of the last run is gone when the first real one cannot be read. */
+    {
+        static struct forever_addon_snapshot old, failed;
+        static struct forever_menu_state copy;
+        copy = menu;
+        old.tab = failed.tab = FOREVER_ADDON_INSTALLED;
+        old.partial = old.saved = 1;
+        add_row(&old, "cat:old", "Old", "")->update_available = 1;
+        copy.addon_loading = 1;
+        copy.page = FOREVER_MENU_ADDON_PAGE;
+        forever_menu_addon_snapshot(&copy, &old);
+        assert(copy.addon_count == 1 && copy.addon_loading);
+        assert(forever_menu_addon_button(&copy, FOREVER_ADDON_SQUARE).command == FOREVER_MENU_COMMAND_NONE);
+        failed.failed = 1;
+        forever_menu_addon_snapshot(&copy, &failed);
+        assert(!copy.addon_loading && !copy.addon_count);
+        assert(forever_menu_addon_button(&copy, FOREVER_ADDON_SQUARE).command == FOREVER_MENU_COMMAND_NONE);
+        /* But a real one stays when a later check fails. */
+        old.partial = old.saved = 0;
+        forever_menu_addon_snapshot(&copy, &old);
+        forever_menu_addon_snapshot(&copy, &failed);
+        assert(copy.addon_count == 1);
+    }
 
     /* Another WoW: the old lists go at once, a late one of the old WoW is not kept. */
     menu.addon_loading = 0;

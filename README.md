@@ -126,8 +126,7 @@ desktop. Click it to bring Battle.net back.
 ### Addons
 
 Open **Addons** before pressing Play. **L1/R1** pick the WoW version,
-**Left/Right** switch between Installed, Updates, Find, Starter packs and ZIP
-files. **Cross** opens or installs, **Square** updates, **Triangle** updates
+**Left/Right** switch between Installed, Updates, Find and ZIP files. **Cross** opens or installs, **Square** updates, **Triangle** updates
 all, **R3** removes. Changes load the next time WoW starts, or after `/reload`.
 
 **Find:** the first row is for searching and for adding from GitHub. Type part

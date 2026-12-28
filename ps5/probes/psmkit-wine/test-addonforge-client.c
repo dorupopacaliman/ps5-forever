@@ -215,21 +215,10 @@ static void test_installed_statuses_and_plain_errors(void)
     assert(!strcmp(snapshot.rows[0].status, "check failed"));
     assert(!strcmp(snapshot.rows[0].description,
                    "GitHub API returned 429 rate limit"));
-    static const char real_bundle[] =
-        "{\"ok\":true,\"result\":{\"notice\":\"\",\"rows\":[{\"addons\":[{\"desc\":\"Bags\","
-        "\"forever\":true,\"id\":\"betterbags\",\"installable\":true,"
-        "\"installed\":false,\"name\":\"BetterBags\",\"needs_key\":false}],"
-        "\"desc\":\"A balanced starter selection\",\"id\":\"good-start\","
-        "\"name\":\"A good start\",\"note\":\"Pick one boss mod\"}]}}";
-    assert(!addonforge_parse_snapshot(FOREVER_ADDON_STARTER_PACKS, real_bundle, &snapshot,
-                                     error, sizeof(error)));
-    assert(snapshot.count == 1);
-    assert(!strcmp(snapshot.rows[0].key, "starter:good-start"));
-    assert(!strcmp(snapshot.rows[0].name, "A good start"));
-    assert(snapshot.rows[0].installable);
-
     addonforge_plain_error("GitHub API returned 429 rate limit", error, sizeof(error));
     assert(!strcmp(error, "GitHub API returned 429 rate limit"));
+    addonforge_plain_error("Only installed Big. Big: A: connect timed out", error, sizeof(error));
+    assert(!strncmp(error, "Only installed Big. ", 20));
     addonforge_plain_error("connect timed out", error, sizeof(error));
     assert(!strcmp(error, "The addon service did not answer in time."));
 }

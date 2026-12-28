@@ -1,6 +1,7 @@
 #include "addonforge-session.h"
 #include "addonforge-client.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -19,12 +20,11 @@ enum
     LOAD_ZIPS_NOW = 1 << 0,
     LOAD_INSTALLED = 1 << 1,
     LOAD_CATALOG = 1 << 2,
-    LOAD_PACKS = 1 << 3,
-    LOAD_ZIPS = 1 << 4,
-    LOAD_UPDATES = 1 << 5,
-    LOAD_NEWER_CATALOG = 1 << 6,
-    LOAD_ALL = LOAD_INSTALLED | LOAD_CATALOG | LOAD_PACKS | LOAD_ZIPS | LOAD_UPDATES | LOAD_NEWER_CATALOG,
-    LOAD_AFTER_CHANGE = LOAD_INSTALLED | LOAD_CATALOG | LOAD_PACKS | LOAD_ZIPS | LOAD_UPDATES,
+    LOAD_ZIPS = 1 << 3,
+    LOAD_UPDATES = 1 << 4,
+    LOAD_NEWER_CATALOG = 1 << 5,
+    LOAD_ALL = LOAD_INSTALLED | LOAD_CATALOG | LOAD_ZIPS | LOAD_UPDATES | LOAD_NEWER_CATALOG,
+    LOAD_AFTER_CHANGE = LOAD_INSTALLED | LOAD_CATALOG | LOAD_ZIPS | LOAD_UPDATES,
 };
 
 struct request
@@ -117,11 +117,8 @@ static int ask(const char *command, const char *arguments, unsigned timeout_ms,
     return error ? error : addonforge_response_error(response, plain, plain_size);
 }
 
-/* The list in `snapshot`, or why there is none. What is installed ends the
- * page's waiting; the other lists only add to it. */
-static void publish(const char *failure)
+static void publish_as(const char *failure, int answers)
 {
-    int answers = loading && snapshot.tab == FOREVER_ADDON_INSTALLED;
     snapshot.epoch = seen;
     snapshot.partial = !answers;
     snapshot.channel = channel;
@@ -137,6 +134,13 @@ static void publish(const char *failure)
         loading = 0;
         result[0] = 0;
     }
+}
+
+/* The list in `snapshot`, or why there is none. What is installed ends the
+ * page's waiting; the other lists only add to it. */
+static void publish(const char *failure)
+{
+    publish_as(failure, loading && snapshot.tab == FOREVER_ADDON_INSTALLED);
 }
 
 static void publish_failure(enum forever_addon_tab tab, const char *failure)
@@ -259,11 +263,6 @@ static void change(const struct request *request)
         command = "install_github";
         error = addonforge_arguments(arguments, sizeof(arguments), "repo", key, NULL, NULL);
         break;
-    case FOREVER_MENU_COMMAND_ADDONS_INSTALL_PACK:
-        if (strncmp(key, "starter:", 8)) { error = -EINVAL; break; }
-        command = "install_bundle";
-        error = addonforge_arguments(arguments, sizeof(arguments), "id", key + 8, NULL, NULL);
-        break;
     case FOREVER_MENU_COMMAND_ADDONS_INSTALL_ZIP:
         command = "install_archive";
         error = agreed_arguments(key, "name", "fingerprint", arguments, sizeof(arguments));
@@ -344,8 +343,54 @@ static int select_channel(unsigned wanted)
     session.host.log("forever addons channel=%u result=%d detail=%.160s", channel, error, plain);
     publish_failure(FOREVER_ADDON_INSTALLED, plain);
     publish_failure(FOREVER_ADDON_FIND, plain);
-    publish_failure(FOREVER_ADDON_STARTER_PACKS, plain);
     return error;
+}
+
+/* The service's answer with what is installed, for the next start of the launcher. */
+static void save_installed(void)
+{
+    char partial[512];
+    FILE *file = NULL;
+    int bad, fd;
+    if (!session.host.saved) return;
+    snprintf(partial, sizeof(partial), "%s.new", session.host.saved);
+    unlink(partial);
+    if ((fd = open(partial, O_WRONLY | O_CREAT | O_EXCL, 0666)) < 0) return;
+    if (!(file = fdopen(fd, "wb")))
+    {
+        close(fd);
+        unlink(partial);
+        return;
+    }
+    bad = fprintf(file, "%s\n%s", channels[channel].path, response) < 0;
+    bad |= fclose(file) != 0;
+    if (bad || rename(partial, session.host.saved)) unlink(partial);
+}
+
+/* The page still waits for the service: nothing can be done to these rows yet. */
+static void show_saved(unsigned wanted)
+{
+    static int shown;
+    char plain[FOREVER_MENU_STATUS_BYTES];
+    char *list;
+    size_t size;
+    FILE *file;
+    /* Later openings still have their lists. */
+    if (shown || !session.host.saved || !channel_count) return;
+    shown = 1;
+    channel = wanted < channel_count ? wanted : 0;
+    if (!(file = fopen(session.host.saved, "rb"))) return;
+    size = fread(response, 1, sizeof(response) - 1, file);
+    fclose(file);
+    response[size] = 0;
+    if (!(list = strchr(response, '\n'))) return;
+    *list++ = 0;
+    if (strcmp(response, channels[channel].path) ||
+        addonforge_parse_snapshot(FOREVER_ADDON_INSTALLED, list, &snapshot, plain, sizeof(plain)) ||
+        !snapshot.count || !current()) return;
+    snapshot.saved = 1;
+    publish_as(NULL, 0);
+    session.host.log("forever addons saved rows=%zu", snapshot.count);
 }
 
 static int stop_services(void)
@@ -418,7 +463,11 @@ static unsigned open_channel(const struct request *request)
         wago_status = FOREVER_WAGO_NOT_SET;
         channel_count = 0;
         error = session.host.channels(channels, &channel_count);
-        if (!error) error = start_services();
+        if (!error)
+        {
+            show_saved(request->channel);
+            error = start_services();
+        }
     }
     if (error == -ECANCELED) return 0;
     if (error)
@@ -427,7 +476,6 @@ static unsigned open_channel(const struct request *request)
         snprintf(channel_failure, sizeof(channel_failure), "%s", plain);
         publish_failure(FOREVER_ADDON_INSTALLED, plain);
         publish_failure(FOREVER_ADDON_FIND, plain);
-        publish_failure(FOREVER_ADDON_STARTER_PACKS, plain);
         publish_failure(FOREVER_ADDON_ZIPS, plain);
         if (broken) close_broken();
         return 0;
@@ -448,7 +496,6 @@ static unsigned load(unsigned step)
         {LOAD_ZIPS_NOW, FOREVER_ADDON_ZIPS, "list_archives", "{}", 30000},
         {LOAD_INSTALLED, FOREVER_ADDON_INSTALLED, "scan", "{}", 60000},
         {LOAD_CATALOG, FOREVER_ADDON_FIND, "catalog_list", "{}", 60000},
-        {LOAD_PACKS, FOREVER_ADDON_STARTER_PACKS, "bundles", "{}", 60000},
         {LOAD_ZIPS, FOREVER_ADDON_ZIPS, "list_archives", "{}", 30000},
         {LOAD_UPDATES, FOREVER_ADDON_INSTALLED, "check_updates", "{}", 180000},
         {LOAD_NEWER_CATALOG, FOREVER_ADDON_FIND, "catalog_refresh", "{\"force\":false}", 120000},
@@ -475,7 +522,7 @@ static unsigned load(unsigned step)
     {
         /* What is shown stays right without it. */
         if (!error && (refresh_cut || addonforge_result_true(response, "changed")))
-            again = LOAD_CATALOG | LOAD_PACKS | LOAD_UPDATES;
+            again = LOAD_CATALOG | LOAD_UPDATES;
         if (!error) refresh_cut = 0;
     }
     else
@@ -487,7 +534,11 @@ static unsigned load(unsigned step)
             explain(error, plain, sizeof(plain));
             publish_failure(lists[i].tab, plain);
         }
-        else if (current()) publish(NULL);
+        else if (current())
+        {
+            publish(NULL);
+            if (lists[i].tab == FOREVER_ADDON_INSTALLED) save_installed();
+        }
     }
     session.host.log("forever addons load=%s result=%d rows=%zu ms=%lld", lists[i].command, error,
                      step == LOAD_NEWER_CATALOG ? 0 : snapshot.count, now_ms() - started);

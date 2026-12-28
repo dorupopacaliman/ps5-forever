@@ -21,6 +21,7 @@ struct addonforge_session_host
     void (*zip)(const struct forever_addon_zip *zip);
     void (*progress)(const char *text, unsigned epoch);
     unsigned short port; /* 0: the core's own */
+    const char *saved;   /* file: what was installed, shown while the service starts */
 };
 
 int addonforge_session_init(const struct addonforge_session_host *host);

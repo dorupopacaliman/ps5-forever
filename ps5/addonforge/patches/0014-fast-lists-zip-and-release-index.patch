@@ -671,7 +671,7 @@ index 880e4f0..8e068de 100644
          server.join().unwrap();
          let message = error.to_string();
 diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
-index a52d6e6..d802437 100644
+index a52d6e6..6d8ba1c 100644
 --- a/src-tauri/src/lib.rs
 +++ b/src-tauri/src/lib.rs
 @@ -6,24 +6,27 @@ mod flavor;
@@ -1333,7 +1333,7 @@ index a52d6e6..d802437 100644
      st.save().map_err(err)?;
      logi!(
          "installed {key} {} ({} folders)",
-@@ -871,79 +1152,79 @@ async fn install_local_archive(
+@@ -871,79 +1152,82 @@ async fn install_local_archive(
      record_install(app, key, src, version, placed.folders).await
  }
  
@@ -1381,14 +1381,17 @@ index a52d6e6..d802437 100644
 +    folders_out: &std::sync::Mutex<Vec<String>>, expected: &Expected,
 +) -> Result<(T, InstallTiming), String> {
 +    let addons = addons_dir(install);
-+    // The copy that is unpacked, not the file that was looked at.
-+    let confirmed = |copy: PathBuf| {
++    // `digest`: of the copy that is unpacked. Only the native worker can read its own.
++    let confirmed = |file: PathBuf, digest: Option<[u8; 32]>| {
 +        let wanted = match &origin { Origin::File { fingerprint, .. } => Some(fingerprint.clone()), _ => None };
 +        async move {
 +            let Some(wanted) = wanted else { return Ok(()) };
-+            let contents = tokio::task::spawn_blocking(move || zip_import::inspect(&copy, flavor))
-+                .await.map_err(err)?.map_err(err)?;
-+            if contents.fingerprint == wanted { Ok(()) } else { Err(ZIP_CHANGED.to_string()) }
++            let same = tokio::task::spawn_blocking(move || zip_import::confirmed(&file, flavor, &wanted, digest))
++                .await.map_err(err)?.map_err(|error| {
++                    loge!("confirm ZIP: {error:#}");
++                    format!("{error:#}")
++                })?;
++            if same { Ok(()) } else { Err(ZIP_CHANGED.to_string()) }
 +        }
      };
 -    let resolve_started = std::time::Instant::now();
@@ -1430,7 +1433,7 @@ index a52d6e6..d802437 100644
 +            Origin::File { path, .. } => native_worker::store_file(
 +                token, path.clone(), app.progress.clone()).await,
 +        }.map_err(failed("native archive"))?;
-+        confirmed(staged.path.clone()).await?;
++        if let Origin::File { path, .. } = &origin { confirmed(path.clone(), Some(staged.digest)).await?; }
          let download_ms = staged.timing.download_ms;
          let extracted = native_worker::extract(&mut staged, app.progress.clone())
              .await
@@ -1474,7 +1477,7 @@ index a52d6e6..d802437 100644
          let mut placed = plan.result;
          placed.broker_move_ms = move_ms as u128;
          logi!(
-@@ -956,75 +1237,207 @@ async fn install_from(
+@@ -956,75 +1240,207 @@ async fn install_from(
              staged.timing.sync_ms,
              placed.broker_move_ms,
          );
@@ -1525,7 +1528,7 @@ index a52d6e6..d802437 100644
 +                std::fs::create_dir_all(&tmp).map_err(err)?;
 +                let copy = tmp.join(format!("local-{}.zip", state::now_secs()));
 +                std::fs::copy(path, &copy).map_err(err)?;
-+                confirmed(copy.clone()).await?;
++                confirmed(copy.clone(), None).await?;
 +                copy
 +            }
 +        };
@@ -1723,7 +1726,7 @@ index a52d6e6..d802437 100644
          .into_iter()
          .find(|p| p.key == key)
          .ok_or_else(|| "Addon not found on disk any more".to_string())?;
-@@ -1032,8 +1445,10 @@ async fn update_package_impl(
+@@ -1032,8 +1448,10 @@ async fn update_package_impl(
          .source
          .clone()
          .ok_or_else(|| "This addon has no update source".to_string())?;
@@ -1736,7 +1739,7 @@ index a52d6e6..d802437 100644
      install_from(
          app,
          &key,
-@@ -1041,7 +1456,7 @@ async fn update_package_impl(
+@@ -1041,7 +1459,7 @@ async fn update_package_impl(
          hint.as_deref(),
          tag_prefix.as_deref(),
          asset_pattern.as_deref(),
@@ -1745,7 +1748,7 @@ index a52d6e6..d802437 100644
      )
      .await?;
      refreshed(app, &key).await
-@@ -1070,25 +1485,18 @@ struct CatalogRow {
+@@ -1070,25 +1488,18 @@ struct CatalogRow {
  
  async fn catalog_list_impl(app: &App, refresh: Option<bool>) -> Result<Vec<CatalogRow>, String> {
      if refresh.unwrap_or(false) {
@@ -1779,7 +1782,7 @@ index a52d6e6..d802437 100644
              CatalogRow {
                  installed: installed_keys.contains(&key),
                  key,
-@@ -1096,12 +1504,31 @@ async fn catalog_list_impl(app: &App, refresh: Option<bool>) -> Result<Vec<Catal
+@@ -1096,12 +1507,31 @@ async fn catalog_list_impl(app: &App, refresh: Option<bool>) -> Result<Vec<Catal
                  updated_at: st.and_then(|s| s.updated_at.clone())
                      .or_else(|| e.catalog_updated_at.clone()),
                  stat_source: st.map(|s| s.source.clone()).filter(|s| !s.is_empty()),
@@ -1812,7 +1815,7 @@ index a52d6e6..d802437 100644
  #[cfg(feature = "gui")]
  #[tauri::command]
  async fn catalog_list(
-@@ -1135,20 +1562,14 @@ struct BundleView {
+@@ -1135,20 +1565,14 @@ struct BundleView {
  #[cfg(feature = "gui")]
  #[tauri::command]
  async fn catalog_featured(app: State<'_, Shared>) -> Result<Vec<catalog::Featured>, String> {
@@ -1838,7 +1841,7 @@ index a52d6e6..d802437 100644
      Ok(cat
          .bundles
          .iter()
-@@ -1270,7 +1691,7 @@ async fn addon_details(app: State<'_, Shared>, id: String) -> Result<icons::Deta
+@@ -1270,7 +1694,7 @@ async fn addon_details(app: State<'_, Shared>, id: String) -> Result<icons::Deta
  async fn install_catalog_impl(
      app: &App,
      id: String,
@@ -1847,7 +1850,7 @@ index a52d6e6..d802437 100644
  ) -> Result<Package, String> {
      let cat = catalog_cached(app).await;
      if cat.flavor != current_flavor(app).await?.id() {
-@@ -1282,6 +1703,10 @@ async fn install_catalog_impl(
+@@ -1282,6 +1706,10 @@ async fn install_catalog_impl(
          .find(|e| e.id == id)
          .cloned()
          .ok_or_else(|| "Not in the catalogue".to_string())?;
@@ -1858,7 +1861,7 @@ index a52d6e6..d802437 100644
      let st = app.state.lock().await.clone();
      let has_wago = st.has_wago_key();
      let src = pick_source(Some(&e), &AddonFolder::default(), has_wago, None)
-@@ -1297,7 +1722,7 @@ async fn install_catalog_impl(
+@@ -1297,7 +1725,7 @@ async fn install_catalog_impl(
          e.asset_hint.as_deref(),
          e.release_tag_prefix.as_deref(),
          e.asset_name_pattern.as_deref(),
@@ -1867,7 +1870,7 @@ index a52d6e6..d802437 100644
      )
      .await?;
      refreshed(app, &key).await
-@@ -1320,7 +1745,7 @@ async fn install_source(
+@@ -1320,7 +1748,7 @@ async fn install_source(
      app: State<'_, Shared>,
      source: Source,
      key: Option<String>,
@@ -1876,7 +1879,7 @@ index a52d6e6..d802437 100644
  ) -> Result<Package, String> {
      let key = key.unwrap_or_else(|| format!("{}:{}", source.kind(), source.id()));
      install_from(
-@@ -1330,7 +1755,7 @@ async fn install_source(
+@@ -1330,7 +1758,7 @@ async fn install_source(
          None,
          None,
          None,
@@ -1885,7 +1888,7 @@ index a52d6e6..d802437 100644
      )
      .await?;
      refreshed(&app, &key).await
-@@ -1345,33 +1770,23 @@ async fn install_github(
+@@ -1345,33 +1773,23 @@ async fn install_github(
  ) -> Result<Package, String> {
      let repo = sources::parse_github_repo(&repo)
          .ok_or_else(|| "Enter a GitHub repo as owner/name or paste its URL".to_string())?;
@@ -1929,7 +1932,7 @@ index a52d6e6..d802437 100644
      let (gone, trash, _) = tokio::task::spawn_blocking(
          move || install::stage_remove_folders(&addons, &pkg.folders))
          .await
-@@ -1382,17 +1797,161 @@ async fn remove_package_impl(app: &App, key: String) -> Result<Vec<String>, Stri
+@@ -1382,17 +1800,161 @@ async fn remove_package_impl(app: &App, key: String) -> Result<Vec<String>, Stri
      }
      let mut st = app.state.lock().await;
      st.installed.remove(&key);
@@ -2092,7 +2095,7 @@ index a52d6e6..d802437 100644
  }
  
  #[cfg(feature = "gui")]
-@@ -1721,8 +2280,14 @@ fn make_app_with_worker_token(native_worker_token: Option<String>) -> Shared {
+@@ -1721,8 +2283,14 @@ fn make_app_with_worker_token(native_worker_token: Option<String>) -> Shared {
          state: Mutex::new(st),
          wago_valid: Mutex::new(None),
          catalog: Mutex::new(None),
@@ -2108,7 +2111,7 @@ index a52d6e6..d802437 100644
          progress: Arc::new(std::sync::Mutex::new(String::new())),
          operations: operations.clone(),
          last_install_timing: Mutex::new(None),
-@@ -1758,45 +2323,126 @@ fn string_arg(args: &Value, name: &str) -> Result<String, String> {
+@@ -1758,45 +2326,126 @@ fn string_arg(args: &Value, name: &str) -> Result<String, String> {
          .ok_or_else(|| format!("missing string argument: {name}"))
  }
  
@@ -2263,7 +2266,7 @@ index a52d6e6..d802437 100644
  }
  
  async fn catalog_view(app: &App, rows: Value, unavailable_notice: &str) -> Result<Value, String> {
-@@ -1812,9 +2458,13 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
+@@ -1812,9 +2461,13 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
          return Ok(serde_json::json!({"message": message}));
      }
      let _pending = OperationGuard::new(app.operations.clone());
@@ -2279,7 +2282,7 @@ index a52d6e6..d802437 100644
      }
      if request.command == "shutdown" {
          app.shutting_down.store(true, Ordering::Release);
-@@ -1831,17 +2481,36 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
+@@ -1831,17 +2484,36 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
              let path = string_arg(args, "path")?;
              serde_json::to_value(set_install_path_impl(&app, path).await?).map_err(err)
          }
@@ -2322,7 +2325,7 @@ index a52d6e6..d802437 100644
          }
          "install_catalog" => {
              let id = string_arg(args, "id")?;
-@@ -1850,34 +2519,16 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
+@@ -1850,34 +2522,16 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
          }
          "install_github" => {
              let repo = string_arg(args, "repo")?;
@@ -2361,7 +2364,7 @@ index a52d6e6..d802437 100644
          }
          "update_package" => {
              let key = string_arg(args, "key")?;
-@@ -2187,7 +2838,7 @@ async fn selftest_inner(app: Shared, product_dir: String) -> Result<(), String>
+@@ -2187,7 +2841,7 @@ async fn selftest_inner(app: Shared, product_dir: String) -> Result<(), String>
      ));
  
      let started = std::time::Instant::now();
@@ -2370,7 +2373,7 @@ index a52d6e6..d802437 100644
      selftest_line(format!(
          "remove folders={} broker_write_ms={}",
          removed.len(),
-@@ -2214,7 +2865,7 @@ async fn selftest(product_dir: String) -> Result<(), String> {
+@@ -2214,7 +2868,7 @@ async fn selftest(product_dir: String) -> Result<(), String> {
      selftest_line(format!("start product={product_dir}"));
      let result = selftest_inner(app.clone(), product_dir).await;
      if result.is_err() && app.state.lock().await.installed.contains_key(TEST_KEY) {
@@ -2379,7 +2382,7 @@ index a52d6e6..d802437 100644
              Ok(removed) => selftest_line(format!("cleanup removed folders={}", removed.len())),
              Err(error) => selftest_line(format!("cleanup failed error={error}")),
          }
-@@ -2314,14 +2965,11 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -2314,14 +2968,11 @@ pub fn cli(args: &[String]) -> i32 {
              }
              "scan" => Ok(serde_json::to_value(scan_packages(&app).await?).unwrap()),
              "check" => {
@@ -2396,7 +2399,7 @@ index a52d6e6..d802437 100644
              }
              "resolve" => {
                  let cat = catalog_cached(&app).await;
-@@ -2386,9 +3034,8 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -2386,9 +3037,8 @@ pub fn cli(args: &[String]) -> i32 {
                  let src = pkg.source.clone().ok_or("package has no source")?;
                  let cat = catalog_cached(&app).await;
                  let (hint, tag_prefix, asset_pattern, _) = entry_hint(&cat, &pkg);
@@ -2408,7 +2411,7 @@ index a52d6e6..d802437 100644
                  Ok(serde_json::to_value(rec).unwrap())
              }
              "install" => {
-@@ -2397,18 +3044,16 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -2397,18 +3047,16 @@ pub fn cli(args: &[String]) -> i32 {
                  let e = cat.addons.iter().find(|e| &e.id == id).cloned().ok_or("not in catalogue")?;
                  let has_wago = app.state.lock().await.has_wago_key();
                  let src = pick_source(Some(&e), &AddonFolder::default(), has_wago, None).ok_or("no source")?;
@@ -2431,7 +2434,7 @@ index a52d6e6..d802437 100644
                  Ok(serde_json::to_value(rec).unwrap())
              }
              "remove" => {
-@@ -2457,8 +3102,8 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -2457,8 +3105,8 @@ pub fn cli(args: &[String]) -> i32 {
              "selfupdate" => {
                  let url = args.get(1).cloned().or_else(|| std::env::var("ADDONFORGE_UPDATE_URL").ok());
                  let r = selfupdate::check(&app.client, url.as_deref()).await;
@@ -2441,7 +2444,7 @@ index a52d6e6..d802437 100644
                  if !r.available && !force {
                      return Err("already up to date (use --force to test)".into());
                  }
-@@ -2597,7 +3242,7 @@ mod tests {
+@@ -2597,7 +3245,7 @@ mod tests {
          state.save().unwrap();
          let app = make_app_with_worker_token(Some("native-worker-token".into()));
          prime_catalog_cache();
@@ -2450,7 +2453,7 @@ index a52d6e6..d802437 100644
          let removed = dispatch_headless(app.clone(), HeadlessRequest {
              command: "remove_package".into(), args: serde_json::json!({"key": "github:local/fixture"}),
          }).await.unwrap();
-@@ -2612,7 +3257,7 @@ mod tests {
+@@ -2612,7 +3260,7 @@ mod tests {
          assert!(!addons.join("Fixture").exists());
          drop(app);
          let local = make_app();
@@ -2459,7 +2462,7 @@ index a52d6e6..d802437 100644
          tokio::time::sleep(std::time::Duration::from_millis(150)).await;
          assert!(install::pending_trash(&addons).is_empty());
          std::fs::create_dir_all(addons.join("Fixture")).unwrap();
-@@ -2663,7 +3308,7 @@ mod tests {
+@@ -2663,7 +3311,7 @@ mod tests {
          std::env::set_var("ADDONFORGE_STATE_DIR", root.join("state"));
          let app = make_app();
          prime_catalog_cache();
@@ -2468,7 +2471,7 @@ index a52d6e6..d802437 100644
          let clients = [
              ("_retail_", "wow", 12, 1, 5, "Mainline"),
              ("_classic_era_", "wow_classic_era", 1, 15, 9, "Classic"),
-@@ -2745,7 +3390,7 @@ mod tests {
+@@ -2745,7 +3393,7 @@ mod tests {
          std::env::set_var("ADDONFORGE_STATE_DIR", root.join("state"));
          let app = make_app();
          prime_catalog_cache();
@@ -2477,7 +2480,7 @@ index a52d6e6..d802437 100644
          let channels = [
              ("_retail_", "wow", 12, 1, 5), ("_classic_era_", "wow_classic_era", 1, 15, 9),
              ("_anniversary_", "wow_anniversary", 2, 5, 6), ("_classic_", "wow_classic", 5, 5, 4),
-@@ -2788,7 +3433,11 @@ mod tests {
+@@ -2788,7 +3436,11 @@ mod tests {
          let retail = root.join("World of Warcraft/_retail_");
          set_install_path_impl(&app, retail.to_string_lossy().into()).await.unwrap();
          assert_eq!(scan_packages(&app).await.unwrap()[0].installed_version.as_deref(), Some("2"));
@@ -2490,7 +2493,7 @@ index a52d6e6..d802437 100644
          assert!(!retail.join("Interface/AddOns/Fixture").exists());
          for (folder, _, _, _, _) in &channels[1..] {
              assert!(root.join("World of Warcraft").join(folder).join("Interface/AddOns/Fixture/Fixture.toc").is_file());
-@@ -2801,7 +3450,7 @@ mod tests {
+@@ -2801,7 +3453,7 @@ mod tests {
          // Even a persisted unsupported selection cannot reach source resolution.
          app.state.lock().await.select_install(unknown.to_string_lossy().into());
          assert_eq!(install_from(&app, "github:x/y", &Source::Github("x/y".into()),
@@ -2499,7 +2502,7 @@ index a52d6e6..d802437 100644
          assert!(!unknown.join("Interface").exists());
          std::fs::remove_dir_all(root).unwrap();
          std::env::remove_var("ADDONFORGE_STATE_DIR");
-@@ -3032,6 +3681,108 @@ mod tests {
+@@ -3032,6 +3684,108 @@ mod tests {
          assert_eq!(packages.iter().find(|p| p.catalog_id.as_deref() == Some(&recorder.id)).unwrap().folders, ["Polestar_Recorder"]);
      }
  
@@ -2608,7 +2611,7 @@ index a52d6e6..d802437 100644
      #[test]
      fn missing_dependencies_are_reported_and_matched_to_catalogue() {
          let st = AppState::default();
-@@ -3111,12 +3862,13 @@ mod tests {
+@@ -3111,12 +3865,13 @@ mod tests {
              let mut st = app.state.blocking_lock();
              st.install_path = Some(product.to_string_lossy().to_string());
          }
@@ -2625,7 +2628,7 @@ index a52d6e6..d802437 100644
          );
  
          let zip_path = root.join("fixture.zip");
-@@ -3150,7 +3902,7 @@ mod tests {
+@@ -3150,7 +3905,7 @@ mod tests {
              assert!(!addons.join(install::TMP_DIR).exists(),
                      "successful install must remove temp tree");
  
@@ -2634,7 +2637,7 @@ index a52d6e6..d802437 100644
                  .await
                  .unwrap();
              assert_eq!(removed, vec!["Fixture"]);
-@@ -3161,6 +3913,92 @@ mod tests {
+@@ -3161,6 +3916,92 @@ mod tests {
          let _ = std::fs::remove_dir_all(root);
      }
  
@@ -2727,7 +2730,7 @@ index a52d6e6..d802437 100644
      #[test]
      fn headless_http_requires_the_exact_bearer_token() {
          let token = "0123456789abcdef0123456789abcdef";
-@@ -3193,12 +4031,12 @@ mod tests {
+@@ -3193,12 +4034,12 @@ mod tests {
          runtime.block_on(async {
              let _environment = STATE_ENV.lock().await;
              let app = make_app();
@@ -2743,7 +2746,7 @@ index a52d6e6..d802437 100644
      }
  
 diff --git a/src-tauri/src/native_worker.rs b/src-tauri/src/native_worker.rs
-index 3b34f67..1f25323 100644
+index 3b34f67..a7fc0df 100644
 --- a/src-tauri/src/native_worker.rs
 +++ b/src-tauri/src/native_worker.rs
 @@ -66,7 +66,7 @@ fn operation_id(token: &str) -> String {
@@ -2822,15 +2825,17 @@ index 3b34f67..1f25323 100644
      }
      Ok(PathBuf::from(path))
  }
-@@ -230,6 +230,8 @@ pub struct NativeTiming {
- pub struct StoredArchive {
+@@ -231,7 +231,9 @@ pub struct StoredArchive {
      token: String,
      operation: String,
-+    /// The worker's own copy: what is extracted, whatever happens to the original.
-+    pub path: PathBuf,
      size: u64,
-     digest: [u8; 32],
+-    digest: [u8; 32],
++    /// Of the worker's own copy, which only the worker can read: what is
++    /// extracted, whatever happens to the original.
++    pub digest: [u8; 32],
      pub timing: NativeTiming,
+ }
+ 
 @@ -241,7 +243,7 @@ impl StoredArchive {
          send_request(&mut stream, COMMAND_CLEAN, &self.operation, 0, 0, &[0; 32])?;
          let reply = read_reply(&mut stream)?;
@@ -2840,7 +2845,7 @@ index 3b34f67..1f25323 100644
          }
          Ok(())
      }
-@@ -253,95 +255,134 @@ impl Drop for StoredArchive {
+@@ -253,95 +255,133 @@ impl Drop for StoredArchive {
      }
  }
  
@@ -2896,9 +2901,8 @@ index 3b34f67..1f25323 100644
 +        {
 +            anyhow::bail!("native addon worker did not accept the archive");
 +        }
-+        let path = checked_worker_path(complete.path, &self.operation, "archive.zip")?;
++        checked_worker_path(complete.path, &self.operation, "archive.zip")?;
 +        Ok(StoredArchive {
-+            path,
 +            token: self.token,
 +            operation: self.operation,
 +            size: total,
@@ -3042,7 +3046,7 @@ index 3b34f67..1f25323 100644
  }
  
  pub async fn extract(
-@@ -357,18 +398,18 @@ pub async fn extract(
+@@ -357,18 +397,18 @@ pub async fn extract(
          send_request(&mut stream, COMMAND_EXTRACT, &operation, 0, size, &digest)?;
          let ready = read_reply(&mut stream)?;
          if ready.phase != PHASE_READY || ready.result != 0 {
@@ -3064,7 +3068,7 @@ index 3b34f67..1f25323 100644
              }
              let path = checked_worker_path(reply.path, &operation, "x")?;
              return Ok((
-@@ -440,11 +481,11 @@ async fn activate_channel(
+@@ -440,11 +480,11 @@ async fn activate_channel(
      let token = archive.token.clone();
      let operation = archive.operation.clone();
      if sources.is_empty() || sources.len() > 2048 {
@@ -3078,7 +3082,7 @@ index 3b34f67..1f25323 100644
          }
      }
      let move_ms = tokio::task::spawn_blocking(move || -> anyhow::Result<u64> {
-@@ -459,7 +500,7 @@ async fn activate_channel(
+@@ -459,7 +499,7 @@ async fn activate_channel(
          )?;
          let channel_length =
              u32::try_from(channel.len()).context("WoW channel name is too long")?;
@@ -3087,7 +3091,7 @@ index 3b34f67..1f25323 100644
          stream.write_all(&channel_length.to_le_bytes())?;
          stream.write_all(&count.to_le_bytes())?;
          stream.write_all(channel.as_bytes())?;
-@@ -475,7 +516,7 @@ async fn activate_channel(
+@@ -475,7 +515,7 @@ async fn activate_channel(
              || reply.result != 0
              || reply.files != sources.len() as u64
          {
@@ -4259,10 +4263,10 @@ index 13ccd2b..776bb51 100644
      }
 diff --git a/src-tauri/src/zip_import.rs b/src-tauri/src/zip_import.rs
 new file mode 100644
-index 0000000..bc2e138
+index 0000000..0047edd
 --- /dev/null
 +++ b/src-tauri/src/zip_import.rs
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,203 @@
 +//! Add-ons the user copied to the console as ZIP files.
 +//!
 +//! Listing reads names only. Opening one reads its directory and its TOC files,
@@ -4396,6 +4400,23 @@ index 0000000..bc2e138
 +    Ok(Contents { folders, unsupported, fingerprint })
 +}
 +
++/// Whether `path` still is the archive that was shown, and has the bytes that
++/// were copied from it.
++pub fn confirmed(path: &Path, flavor: Flavor, fingerprint: &str, digest: Option<[u8; 32]>) -> anyhow::Result<bool> {
++    use sha2::{Digest, Sha256};
++    if inspect(path, flavor)?.fingerprint != fingerprint { return Ok(false); }
++    let Some(digest) = digest else { return Ok(true) };
++    let mut hash = Sha256::new();
++    let mut file = std::fs::File::open(path)?;
++    let mut buffer = vec![0; 1024 * 1024];
++    loop {
++        let read = file.read(&mut buffer)?;
++        if read == 0 { break; }
++        hash.update(&buffer[..read]);
++    }
++    Ok(<[u8; 32]>::from(hash.finalize()) == digest)
++}
++
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
@@ -4424,6 +4445,13 @@ index 0000000..bc2e138
 +        assert!(contents.unsupported.is_empty());
 +        let main = contents.main().unwrap();
 +        assert_eq!((main.title.as_str(), main.version.as_deref()), ("Big", Some("2.0")));
++
++        use sha2::{Digest, Sha256};
++        let copied: [u8; 32] = Sha256::digest(std::fs::read(&path).unwrap()).into();
++        assert!(confirmed(&path, Flavor::Forever, &contents.fingerprint, Some(copied)).unwrap());
++        assert!(confirmed(&path, Flavor::Forever, &contents.fingerprint, None).unwrap());
++        assert!(!confirmed(&path, Flavor::Forever, &contents.fingerprint, Some([0; 32])).unwrap(), "another copy");
++        assert!(!confirmed(&path, Flavor::Forever, "other", Some(copied)).unwrap());
 +
 +        let wrapped = archive(&dir, "wrapped.zip", &[("Big-2.0/Big/Big.toc", toc), ("Big-2.0/README.md", "x")]);
 +        assert_eq!(inspect(&wrapped, Flavor::Forever).unwrap().main().unwrap().folder, "Big");
