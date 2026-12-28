@@ -671,7 +671,7 @@ index 880e4f0..8e068de 100644
          server.join().unwrap();
          let message = error.to_string();
 diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
-index a52d6e6..6d8ba1c 100644
+index a52d6e6..59c1719 100644
 --- a/src-tauri/src/lib.rs
 +++ b/src-tauri/src/lib.rs
 @@ -6,24 +6,27 @@ mod flavor;
@@ -1754,13 +1754,13 @@ index a52d6e6..6d8ba1c 100644
      if refresh.unwrap_or(false) {
 -        *app.catalog.lock().await = None;
 -        *app.stats.lock().await = None;
-+        catalog_refresh_impl(app, true).await?;
-     }
+-    }
 -    let cat = catalog_cached_refresh(app, refresh.unwrap_or(false)).await;
 -    let selected = current_flavor(app).await?;
 -    if cat.flavor != selected.id() {
 -        return Ok(Vec::new());
--    }
++        catalog_refresh_impl(app, true).await?;
+     }
 -    let stats = if selected == flavor::Flavor::Forever { stats_cached(app).await } else { Stats::default() };
 -    let installed_keys: Vec<String> = match scan_packages(app).await {
 -        Ok(p) => p.into_iter().map(|p| p.key).collect(),
@@ -1932,7 +1932,7 @@ index a52d6e6..6d8ba1c 100644
      let (gone, trash, _) = tokio::task::spawn_blocking(
          move || install::stage_remove_folders(&addons, &pkg.folders))
          .await
-@@ -1382,17 +1800,161 @@ async fn remove_package_impl(app: &App, key: String) -> Result<Vec<String>, Stri
+@@ -1382,17 +1800,164 @@ async fn remove_package_impl(app: &App, key: String) -> Result<Vec<String>, Stri
      }
      let mut st = app.state.lock().await;
      st.installed.remove(&key);
@@ -1961,7 +1961,10 @@ index a52d6e6..6d8ba1c 100644
 +    let path = zip_import::path(&zip_import::dir(), name).map_err(err)?;
 +    let (file, flavor) = (path.clone(), view.flavor);
 +    let contents = tokio::task::spawn_blocking(move || zip_import::inspect(&file, flavor))
-+        .await.map_err(err)?.map_err(err)?;
++        .await.map_err(err)?.map_err(|error| {
++            loge!("inspect ZIP {name}: {error:#}");
++            error.to_string()
++        })?;
 +    let names = contents.names();
 +    let touches = view.packages().into_iter().flat_map(|package| {
 +        if package.parts.is_empty() { return vec![package]; }
@@ -2095,7 +2098,7 @@ index a52d6e6..6d8ba1c 100644
  }
  
  #[cfg(feature = "gui")]
-@@ -1721,8 +2283,14 @@ fn make_app_with_worker_token(native_worker_token: Option<String>) -> Shared {
+@@ -1721,8 +2286,14 @@ fn make_app_with_worker_token(native_worker_token: Option<String>) -> Shared {
          state: Mutex::new(st),
          wago_valid: Mutex::new(None),
          catalog: Mutex::new(None),
@@ -2111,7 +2114,7 @@ index a52d6e6..6d8ba1c 100644
          progress: Arc::new(std::sync::Mutex::new(String::new())),
          operations: operations.clone(),
          last_install_timing: Mutex::new(None),
-@@ -1758,45 +2326,126 @@ fn string_arg(args: &Value, name: &str) -> Result<String, String> {
+@@ -1758,45 +2329,126 @@ fn string_arg(args: &Value, name: &str) -> Result<String, String> {
          .ok_or_else(|| format!("missing string argument: {name}"))
  }
  
@@ -2199,12 +2202,12 @@ index a52d6e6..6d8ba1c 100644
 +    for package in packages.into_iter().filter(|p| p.update_available && !p.pinned) {
 +        let result = update_package_impl(&app, package.key, Some(false)).await;
 +        batch.add(package.name, result);
-+    }
+     }
+-    Ok(updated)
 +    if unchecked && batch.done.is_empty() && batch.failed.is_empty() {
 +        return Ok(serde_json::json!({
 +            "message": "No updates found, but some addons could not be checked.", "packages": []}));
-     }
--    Ok(updated)
++    }
 +    batch.finish("Updated")
  }
  
@@ -2266,7 +2269,7 @@ index a52d6e6..6d8ba1c 100644
  }
  
  async fn catalog_view(app: &App, rows: Value, unavailable_notice: &str) -> Result<Value, String> {
-@@ -1812,9 +2461,13 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
+@@ -1812,9 +2464,13 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
          return Ok(serde_json::json!({"message": message}));
      }
      let _pending = OperationGuard::new(app.operations.clone());
@@ -2282,7 +2285,7 @@ index a52d6e6..6d8ba1c 100644
      }
      if request.command == "shutdown" {
          app.shutting_down.store(true, Ordering::Release);
-@@ -1831,17 +2484,36 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
+@@ -1831,17 +2487,36 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
              let path = string_arg(args, "path")?;
              serde_json::to_value(set_install_path_impl(&app, path).await?).map_err(err)
          }
@@ -2325,7 +2328,7 @@ index a52d6e6..6d8ba1c 100644
          }
          "install_catalog" => {
              let id = string_arg(args, "id")?;
-@@ -1850,34 +2522,16 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
+@@ -1850,34 +2525,16 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
          }
          "install_github" => {
              let repo = string_arg(args, "repo")?;
@@ -2364,7 +2367,7 @@ index a52d6e6..6d8ba1c 100644
          }
          "update_package" => {
              let key = string_arg(args, "key")?;
-@@ -2187,7 +2841,7 @@ async fn selftest_inner(app: Shared, product_dir: String) -> Result<(), String>
+@@ -2187,7 +2844,7 @@ async fn selftest_inner(app: Shared, product_dir: String) -> Result<(), String>
      ));
  
      let started = std::time::Instant::now();
@@ -2373,7 +2376,7 @@ index a52d6e6..6d8ba1c 100644
      selftest_line(format!(
          "remove folders={} broker_write_ms={}",
          removed.len(),
-@@ -2214,7 +2868,7 @@ async fn selftest(product_dir: String) -> Result<(), String> {
+@@ -2214,7 +2871,7 @@ async fn selftest(product_dir: String) -> Result<(), String> {
      selftest_line(format!("start product={product_dir}"));
      let result = selftest_inner(app.clone(), product_dir).await;
      if result.is_err() && app.state.lock().await.installed.contains_key(TEST_KEY) {
@@ -2382,7 +2385,7 @@ index a52d6e6..6d8ba1c 100644
              Ok(removed) => selftest_line(format!("cleanup removed folders={}", removed.len())),
              Err(error) => selftest_line(format!("cleanup failed error={error}")),
          }
-@@ -2314,14 +2968,11 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -2314,14 +2971,11 @@ pub fn cli(args: &[String]) -> i32 {
              }
              "scan" => Ok(serde_json::to_value(scan_packages(&app).await?).unwrap()),
              "check" => {
@@ -2399,7 +2402,7 @@ index a52d6e6..6d8ba1c 100644
              }
              "resolve" => {
                  let cat = catalog_cached(&app).await;
-@@ -2386,9 +3037,8 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -2386,9 +3040,8 @@ pub fn cli(args: &[String]) -> i32 {
                  let src = pkg.source.clone().ok_or("package has no source")?;
                  let cat = catalog_cached(&app).await;
                  let (hint, tag_prefix, asset_pattern, _) = entry_hint(&cat, &pkg);
@@ -2411,7 +2414,7 @@ index a52d6e6..6d8ba1c 100644
                  Ok(serde_json::to_value(rec).unwrap())
              }
              "install" => {
-@@ -2397,18 +3047,16 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -2397,18 +3050,16 @@ pub fn cli(args: &[String]) -> i32 {
                  let e = cat.addons.iter().find(|e| &e.id == id).cloned().ok_or("not in catalogue")?;
                  let has_wago = app.state.lock().await.has_wago_key();
                  let src = pick_source(Some(&e), &AddonFolder::default(), has_wago, None).ok_or("no source")?;
@@ -2434,7 +2437,7 @@ index a52d6e6..6d8ba1c 100644
                  Ok(serde_json::to_value(rec).unwrap())
              }
              "remove" => {
-@@ -2457,8 +3105,8 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -2457,8 +3108,8 @@ pub fn cli(args: &[String]) -> i32 {
              "selfupdate" => {
                  let url = args.get(1).cloned().or_else(|| std::env::var("ADDONFORGE_UPDATE_URL").ok());
                  let r = selfupdate::check(&app.client, url.as_deref()).await;
@@ -2444,7 +2447,7 @@ index a52d6e6..6d8ba1c 100644
                  if !r.available && !force {
                      return Err("already up to date (use --force to test)".into());
                  }
-@@ -2597,7 +3245,7 @@ mod tests {
+@@ -2597,7 +3248,7 @@ mod tests {
          state.save().unwrap();
          let app = make_app_with_worker_token(Some("native-worker-token".into()));
          prime_catalog_cache();
@@ -2453,7 +2456,7 @@ index a52d6e6..6d8ba1c 100644
          let removed = dispatch_headless(app.clone(), HeadlessRequest {
              command: "remove_package".into(), args: serde_json::json!({"key": "github:local/fixture"}),
          }).await.unwrap();
-@@ -2612,7 +3260,7 @@ mod tests {
+@@ -2612,7 +3263,7 @@ mod tests {
          assert!(!addons.join("Fixture").exists());
          drop(app);
          let local = make_app();
@@ -2462,7 +2465,7 @@ index a52d6e6..6d8ba1c 100644
          tokio::time::sleep(std::time::Duration::from_millis(150)).await;
          assert!(install::pending_trash(&addons).is_empty());
          std::fs::create_dir_all(addons.join("Fixture")).unwrap();
-@@ -2663,7 +3311,7 @@ mod tests {
+@@ -2663,7 +3314,7 @@ mod tests {
          std::env::set_var("ADDONFORGE_STATE_DIR", root.join("state"));
          let app = make_app();
          prime_catalog_cache();
@@ -2471,7 +2474,7 @@ index a52d6e6..6d8ba1c 100644
          let clients = [
              ("_retail_", "wow", 12, 1, 5, "Mainline"),
              ("_classic_era_", "wow_classic_era", 1, 15, 9, "Classic"),
-@@ -2745,7 +3393,7 @@ mod tests {
+@@ -2745,7 +3396,7 @@ mod tests {
          std::env::set_var("ADDONFORGE_STATE_DIR", root.join("state"));
          let app = make_app();
          prime_catalog_cache();
@@ -2480,7 +2483,7 @@ index a52d6e6..6d8ba1c 100644
          let channels = [
              ("_retail_", "wow", 12, 1, 5), ("_classic_era_", "wow_classic_era", 1, 15, 9),
              ("_anniversary_", "wow_anniversary", 2, 5, 6), ("_classic_", "wow_classic", 5, 5, 4),
-@@ -2788,7 +3436,11 @@ mod tests {
+@@ -2788,7 +3439,11 @@ mod tests {
          let retail = root.join("World of Warcraft/_retail_");
          set_install_path_impl(&app, retail.to_string_lossy().into()).await.unwrap();
          assert_eq!(scan_packages(&app).await.unwrap()[0].installed_version.as_deref(), Some("2"));
@@ -2493,7 +2496,7 @@ index a52d6e6..6d8ba1c 100644
          assert!(!retail.join("Interface/AddOns/Fixture").exists());
          for (folder, _, _, _, _) in &channels[1..] {
              assert!(root.join("World of Warcraft").join(folder).join("Interface/AddOns/Fixture/Fixture.toc").is_file());
-@@ -2801,7 +3453,7 @@ mod tests {
+@@ -2801,7 +3456,7 @@ mod tests {
          // Even a persisted unsupported selection cannot reach source resolution.
          app.state.lock().await.select_install(unknown.to_string_lossy().into());
          assert_eq!(install_from(&app, "github:x/y", &Source::Github("x/y".into()),
@@ -2502,7 +2505,7 @@ index a52d6e6..6d8ba1c 100644
          assert!(!unknown.join("Interface").exists());
          std::fs::remove_dir_all(root).unwrap();
          std::env::remove_var("ADDONFORGE_STATE_DIR");
-@@ -3032,6 +3684,108 @@ mod tests {
+@@ -3032,6 +3687,108 @@ mod tests {
          assert_eq!(packages.iter().find(|p| p.catalog_id.as_deref() == Some(&recorder.id)).unwrap().folders, ["Polestar_Recorder"]);
      }
  
@@ -2611,7 +2614,7 @@ index a52d6e6..6d8ba1c 100644
      #[test]
      fn missing_dependencies_are_reported_and_matched_to_catalogue() {
          let st = AppState::default();
-@@ -3111,12 +3865,13 @@ mod tests {
+@@ -3111,12 +3868,13 @@ mod tests {
              let mut st = app.state.blocking_lock();
              st.install_path = Some(product.to_string_lossy().to_string());
          }
@@ -2628,7 +2631,7 @@ index a52d6e6..6d8ba1c 100644
          );
  
          let zip_path = root.join("fixture.zip");
-@@ -3150,7 +3905,7 @@ mod tests {
+@@ -3150,7 +3908,7 @@ mod tests {
              assert!(!addons.join(install::TMP_DIR).exists(),
                      "successful install must remove temp tree");
  
@@ -2637,7 +2640,7 @@ index a52d6e6..6d8ba1c 100644
                  .await
                  .unwrap();
              assert_eq!(removed, vec!["Fixture"]);
-@@ -3161,6 +3916,92 @@ mod tests {
+@@ -3161,6 +3919,92 @@ mod tests {
          let _ = std::fs::remove_dir_all(root);
      }
  
@@ -2730,7 +2733,7 @@ index a52d6e6..6d8ba1c 100644
      #[test]
      fn headless_http_requires_the_exact_bearer_token() {
          let token = "0123456789abcdef0123456789abcdef";
-@@ -3193,12 +4034,12 @@ mod tests {
+@@ -3193,12 +4037,12 @@ mod tests {
          runtime.block_on(async {
              let _environment = STATE_ENV.lock().await;
              let app = make_app();
@@ -4263,10 +4266,10 @@ index 13ccd2b..776bb51 100644
      }
 diff --git a/src-tauri/src/zip_import.rs b/src-tauri/src/zip_import.rs
 new file mode 100644
-index 0000000..0047edd
+index 0000000..aff6791
 --- /dev/null
 +++ b/src-tauri/src/zip_import.rs
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,207 @@
 +//! Add-ons the user copied to the console as ZIP files.
 +//!
 +//! Listing reads names only. Opening one reads its directory and its TOC files,
@@ -4352,7 +4355,10 @@ index 0000000..0047edd
 +}
 +
 +pub fn inspect(path: &Path, flavor: Flavor) -> anyhow::Result<Contents> {
-+    let file = std::fs::File::open(path)?;
++    inspect_file(&std::fs::File::open(path)?, flavor)
++}
++
++fn inspect_file(file: &std::fs::File, flavor: Flavor) -> anyhow::Result<Contents> {
 +    let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file))
 +        .map_err(|_| anyhow::anyhow!("This ZIP file is damaged or not completely copied"))?;
 +    anyhow::ensure!(archive.len() <= MAX_ENTRIES, "This ZIP file has too many files");
@@ -4404,10 +4410,11 @@ index 0000000..0047edd
 +/// were copied from it.
 +pub fn confirmed(path: &Path, flavor: Flavor, fingerprint: &str, digest: Option<[u8; 32]>) -> anyhow::Result<bool> {
 +    use sha2::{Digest, Sha256};
-+    if inspect(path, flavor)?.fingerprint != fingerprint { return Ok(false); }
++    let mut file = std::fs::File::open(path)?;
++    if inspect_file(&file, flavor)?.fingerprint != fingerprint { return Ok(false); }
 +    let Some(digest) = digest else { return Ok(true) };
 +    let mut hash = Sha256::new();
-+    let mut file = std::fs::File::open(path)?;
++    std::io::Seek::rewind(&mut file)?;
 +    let mut buffer = vec![0; 1024 * 1024];
 +    loop {
 +        let read = file.read(&mut buffer)?;
