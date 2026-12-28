@@ -19,7 +19,7 @@ struct addonforge_session_host
     /* Waits until the page has room, and returns nonzero if it closed instead. */
     int (*snapshot)(const struct forever_addon_snapshot *snapshot);
     void (*zip)(const struct forever_addon_zip *zip);
-    void (*progress)(const char *text);
+    void (*progress)(const char *text, unsigned epoch);
     unsigned short port; /* 0: the core's own */
 };
 

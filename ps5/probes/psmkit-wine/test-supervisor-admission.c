@@ -1,5 +1,5 @@
 /* Exercise the production admission gate with deterministic child EOF/clock boundaries. */
-#define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 #include <assert.h>
 #include <errno.h>
 #include <pthread.h>
@@ -114,6 +114,7 @@ static void pause_notice_consumer(void)
         late.epoch = session_epoch - 1; /* of the page that the pause closed */
         assert(title_desktop_addons_snapshot(&late) && !pending_addon_list);
         title_desktop_addons_error("late worker error");
+        title_desktop_addons_progress("late progress", session_epoch - 1);
         assert(pending_addon_text == ADDON_TEXT_PAUSE && strstr(addon_notice, "Close and reopen Addons"));
         assert(forever_menu_addon_pause(&menu, addon_notice));
         assert(menu.page == FOREVER_MENU_NOTICE);

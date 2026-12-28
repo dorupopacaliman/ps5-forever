@@ -171,8 +171,10 @@ void title_desktop_addons_zip(const struct forever_addon_zip *zip)
 static void publish_addon_text(int kind, const char *text, unsigned epoch)
 {
     pthread_mutex_lock(&message_mutex);
-    /* Progress never hides an error, and nothing hides a pause but a newer page. */
-    if ((int)pending_addon_text <= kind || pending_addon_text_epoch != epoch)
+    /* A late text of a page that is gone is dropped. Progress never hides an
+     * error, and nothing hides a pause but a newer page. */
+    if (epoch == forever_title_addons_epoch() &&
+        ((int)pending_addon_text <= kind || pending_addon_text_epoch != epoch))
     {
         snprintf(pending_addon_error, sizeof(pending_addon_error), "%s", text ? text : "");
         pending_addon_text = kind;
@@ -182,9 +184,9 @@ static void publish_addon_text(int kind, const char *text, unsigned epoch)
 }
 
 void title_desktop_addons_error(const char *text) { publish_addon_text(ADDON_TEXT_ERROR, text, forever_title_addons_epoch()); }
-void title_desktop_addons_progress(const char *text) 
+void title_desktop_addons_progress(const char *text, unsigned epoch)
 {
-    publish_addon_text(ADDON_TEXT_PROGRESS, text, forever_title_addons_epoch());
+    publish_addon_text(ADDON_TEXT_PROGRESS, text, epoch);
 }
 
 void title_desktop_addons_pause(const char *text, unsigned epoch)

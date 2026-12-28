@@ -326,6 +326,14 @@ static void forget_lists(struct forever_menu_state *menu)
     show_tab(menu, menu->addon_tab);
 }
 
+static const char *no_updates(const struct forever_menu_state *menu)
+{
+    for (size_t i = 0; i < menu->addon_lists[FOREVER_ADDON_INSTALLED].count; i++)
+        if (menu->addon_installed_rows[i].check_failed)
+            return "No updates found, but some addons could not be checked.";
+    return "Everything is up to date.";
+}
+
 static size_t updates_count(const struct forever_menu_state *menu, int *checking)
 {
     size_t updates = 0;
@@ -554,7 +562,7 @@ struct forever_menu_result forever_menu_addon_button(
             int checking;
             if (!updates_count(menu, &checking) && !checking)
             {
-                copy_status(menu, "Everything is up to date.");
+                copy_status(menu, no_updates(menu));
                 return none();
             }
             addon_working(menu, "Updating all addons...");
@@ -1097,7 +1105,7 @@ static void render_empty(const struct forever_menu_state *menu, struct text_writ
         int checking;
         updates_count(menu, &checking);
         append(writer, "%s", notice[0] ? notice :
-               checking ? "Checking for updates..." : "Everything is up to date.");
+               checking ? "Checking for updates..." : no_updates(menu));
     }
     else
         append(writer, "%s", notice[0] ? notice : menu->addon_tab == FOREVER_ADDON_INSTALLED ?

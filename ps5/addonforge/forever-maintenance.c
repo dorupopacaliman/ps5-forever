@@ -89,31 +89,25 @@ static enum addonforge_shutdown_delivery request_core_shutdown(void)
     return ADDONFORGE_SHUTDOWN_UNDELIVERED;
 }
 
+/* An error means that it may still run: its handle is kept for the next STOP. */
 static DWORD stop_core(void)
 {
-    enum addonforge_shutdown_delivery delivery;
-    DWORD wait;
+    DWORD wait = WAIT_TIMEOUT;
     if (!core_process) return ERROR_SUCCESS;
-    delivery = request_core_shutdown();
-    if (!addonforge_shutdown_should_wait(delivery))
+    if (WaitForSingleObject(core_process, 0) != WAIT_OBJECT_0)
     {
-        TerminateProcess(core_process, 1);
-        WaitForSingleObject(core_process, 5000);
-        wait = WAIT_TIMEOUT;
-    }
-    else
-    {
-        wait = WaitForSingleObject(core_process, CORE_STOP_TIMEOUT_MS);
+        if (addonforge_shutdown_should_wait(request_core_shutdown()))
+            wait = WaitForSingleObject(core_process, CORE_STOP_TIMEOUT_MS);
         if (wait != WAIT_OBJECT_0)
         {
             TerminateProcess(core_process, 1);
-            WaitForSingleObject(core_process, 5000);
+            if (WaitForSingleObject(core_process, 5000) != WAIT_OBJECT_0) return WAIT_TIMEOUT;
         }
     }
     CloseHandle(core_process);
     core_process = NULL;
     SecureZeroMemory(core_token, sizeof(core_token));
-    return wait == WAIT_OBJECT_0 ? ERROR_SUCCESS : WAIT_TIMEOUT;
+    return ERROR_SUCCESS;
 }
 
 static int valid_token(const char *token)

@@ -2284,7 +2284,7 @@ int title_desktop_addons_snapshot(const struct forever_addon_snapshot *);
 void title_desktop_addons_zip(const struct forever_addon_zip *);
 void title_desktop_addons_error(const char *);
 void title_desktop_addons_pause(const char *, unsigned);
-void title_desktop_addons_progress(const char *);
+void title_desktop_addons_progress(const char *, unsigned);
 static int pw_writebroker_connect_port(unsigned int, int64_t);
 static int pw_title_addon_worker_start(const char token[AW_TOKEN_BYTES]);
 static int pw_title_addon_worker_stop(const char token[AW_TOKEN_BYTES]);
@@ -2349,6 +2349,7 @@ static int forever_addons_control(const char *command)
         usleep(100000);
     }
     if (fd < 0) return -error;
+    error = 0; /* of an attempt before the one that worked */
     deadline = io_now_ms() + timeout_ms;
     if (io_transfer(fd, wire, (size_t)length, 1, deadline))
     {

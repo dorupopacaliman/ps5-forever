@@ -21,6 +21,7 @@ def main():
     functions = module.definition(here / '../../title/main.c', 'publish_addon_text') + '\n\n'
     functions += '\n\n'.join(module.definition(here / '../../title/main.c', name) for name in (
         'title_desktop_addons_snapshot', 'title_desktop_addons_error',
+        'title_desktop_addons_progress',
         'title_desktop_addons_pause')) + '\n\n'
     functions += module.definition(here / 'native-entry.c', 'forever_title_addons_yield') + '\n\n'
     functions += '\n\n'.join(module.definition(here / 'runtime-parent.c', name) for name in (

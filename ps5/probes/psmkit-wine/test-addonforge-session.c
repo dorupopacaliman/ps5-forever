@@ -80,7 +80,13 @@ static void *serve_one(void *argument)
         if (strcmp(command, "operation_progress") && strcmp(command, "wago_key_status")) note(command);
         result = answer(command, request);
         pthread_mutex_unlock(&lock);
-        while (atomic_load(&hold) && !strcmp(command, held)) usleep(1000);
+        for (int waits = 1; waits;)
+        {
+            pthread_mutex_lock(&lock);
+            waits = atomic_load(&hold) && !strcmp(command, held);
+            pthread_mutex_unlock(&lock);
+            if (waits) usleep(1000);
+        }
         if (result) snprintf(body, sizeof(body), "{\"ok\":true,\"result\":%s}", result);
         else snprintf(body, sizeof(body), "{\"ok\":false,\"error\":\"The fixture says no.\"}");
     }
@@ -170,10 +176,10 @@ static void host_zip(const struct forever_addon_zip *zip)
     if (zip->epoch == addonforge_session_epoch()) forever_menu_addon_zip(&menu, zip);
     pthread_mutex_unlock(&lock);
 }
-static void host_progress(const char *text)
+static void host_progress(const char *text, unsigned epoch)
 {
     pthread_mutex_lock(&lock);
-    snprintf(progress, sizeof(progress), "%s", text);
+    if (epoch == addonforge_session_epoch()) snprintf(progress, sizeof(progress), "%s", text);
     pthread_mutex_unlock(&lock);
 }
 
@@ -240,7 +246,7 @@ int main(void)
     assert(addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_UPDATE_ALL, 0, NULL) == -ESRCH);
 
     /* Opening shows what is installed before the updates are known, then the rest. */
-    snprintf(held, sizeof(held), "check_updates");
+    LOCKED(snprintf(held, sizeof(held), "check_updates"));
     atomic_store(&hold, 1);
     open_page();
     UNTIL(strstr(requests, "check_updates"));
@@ -265,7 +271,7 @@ int main(void)
     UNTIL(menu.page == FOREVER_MENU_ADDON_CONFIRM);
     LOCKED(assert(!menu.confirmation_selected && !strcmp(menu.addon_confirm.name, "Xylo")));
     LOCKED(forever_menu_move(&menu, 1); requests[0] = 0);
-    snprintf(held, sizeof(held), "install_archive");
+    LOCKED(snprintf(held, sizeof(held), "install_archive"));
     atomic_store(&hold, 1);
     result = cross();
     assert(result.command == FOREVER_MENU_COMMAND_ADDONS_INSTALL_ZIP && !apply(result));
@@ -297,7 +303,7 @@ int main(void)
 
     /* Closing during a list stops at once. The lists are there on reopening. */
     LOCKED(requests[0] = 0);
-    snprintf(held, sizeof(held), "scan");
+    LOCKED(snprintf(held, sizeof(held), "scan"));
     atomic_store(&hold, 1);
     assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REFRESH, 1, NULL));
     UNTIL(strstr(requests, "scan"));
@@ -310,7 +316,7 @@ int main(void)
     LOCKED(assert(starts == 2));
 
     /* Closing during a change lets it finish; reopening keeps the service. */
-    snprintf(held, sizeof(held), "update_all");
+    LOCKED(snprintf(held, sizeof(held), "update_all"));
     atomic_store(&hold, 1);
     LOCKED(requests[0] = 0);
     assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_UPDATE_ALL, 1, NULL));
@@ -360,7 +366,7 @@ int main(void)
     UNTIL(!strcmp(requests, ALL_LOADED));
 
     /* A ZIP list does not end the wait for the installed list. */
-    snprintf(held, sizeof(held), "scan");
+    LOCKED(snprintf(held, sizeof(held), "scan"));
     atomic_store(&hold, 1);
     LOCKED(requests[0] = 0; menu.addon_loading = 1);
     assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REFRESH, 0, NULL));
@@ -372,7 +378,7 @@ int main(void)
     UNTIL(!menu.addon_loading && strstr(requests, "catalog_refresh;catalog_list;bundles;check_updates;"));
 
     /* An interrupted catalogue refresh is followed by a new list in any case. */
-    snprintf(held, sizeof(held), "catalog_refresh");
+    LOCKED(snprintf(held, sizeof(held), "catalog_refresh"));
     atomic_store(&hold, 1);
     LOCKED(requests[0] = 0);
     assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REFRESH, 0, NULL));
@@ -384,7 +390,7 @@ int main(void)
     LOCKED(unchanged = 0);
 
     /* A change accepted during a list is made although the page closes. */
-    snprintf(held, sizeof(held), "check_updates");
+    LOCKED(snprintf(held, sizeof(held), "check_updates"));
     atomic_store(&hold, 1);
     LOCKED(requests[0] = 0);
     assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REFRESH, 0, NULL));
@@ -412,6 +418,46 @@ int main(void)
     UNTIL(stops == 7);
     usleep(50000);
     LOCKED(assert(stops == 7));
+
+    /* A service that neither starts nor stops is not used by the open page,
+     * and is stopped without anyone closing it. */
+    LOCKED(start_error = stop_error = -EIO);
+    open_page();
+    UNTIL(!menu.addon_loading && menu.addon_lists[FOREVER_ADDON_ZIPS].loaded);
+    LOCKED(assert(stops == 8 && strstr(menu.status, "Could not reach the addon service")));
+    UNTIL(addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REFRESH, 0, NULL) == -ESRCH);
+    LOCKED(assert(!requests[0]); start_error = stop_error = 0);
+    UNTIL(stops == 9);
+    close_page();
+
+    /* A change waits for a list, and the page is closed and opened meanwhile:
+     * its answer does not end the wait of the new page. */
+    LOCKED(channel_error = 1);
+    LOCKED(snprintf(held, sizeof(held), "list_archives"));
+    atomic_store(&hold, 1);
+    open_page();
+    UNTIL(strstr(requests, "list_archives"));
+    LOCKED(channel_error = 0);
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_INSTALL_GITHUB, 0, "o/r"));
+    close_page();
+    LOCKED(snprintf(held, sizeof(held), "scan"));
+    open_page();
+    UNTIL(strstr(requests, "scan"));
+    LOCKED(assert(menu.addon_loading && !strstr(requests, "install_github")));
+    atomic_store(&hold, 0);
+    UNTIL(!menu.addon_loading);
+    LOCKED(assert(menu.addon_count == 1));
+    UNTIL(strstr(requests, "catalog_refresh;catalog_list;bundles;check_updates;"));
+
+    /* A change before the newer catalogue was asked for does not lose it. */
+    LOCKED(snprintf(held, sizeof(held), "check_updates"));
+    atomic_store(&hold, 1);
+    LOCKED(requests[0] = 0);
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REFRESH, 0, NULL));
+    UNTIL(strstr(requests, "check_updates"));
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REMOVE, 0, "cat:a"));
+    atomic_store(&hold, 0);
+    UNTIL(strstr(requests, "remove_package;" RELOADED "catalog_refresh;"));
     puts("addonforge session: PASS (loading order, interruption, changes, channels, reopening)");
     return 0;
 }

@@ -31,6 +31,7 @@ struct request
 {
     enum forever_menu_command command; /* NONE: nothing is asked for */
     unsigned channel;
+    unsigned epoch; /* of the page that asked */
     char key[FOREVER_ADDON_KEY_BYTES];
 };
 
@@ -149,6 +150,7 @@ static void publish_failure(enum forever_addon_tab tab, const char *failure)
 struct progress_poll
 {
     struct addonforge_client client;
+    unsigned epoch;
     atomic_int done;
 };
 
@@ -166,7 +168,7 @@ static void *progress_worker(void *argument)
             strcmp(message, shown) && !atomic_load(&poll->done))
         {
             snprintf(shown, sizeof(shown), "%s", message);
-            session.host.progress(message);
+            session.host.progress(message, poll->epoch);
         }
         /* The page closed: the change may finish, but not hold the service for good. */
         if (page_open()) closed_since = 0;
@@ -179,7 +181,7 @@ static void *progress_worker(void *argument)
 
 static int change_command(const char *command, const char *arguments, char *plain, size_t plain_size)
 {
-    struct progress_poll poll = {.client = client};
+    struct progress_poll poll = {.client = client, .epoch = seen};
     pthread_t thread;
     int started = !pthread_create(&thread, NULL, progress_worker, &poll), error;
     error = ask(command, arguments, CHANGE_TIMEOUT_MS, &abandon_change, plain, plain_size);
@@ -391,6 +393,19 @@ static int start_services(void)
     return error;
 }
 
+/* What may still run cannot be used: it is stopped, as after a closed page, and
+ * the page has to be opened again. It keeps its epoch, and so its messages. */
+static void close_broken(void)
+{
+    pthread_mutex_lock(&session.lock);
+    if (current())
+    {
+        session.open = 0;
+        session.load = 0;
+    }
+    pthread_mutex_unlock(&session.lock);
+}
+
 static unsigned open_channel(const struct request *request)
 {
     char plain[FOREVER_MENU_STATUS_BYTES] = {0};
@@ -413,6 +428,7 @@ static unsigned open_channel(const struct request *request)
         publish_failure(FOREVER_ADDON_FIND, plain);
         publish_failure(FOREVER_ADDON_STARTER_PACKS, plain);
         publish_failure(FOREVER_ADDON_ZIPS, plain);
+        if (broken) close_broken();
         return 0;
     }
     return select_channel(request->channel) ? LOAD_ZIPS : LOAD_ALL;
@@ -520,7 +536,8 @@ static void *session_worker(void *unused)
             memset(&session.request, 0, sizeof(session.request));
         }
         atomic_store(&interrupt_read, 0);
-        seen = atomic_load(&epoch);
+        /* A change of a page that was closed does not answer the next one. */
+        seen = request.command ? request.epoch : atomic_load(&epoch);
         if (!session.open && !request.command)
         {
             pthread_mutex_unlock(&session.lock);
@@ -535,7 +552,9 @@ static void *session_worker(void *unused)
         else
         {
             session.changing = 1;
-            if (request.command != FOREVER_MENU_COMMAND_ADDONS_INSPECT_ZIP) session.load = 0;
+            /* The lists are read again after it, but nothing else asks for the newer catalogue. */
+            if (request.command != FOREVER_MENU_COMMAND_ADDONS_INSPECT_ZIP)
+                session.load &= LOAD_NEWER_CATALOG;
         }
         pthread_mutex_unlock(&session.lock);
 
@@ -554,7 +573,7 @@ static void *session_worker(void *unused)
             else
             {
                 change(&request);
-                if (channel_ready) more = LOAD_AFTER_CHANGE | (refresh_cut ? LOAD_NEWER_CATALOG : 0);
+                if (channel_ready) more = LOAD_AFTER_CHANGE;
                 else publish_failure(FOREVER_ADDON_INSTALLED, channel_failure);
             }
         }
@@ -641,6 +660,7 @@ int addonforge_session_action(enum forever_menu_command command, unsigned wanted
         struct request *slot = reads ? &session.request : &session.change;
         slot->command = command;
         slot->channel = wanted;
+        slot->epoch = atomic_load(&epoch);
         snprintf(slot->key, sizeof(slot->key), "%s", key ? key : "");
     }
     atomic_store(&interrupt_read, 1);
