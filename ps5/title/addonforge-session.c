@@ -267,6 +267,10 @@ static void change(const struct request *request)
         command = "install_archive";
         error = agreed_arguments(key, "name", "fingerprint", arguments, sizeof(arguments));
         break;
+    case FOREVER_MENU_COMMAND_ADDONS_DELETE_ZIP:
+        command = "delete_archive";
+        error = agreed_arguments(key, "name", "removal", arguments, sizeof(arguments));
+        break;
     case FOREVER_MENU_COMMAND_ADDONS_UPDATE:
         command = "update_package";
         done = "Updated";
@@ -628,7 +632,12 @@ static void *session_worker(void *unused)
             else
             {
                 change(&request);
-                if (channel_ready) more = LOAD_AFTER_CHANGE;
+                /* The ZIP list first where the user is looking at it. */
+                if (channel_ready)
+                    more = request.command == FOREVER_MENU_COMMAND_ADDONS_DELETE_ZIP ?
+                            LOAD_ZIPS_NOW | LOAD_INSTALLED | LOAD_UPDATES :
+                           request.command == FOREVER_MENU_COMMAND_ADDONS_INSTALL_ZIP ?
+                            (LOAD_AFTER_CHANGE & ~LOAD_ZIPS) | LOAD_ZIPS_NOW : LOAD_AFTER_CHANGE;
                 else publish_failure(FOREVER_ADDON_INSTALLED, channel_failure);
             }
         }

@@ -205,6 +205,13 @@ static void test_installed_statuses_and_plain_errors(void)
                                      error, sizeof(error)));
     assert(snapshot.count == 1);
 
+    static const char needing[] =
+        "{\"ok\":true,\"result\":[{\"key\":\"cat:s\",\"name\":\"S\",\"status\":\"ok\","
+        "\"missing_deps\":[{\"folder\":\"Other\"}],\"needs\":\"needs Other\",\"needs_note\":\"S: A needs it.\"}]}";
+    assert(!addonforge_parse_snapshot(FOREVER_ADDON_INSTALLED, needing, &snapshot, error, sizeof(error)));
+    assert(!strcmp(snapshot.rows[0].status, "needs Other"));
+    assert(!strcmp(snapshot.rows[0].description, "S: A needs it."));
+
     static const char failed_update[] =
         "{\"ok\":true,\"result\":[{\"key\":\"cat:limited\",\"name\":\"Limited\","
         "\"status\":\"error\",\"note\":\"GitHub API returned 429 rate limit\","

@@ -1168,6 +1168,43 @@ static void test_find_search_and_github(void)
     result = forever_menu_back(&menu);
     assert(result.command == FOREVER_MENU_COMMAND_ADDONS_CLOSE);
 
+    /* An addon with modules is one row, which opens the choice of its parts. */
+    {
+        static struct forever_addon_snapshot suite;
+        suite = snapshot;
+        add_row(&suite, "cat:s", "Suite", "Everything.")->modules = 2;
+        add_row(&suite, "cat:s:Two", "Suite: Two", "Second.")->part = 1;
+        add_row(&suite, "cat:s:Fish", "Suite: Fish", "Rods.")->part = 1;
+        add_row(&suite, "cat:s2:x", "Tail", "Its own addon.");
+        open_find(&menu, &suite);
+        assert(menu.addon_count == 7 && menu.addon_match_count == 6);
+        assert(forever_menu_find_set_query(&menu, "rods"));
+        assert(menu.addon_count == 2 && !strcmp(row_name(&menu, 1), "Suite"));
+        forever_menu_render(&menu, text, sizeof(text));
+        assert(strstr(text, "> Suite\t2 modules"));
+        assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_NONE);
+        assert(menu.addon_count == 3 && !strcmp(row_name(&menu, 0), "Suite") &&
+               !strcmp(row_name(&menu, 1), "Suite: Fish") && !strcmp(row_name(&menu, 2), "Suite: Two"));
+        /* The second half of a double click installs nothing. */
+        assert(forever_menu_click_guarded(&menu, 0) && !forever_menu_click_guarded(&menu, FOREVER_MENU_CLICK_GUARD_US));
+        menu.addon_selected = 2;
+        result = forever_menu_select(&menu);
+        assert(result.command == FOREVER_MENU_COMMAND_ADDONS_INSTALL && !strcmp(result.key, "cat:s:Two"));
+        /* The new list after it leaves the choice open, on the same row. */
+        forever_menu_addon_snapshot(&menu, &suite);
+        assert(menu.addon_count == 3 && menu.addon_selected == 2);
+        menu.addon_loading = 0;
+        assert(forever_menu_back(&menu).command == FOREVER_MENU_COMMAND_NONE);
+        assert(!strcmp(menu.addon_query, "rods") && menu.addon_count == 2 && menu.addon_selected == 1);
+        forever_menu_select(&menu);
+        menu.addon_selected = 0;
+        result = forever_menu_select(&menu);
+        assert(result.command == FOREVER_MENU_COMMAND_ADDONS_INSTALL && !strcmp(result.key, "cat:s"));
+        /* Gone from the catalogue: the results again. */
+        forever_menu_addon_snapshot(&menu, &snapshot);
+        assert(!menu.addon_suite[0] && menu.addon_count == 1);
+    }
+
     open_find(&menu, &snapshot);
     assert(forever_menu_find_set_query(&menu, "\xc3\xa9"));
     assert(menu.addon_count == 2 && !strcmp(row_name(&menu, 1), "Caf\xc3\xa9"));
@@ -1451,8 +1488,25 @@ static void test_state_machine(void)
     assert(strstr(text, "/data/forever/prefix/drive_c/Forever/Addons/ZIP"));
     assert(forever_menu_addon_button(&menu, FOREVER_ADDON_SQUARE).command ==
            FOREVER_MENU_COMMAND_ADDONS_LIST_ZIPS);
-    add_row(&snapshot, "My addon.zip", "My addon.zip", "");
+    snprintf(add_row(&snapshot, "My addon.zip", "My addon.zip", "")->removal, 20, "9f");
+    snprintf(snapshot.rows[0].status, sizeof(snapshot.rows[0].status), "Installed");
     forever_menu_addon_snapshot(&menu, &snapshot);
+    /* Where the files go is written there too when there are some. */
+    forever_menu_render(&menu, text, sizeof(text));
+    assert(strstr(text, "/data/forever/prefix/drive_c/Forever/Addons/ZIP") && strstr(text, "My addon.zip\tInstalled"));
+    /* R3 deletes the file, after a question of its own. */
+    assert(forever_menu_addon_button(&menu, FOREVER_ADDON_R3).command == FOREVER_MENU_COMMAND_NONE);
+    forever_menu_render(&menu, text, sizeof(text));
+    assert(strstr(text, "Delete ZIP file?") && strstr(text, "An installed addon stays.") && strstr(text, "  Delete\n"));
+    {
+        unsigned line = 0;
+        for (const char *at = text; at < strstr(text, "> Cancel"); at++) line += *at == '\n';
+        assert(line == FOREVER_MENU_LINE_CANCEL);
+    }
+    forever_menu_move(&menu, 1);
+    result = forever_menu_select(&menu);
+    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_DELETE_ZIP && !strcmp(result.key, "9f|My addon.zip"));
+    menu.addon_loading = 0;
     result = forever_menu_select(&menu);
     assert(result.command == FOREVER_MENU_COMMAND_ADDONS_INSPECT_ZIP && menu.addon_loading);
     assert(!strcmp(result.key, "My addon.zip"));

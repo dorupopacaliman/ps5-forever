@@ -1019,9 +1019,11 @@ static void render_menu(void)
 {
     static enum forever_menu_page shown = FOREVER_MENU_CLOSED;
     char text[FOREVER_MENU_TEXT_BYTES];
-    if (menu.page != shown)
+    static int suite;
+    if (menu.page != shown || suite != !!menu.addon_suite[0])
     {
         shown = menu.page;
+        suite = !!menu.addon_suite[0];
         menu_page_shown_at = now_us();
     }
     forever_menu_render(&menu, text, sizeof(text));

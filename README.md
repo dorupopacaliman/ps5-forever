@@ -129,6 +129,9 @@ Open **Addons** before pressing Play. **L1/R1** pick the WoW version,
 **Left/Right** switch between Installed, Updates, Find and ZIP files. **Cross** opens or installs, **Square** updates, **Triangle** updates
 all, **R3** removes. Changes load the next time WoW starts, or after `/reload`.
 
+Addons that an addon requires are installed with it when Find has them. Press
+**Cross** on an addon with modules, such as Improved Forever, to choose them.
+
 **Find:** the first row is for searching and for adding from GitHub. Type part
 of a name or description, or `owner/repo` or a GitHub link. Find covers
 [Forever's GitHub addon catalogue](https://github.com/dorupopacaliman/github-wow-addon-catalogue)
@@ -141,7 +144,8 @@ ZIP file.
 **ZIP files:** copy addon ZIPs by FTP to
 `/data/forever/prefix/drive_c/Forever/Addons/ZIP`, open the **ZIP files** tab and
 press Cross. You see the addon, its version and what it replaces before anything
-is installed. Files that don't belong in an addon and addons for another WoW
+is installed. A ZIP whose addon is installed says **Installed**; **R3** deletes the
+ZIP file, not the addon. Files that don't belong in an addon and addons for another WoW
 version are refused. The ZIP stays where it is. An addon with a known source
 gets updates like any other; otherwise copy a newer ZIP.
 

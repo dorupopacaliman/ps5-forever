@@ -47,6 +47,11 @@ static const char *answer(const char *command, const char *request)
         return "{\"name\":\"x y.zip\",\"title\":\"Xylo\",\"version\":\"3\",\"supported\":true,"
                "\"note\":\"New addon.\",\"fingerprint\":\"f1\"}";
     }
+    if (!strcmp(command, "delete_archive"))
+    {
+        assert(strstr(request, "{\"name\":\"x y.zip\",\"removal\":\"9f\"}"));
+        return "{\"message\":\"Deleted x y.zip.\"}";
+    }
     if (!strcmp(command, "install_archive"))
         assert(strstr(request, "{\"name\":\"x y.zip\",\"fingerprint\":\"f1\"}"));
     if (fail_change) return NULL;
@@ -309,7 +314,14 @@ int main(void)
     atomic_store(&hold, 0);
     UNTIL(!menu.addon_loading);
     LOCKED(assert(!strcmp(menu.status, "Installed Xylo from x y.zip.")));
-    UNTIL(strstr(requests, "catalog_list;list_archives;check_updates;"));
+    UNTIL(strstr(requests, "list_archives;scan;catalog_list;check_updates;"));
+
+    /* Deleting a ZIP file names exactly the one that was shown. */
+    LOCKED(requests[0] = 0; menu.addon_loading = 1);
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_DELETE_ZIP, 0, "9f|x y.zip"));
+    UNTIL(!menu.addon_loading);
+    LOCKED(assert(!strcmp(menu.status, "Deleted x y.zip.")));
+    UNTIL(!strcmp(requests, "delete_archive;list_archives;scan;check_updates;"));
 
     /* A refused change says why, and the lists are read again. */
     LOCKED(fail_change = 1; requests[0] = 0; menu.addon_loading = 1);

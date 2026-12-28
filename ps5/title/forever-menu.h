@@ -93,6 +93,7 @@ enum forever_menu_command
     FOREVER_MENU_COMMAND_ADDONS_LIST_ZIPS,
     FOREVER_MENU_COMMAND_ADDONS_INSPECT_ZIP,
     FOREVER_MENU_COMMAND_ADDONS_INSTALL_ZIP,
+    FOREVER_MENU_COMMAND_ADDONS_DELETE_ZIP,
     FOREVER_MENU_COMMAND_WAGO_IME,
     FOREVER_MENU_COMMAND_WAGO_SET,
     FOREVER_MENU_COMMAND_WAGO_FILE,
@@ -153,7 +154,8 @@ struct forever_addon_row
     char github[144]; /* catalogue: owner/repo, to find the row of a link */
     int curse_only;
     int checking; /* its update check has not answered yet */
-    unsigned modules; /* installed parts that are removed with it */
+    unsigned modules; /* installed parts that are removed with it; in Find all there are */
+    int part;         /* Find: a module, shown under the addon that its key begins with */
     char removal[20]; /* stands for the folders that Remove takes */
 };
 
@@ -226,6 +228,7 @@ struct forever_menu_state
     size_t addon_channel_count;
     enum forever_addon_tab addon_tab;
     int addon_sort_downloads;
+    char addon_suite[FOREVER_ADDON_KEY_BYTES]; /* Find shows this addon and its modules only */
     size_t addon_selected;
     size_t addon_scroll;
     int addon_loading; /* the service starts or changes something: look, but do not act */

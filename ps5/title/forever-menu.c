@@ -238,11 +238,47 @@ static int from_repo(const struct forever_addon_row *row, const char *repo)
     return row->github[0] && !ascii_compare(row->github, repo);
 }
 
+static int part_of(const struct forever_addon_row *row, const char *key)
+{
+    size_t length = strlen(key);
+    return row->part && !strncmp(row->key, key, length) && row->key[length] == ':';
+}
+
+/* 0: its repository is the link, 1: in the name, 2: in the description, 3: not. */
+static int row_match(const struct forever_menu_state *menu, const struct forever_addon_row *row,
+                     const char *repo)
+{
+    const char *name = row->filter_name[0] ? row->filter_name : row->name;
+    const char *description = row->filter_description[0] ? row->filter_description : row->description;
+    return repo && from_repo(row, repo) ? 0 :
+           ascii_contains(name, menu->addon_query) ? 1 :
+           ascii_contains(description, menu->addon_query) ? 2 : 3;
+}
+
+/* One addon and its modules, the addon first. 0: it is not in the catalogue any more. */
+static int view_suite(struct forever_menu_state *menu)
+{
+    size_t total = menu->addon_lists[FOREVER_ADDON_FIND].count;
+    for (int parts = 0; parts < 2; parts++)
+    {
+        for (size_t i = 0; i < total; i++)
+        {
+            const struct forever_addon_row *row = &menu->addon_catalog_rows[menu->addon_order[i]];
+            if (parts ? part_of(row, menu->addon_suite) : !strcmp(row->key, menu->addon_suite))
+                menu->addon_view[menu->addon_count++] = menu->addon_order[i];
+        }
+        if (!menu->addon_count) return 0;
+    }
+    return 1;
+}
+
 static void view_find(struct forever_menu_state *menu)
 {
     char repo[FOREVER_ADDON_KEY_BYTES], error[FOREVER_MENU_STATUS_BYTES];
     size_t total = menu->addon_lists[FOREVER_ADDON_FIND].count;
     int linked = !forever_menu_github_repo(menu->addon_query, repo, sizeof(repo), error, sizeof(error));
+    if (menu->addon_suite[0] && view_suite(menu)) return;
+    menu->addon_suite[0] = 0;
     memset(&menu->addon_search_row, 0, sizeof(menu->addon_search_row));
     snprintf(menu->addon_search_row.key, sizeof(menu->addon_search_row.key), "menu:search");
     menu->addon_view[menu->addon_count++] = VIEW_SEARCH;
@@ -266,12 +302,16 @@ static void view_find(struct forever_menu_state *menu)
         for (size_t i = 0; i < total; i++)
         {
             const struct forever_addon_row *row = &menu->addon_catalog_rows[menu->addon_order[i]];
-            const char *name = row->filter_name[0] ? row->filter_name : row->name;
-            const char *description = row->filter_description[0] ?
-                row->filter_description : row->description;
-            int found = linked && from_repo(row, repo) ? 0 :
-                ascii_contains(name, menu->addon_query) ? 1 :
-                ascii_contains(description, menu->addon_query) ? 2 : -1;
+            int found;
+            if (row->part) continue;
+            found = row_match(menu, row, linked ? repo : NULL);
+            /* A module is found as the addon that it belongs to. */
+            for (size_t j = 0; row->modules && found && j < total; j++)
+            {
+                const struct forever_addon_row *part = &menu->addon_catalog_rows[j];
+                int other = part_of(part, row->key) ? row_match(menu, part, NULL) : 3;
+                if (other < found) found = other;
+            }
             if (found != pass || menu->addon_count >= FOREVER_ADDON_VIEW_ROWS) continue;
             menu->addon_view[menu->addon_count++] = menu->addon_order[i];
             menu->addon_match_count++;
@@ -310,9 +350,23 @@ static void rebuild_view(struct forever_menu_state *menu, int first)
     addon_selection_visible(menu);
 }
 
+/* Back to the results, on the addon whose modules were shown. */
+static void leave_suite(struct forever_menu_state *menu)
+{
+    char key[FOREVER_ADDON_KEY_BYTES];
+    memcpy(key, menu->addon_suite, sizeof(key));
+    menu->addon_suite[0] = 0;
+    menu->addon_selected = menu->addon_scroll = 0;
+    rebuild_view(menu, 1);
+    for (size_t i = 0; i < menu->addon_count; i++)
+        if (!strcmp(forever_menu_addon_row(menu, i)->key, key)) menu->addon_selected = i;
+    addon_selection_visible(menu);
+}
+
 static void show_tab(struct forever_menu_state *menu, enum forever_addon_tab tab)
 {
     menu->addon_tab = tab;
+    menu->addon_suite[0] = 0;
     menu->addon_zip_asked[0] = 0;
     menu->addon_selected = menu->addon_scroll = 0;
     rebuild_view(menu, 1);
@@ -386,6 +440,7 @@ struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
             return none();
         }
         addon_working(menu, command == FOREVER_MENU_COMMAND_ADDONS_REMOVE ? "Removing addon..." :
+                      command == FOREVER_MENU_COMMAND_ADDONS_DELETE_ZIP ? "Deleting ZIP file..." :
                       "Installing from ZIP...");
         return addon_result(menu, command, menu->addon_confirm.key);
     }
@@ -412,6 +467,15 @@ struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
         const struct forever_addon_row *row = selected_addon(menu);
         if (find_special(row, "menu:search"))
             return addon_result(menu, FOREVER_MENU_COMMAND_ADDONS_SEARCH_IME, NULL);
+        if (row && menu->addon_tab == FOREVER_ADDON_FIND && row->modules && !menu->addon_suite[0])
+        {
+            snprintf(menu->addon_suite, sizeof(menu->addon_suite), "%s", row->key);
+            menu->addon_selected = menu->addon_scroll = 0;
+            rebuild_view(menu, 1);
+            menu->addon_selected = menu->addon_scroll = 0;
+            if (!menu->addon_loading) copy_status(menu, "Choose what to install. Back returns to the list.");
+            return none();
+        }
         if (!row || menu->addon_loading) return none();
         if (menu->addon_tab == FOREVER_ADDON_FIND)
         {
@@ -567,10 +631,10 @@ struct forever_menu_result forever_menu_addon_button(
         }
         return none();
     case FOREVER_ADDON_R3:
-        if (row && (menu->addon_tab == FOREVER_ADDON_INSTALLED ||
-                    menu->addon_tab == FOREVER_ADDON_UPDATES))
+        if (row && menu->addon_tab != FOREVER_ADDON_FIND)
         {
-            ask(menu, FOREVER_MENU_COMMAND_ADDONS_REMOVE, row);
+            ask(menu, menu->addon_tab == FOREVER_ADDON_ZIPS ? FOREVER_MENU_COMMAND_ADDONS_DELETE_ZIP :
+                      FOREVER_MENU_COMMAND_ADDONS_REMOVE, row);
             /* As for a ZIP: what was agreed to, then what it is about. */
             snprintf(menu->addon_confirm.key, sizeof(menu->addon_confirm.key), "%s|%.*s", row->removal,
                      (int)(sizeof(row->key) - sizeof(row->removal) - 1), row->key);
@@ -748,6 +812,7 @@ int forever_menu_find_set_query(struct forever_menu_state *menu, const char *que
         menu->addon_tab != FOREVER_ADDON_FIND) return 0;
     normalize_query(query, normalized);
     if (!strcmp(menu->addon_query, normalized)) return 0;
+    menu->addon_suite[0] = 0;
     memcpy(menu->addon_query, normalized, sizeof(menu->addon_query));
     rebuild_view(menu, 1);
     menu->addon_scroll = 0; /* the text being typed stays visible */
@@ -896,6 +961,12 @@ struct forever_menu_result forever_menu_back(struct forever_menu_state *menu)
     }
     if (menu->page == FOREVER_MENU_ADDON_PAGE)
     {
+        if (menu->addon_suite[0])
+        {
+            leave_suite(menu);
+            if (!menu->addon_loading) menu->status[0] = 0;
+            return none();
+        }
         if (menu->addon_tab == FOREVER_ADDON_FIND && menu->addon_query[0] &&
             forever_menu_find_set_query(menu, ""))
             return none();
@@ -978,7 +1049,8 @@ struct forever_menu_result forever_menu_click_line(struct forever_menu_state *me
 
 int forever_menu_click_guarded(const struct forever_menu_state *menu, unsigned long long shown_us)
 {
-    return (confirmation_page(menu) || menu->page == FOREVER_MENU_ADDON_CONFIRM) &&
+    return (confirmation_page(menu) || menu->page == FOREVER_MENU_ADDON_CONFIRM ||
+            (menu->page == FOREVER_MENU_ADDON_PAGE && menu->addon_suite[0])) &&
            shown_us < FOREVER_MENU_CLICK_GUARD_US;
 }
 
@@ -1096,13 +1168,14 @@ static void render_empty(const struct forever_menu_state *menu, struct text_writ
         append(writer, "Loading...");
     else if (menu->addon_tab == FOREVER_ADDON_FIND)
     {
+        if (menu->addon_suite[0]) return;
         if (notice[0]) append(writer, "%s", notice);
         else if (menu->addon_query[0] && menu->addon_count == 1)
             append(writer, "No addons match \"%s\"", query_tail(menu->addon_query, 48));
     }
     else if (menu->addon_count) return;
     else if (menu->addon_tab == FOREVER_ADDON_ZIPS)
-        append(writer, "Copy addon ZIP files by FTP to\n /data/forever/prefix/drive_c/Forever/Addons/ZIP");
+        append(writer, "There are no ZIP files yet. Press Square after copying.");
     else if (menu->addon_tab == FOREVER_ADDON_UPDATES)
     {
         int checking;
@@ -1149,6 +1222,11 @@ static void render_addons(const struct forever_menu_state *menu, char *text, siz
                 snprintf(downloads, sizeof(downloads), "%llu downloads", row->downloads);
                 status = downloads;
             }
+            if (menu->addon_tab == FOREVER_ADDON_FIND && row->modules && !menu->addon_suite[0])
+            {
+                snprintf(downloads, sizeof(downloads), "%u modules", row->modules);
+                status = downloads;
+            }
             append(&writer, "%s %s\t%s\n", mark(index == menu->addon_selected),
                    row->name, status);
         }
@@ -1172,6 +1250,12 @@ static void render_addons(const struct forever_menu_state *menu, char *text, siz
             append(&writer, " Last update\t%s\n",
                    selected->updated[0] ? selected->updated : "Unknown");
         }
+    }
+    if (menu->addon_tab == FOREVER_ADDON_ZIPS)
+    {
+        if (!selected) append(&writer, " ---------------------------------------------\n");
+        append(&writer, " Copy addon ZIP files by FTP to\n"
+                        " /data/forever/prefix/drive_c/Forever/Addons/ZIP\n");
     }
     append(&writer, " \n ");
     if (menu->status[0]) append(&writer, "%s", menu->status);
@@ -1249,6 +1333,7 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
     {
         int removing = menu->addon_confirmation == FOREVER_MENU_COMMAND_ADDONS_REMOVE;
         int zip = menu->addon_confirmation == FOREVER_MENU_COMMAND_ADDONS_INSTALL_ZIP;
+        int file = menu->addon_confirmation == FOREVER_MENU_COMMAND_ADDONS_DELETE_ZIP;
         char stays[96] = "Your settings for it stay.";
         if (menu->addon_confirm.modules == 1)
             snprintf(stays, sizeof(stays), "Its module is removed too. Your settings stay.");
@@ -1265,17 +1350,17 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
                  "\n"
                  "%s Cancel\n"
                  "%s %s\n",
-                 removing ? "Remove addon" : "Install from ZIP",
+                 removing ? "Remove addon" : file ? "Delete ZIP file" : "Install from ZIP",
                  menu->addon_confirm.name, zip && menu->addon_zip.version[0] ? " " : "",
                  zip ? menu->addon_zip.version : "",
-                 zip ? menu->addon_zip.note : stays,
+                 zip ? menu->addon_zip.note : file ? "Only the ZIP file is deleted. An installed addon stays." : stays,
                  /* Always as many lines, which are clicked by their number. */
-                 zip ? "File: " : "Changes load the next time WoW starts, or type",
+                 zip ? "File: " : file ? "This cannot be undone." : "Changes load the next time WoW starts, or type",
                  zip ? strchr(menu->addon_confirm.key, '|') + 1 : "",
-                 zip ? "Loads the next time WoW starts, or after /reload." : "/reload in WoW.",
+                 zip ? "Loads the next time WoW starts, or after /reload." : file ? "" : "/reload in WoW.",
                  mark(!menu->confirmation_selected),
                  mark(menu->confirmation_selected),
-                 removing ? "Remove" : "Install");
+                 removing ? "Remove" : file ? "Delete" : "Install");
         return;
     }
     if (menu->page == FOREVER_MENU_CONFIRM_RESET_SETTINGS)

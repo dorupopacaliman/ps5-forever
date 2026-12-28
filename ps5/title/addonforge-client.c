@@ -546,8 +546,12 @@ static int parse_row(enum forever_addon_tab tab, const char *begin, const char *
             strlen(row->key) + 1 >= sizeof(row->key)) return 0;
         snprintf(row->status, sizeof(row->status), "%llu.%llu MB",
                  bytes / 1000000, bytes / 100000 % 10);
-        snprintf(row->description, sizeof(row->description),
-                 "Shows what is inside before anything is installed.");
+        if (json_string(begin, end, "state", raw_status, sizeof(raw_status)) && raw_status[0])
+            snprintf(row->status, sizeof(row->status), "%s", raw_status);
+        if (!json_string(begin, end, "desc", row->description, sizeof(row->description)) || !row->description[0])
+            snprintf(row->description, sizeof(row->description),
+                     "Shows what is inside before anything is installed.");
+        json_string(begin, end, "removal", row->removal, sizeof(row->removal));
         row->installable = 1;
         return row->key[0] != 0;
     }
@@ -582,6 +586,7 @@ static int parse_row(enum forever_addon_tab tab, const char *begin, const char *
     row->update_available = json_bool(begin, end, "update_available");
     row->modules = (unsigned)json_u64(begin, end, "modules");
     json_string(begin, end, "removal", row->removal, sizeof(row->removal));
+    row->part = json_bool(begin, end, "part");
     github = json_present(begin, end, "github");
     wago = json_present(begin, end, "wago");
     wowi = json_present(begin, end, "wowi");
@@ -637,7 +642,12 @@ static int parse_row(enum forever_addon_tab tab, const char *begin, const char *
         }
         else if (json_bool(begin, end, "pinned")) snprintf(row->status, sizeof(row->status), "pinned");
         else if (json_array_nonempty(begin, end, "missing_deps"))
-            snprintf(row->status, sizeof(row->status), "missing dependency");
+        {
+            if (!json_string(begin, end, "needs", row->status, sizeof(row->status)) || !row->status[0])
+                snprintf(row->status, sizeof(row->status), "missing dependency");
+            json_string(begin, end, "needs_note", update_note, sizeof(update_note));
+            if (update_note[0]) memcpy(row->description, update_note, sizeof(row->description));
+        }
         else if (!strcmp(raw_status, "curse-only"))
         {
             snprintf(row->status, sizeof(row->status), "CurseForge only");
