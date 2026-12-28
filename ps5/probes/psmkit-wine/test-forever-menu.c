@@ -755,7 +755,7 @@ static void test_voice_menu(void)
     forever_menu_move(&menu, 1);
     assert(menu.selected == FOREVER_MENU_VOICE_LANGUAGE);
     forever_menu_move(&menu, 1);
-    assert(menu.selected == FOREVER_MENU_ADDONS);
+    assert(menu.selected == FOREVER_MENU_RESET_SETTINGS);
     forever_menu_close(&menu);
     forever_menu_open(&menu, &values);
     assert(!menu.voice_downloading && !menu.status[0]);
@@ -771,10 +771,12 @@ static void test_voice_language_menu(void)
     forever_menu_open(&menu, &values);
     forever_menu_render(&menu, text, sizeof(text));
     const char *voice = strstr(text, "Voice-to-Text\tOn"), *language = strstr(text, "Voice language\tAuto");
-    const char *addons = strstr(text, "Add-ons...");
-    assert(voice && language && addons && voice < language && language < addons);
+    const char *addons = strstr(text, "Addons\tManage\n ----");
+    assert(voice && language && addons && addons < voice && voice < language);
     assert(FOREVER_MENU_LINE_VOICE_LANGUAGE == FOREVER_MENU_LINE_VOICE + 1);
-    assert(FOREVER_MENU_LINE_ADDONS == FOREVER_MENU_LINE_VOICE_LANGUAGE + 1);
+    /* Addons comes first, with a rule before the settings. */
+    assert(FOREVER_MENU_LINE_FRAME_GENERATION == FOREVER_MENU_LINE_ADDONS + 2);
+    assert(!strstr(text, "...") && !strstr(text, "\xe2\x80\xa6") && !strstr(text, "Add-on"));
     /* Rendered rows: title 0, rule 1, then one row per line constant. */
     unsigned line = 0;
     for (const char *at = text; at < language; at++) line += *at == '\n';
@@ -1033,8 +1035,8 @@ static void test_reset_menu(void)
     forever_menu_open(&menu, &values);
     forever_menu_render(&menu, text, sizeof(text));
     assert(!strncmp(text, " Forever Launcher " FOREVER_VERSION "\n", strlen(" Forever Launcher " FOREVER_VERSION "\n")));
-    assert(strstr(text, "Reset all settings...\n"));
-    for (const char *at = text; at < strstr(text, "Reset all settings..."); at++) line += *at == '\n';
+    assert(strstr(text, "Reset all settings\n"));
+    for (const char *at = text; at < strstr(text, "Reset all settings"); at++) line += *at == '\n';
     assert(line == FOREVER_MENU_LINE_RESET_SETTINGS && FOREVER_MENU_LINE_REINSTALL == line + 1);
     assert(!forever_menu_click_guarded(&menu, 0)); /* only questions are guarded */
 
@@ -1093,6 +1095,25 @@ static void test_deletion_scope(void)
      * this helper only proves that no caller can widen the fixed root set. */
 }
 
+static const char *row_name(const struct forever_menu_state *menu, size_t index)
+{
+    const struct forever_addon_row *row = forever_menu_addon_row(menu, index);
+    assert(row);
+    return row->name;
+}
+
+static struct forever_addon_row *add_row(struct forever_addon_snapshot *snapshot, const char *key,
+                                         const char *name, const char *description)
+{
+    struct forever_addon_row *row = &snapshot->rows[snapshot->count++];
+    memset(row, 0, sizeof(*row));
+    snprintf(row->key, sizeof(row->key), "%s", key);
+    snprintf(row->name, sizeof(row->name), "%s", name);
+    snprintf(row->description, sizeof(row->description), "%s", description);
+    row->installable = 1;
+    return row;
+}
+
 static void open_find(struct forever_menu_state *menu, struct forever_addon_snapshot *snapshot)
 {
     struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1};
@@ -1106,87 +1127,86 @@ static void open_find(struct forever_menu_state *menu, struct forever_addon_snap
 static void test_find_search_and_github(void)
 {
     static struct forever_menu_state menu;
-    static struct forever_addon_snapshot snapshot = {.tab = FOREVER_ADDON_FIND, .count = 4};
+    static struct forever_addon_snapshot snapshot = {.tab = FOREVER_ADDON_FIND};
     struct forever_menu_result result;
     char repo[FOREVER_ADDON_KEY_BYTES], error[FOREVER_MENU_STATUS_BYTES];
     char text[FOREVER_MENU_TEXT_BYTES];
 
-    snprintf(snapshot.rows[0].key, sizeof(snapshot.rows[0].key), "cat:zulu");
-    snprintf(snapshot.rows[0].name, sizeof(snapshot.rows[0].name), "Zulu");
-    snprintf(snapshot.rows[0].description, sizeof(snapshot.rows[0].description),
-             "A bags organizer.");
-    snapshot.rows[0].downloads = 10;
-    snapshot.rows[0].installable = 1;
-    snprintf(snapshot.rows[1].key, sizeof(snapshot.rows[1].key), "cat:cafe");
-    snprintf(snapshot.rows[1].name, sizeof(snapshot.rows[1].name), "Caf\xc3\xa9");
-    snprintf(snapshot.rows[1].description, sizeof(snapshot.rows[1].description), "Recipes.");
-    snapshot.rows[1].downloads = 5;
-    snapshot.rows[1].installable = 1;
-    snprintf(snapshot.rows[2].key, sizeof(snapshot.rows[2].key), "cat:alpha");
-    snprintf(snapshot.rows[2].name, sizeof(snapshot.rows[2].name), "Alpha");
-    snprintf(snapshot.rows[2].description, sizeof(snapshot.rows[2].description),
-             "RAID tools.");
-    snapshot.rows[2].downloads = 30;
-    snapshot.rows[2].installable = 1;
-    snprintf(snapshot.rows[3].key, sizeof(snapshot.rows[3].key), "cat:beta");
-    snprintf(snapshot.rows[3].name, sizeof(snapshot.rows[3].name), "Beta");
-    snprintf(snapshot.rows[3].description, sizeof(snapshot.rows[3].description), "Nothing.");
-    snapshot.rows[3].downloads = 20;
-    snapshot.rows[3].installable = 1;
+    add_row(&snapshot, "cat:zulu", "Zulu", "A bags organizer.")->downloads = 10;
+    add_row(&snapshot, "cat:cafe", "Caf\xc3\xa9", "Recipes.")->downloads = 5;
+    add_row(&snapshot, "cat:alpha", "Alpha", "RAID tools.")->downloads = 30;
+    add_row(&snapshot, "cat:beta", "Beta", "Nothing.")->downloads = 20;
+    snprintf(snapshot.rows[2].github, sizeof(snapshot.rows[2].github), "Owner/Alpha");
 
+    /* One row for both ways to find an addon, and no other special row. */
     open_find(&menu, &snapshot);
-    assert(menu.addon_count == 6);
-    assert(!strcmp(menu.addon_rows[0].name, "Search\xe2\x80\xa6"));
-    assert(!strcmp(menu.addon_rows[5].name, "Add from GitHub link\xe2\x80\xa6"));
+    assert(menu.addon_count == 5 && !strcmp(row_name(&menu, 1), "Alpha") &&
+           !strcmp(row_name(&menu, 4), "Zulu"));
+    forever_menu_render(&menu, text, sizeof(text));
+    assert(strstr(text, "> Search or add from GitHub\t") && !strstr(text, "Search..."));
 
+    /* What is typed is on that row at once, with a caret while typing. */
+    assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_ADDONS_SEARCH_IME);
+    menu.addon_typing = 1;
+    forever_menu_render(&menu, text, sizeof(text));
+    assert(strstr(text, "  Search: |\t") || strstr(text, "> Search: |\t"));
     assert(forever_menu_find_append(&menu, "rA"));
     assert(forever_menu_find_append(&menu, "iD"));
     assert(!strcmp(menu.addon_query, "rAiD"));
-    assert(menu.addon_count == 3 && menu.addon_selected == 1);
-    assert(!strcmp(menu.addon_rows[1].name, "Alpha")); /* description match */
+    assert(menu.addon_count == 2 && menu.addon_selected == 1);
+    assert(!strcmp(row_name(&menu, 1), "Alpha")); /* description match */
     forever_menu_render(&menu, text, sizeof(text));
-    assert(strstr(text, "Find: \"rAiD\""));
+    assert(strstr(text, "Search: rAiD|\t1 found"));
+    menu.addon_typing = 0;
+    forever_menu_render(&menu, text, sizeof(text));
+    assert(strstr(text, "Search: rAiD\t1 found"));
     menu.addon_loading = 1; /* Circle still clears while an install is running. */
-
     result = forever_menu_back(&menu);
     assert(result.command == FOREVER_MENU_COMMAND_NONE);
     assert(menu.page == FOREVER_MENU_ADDON_PAGE && !menu.addon_query[0]);
-    assert(menu.addon_count == 6); /* Circle clears before leaving Find. */
+    assert(menu.addon_count == 5); /* Circle clears before leaving Find. */
     result = forever_menu_back(&menu);
     assert(result.command == FOREVER_MENU_COMMAND_ADDONS_CLOSE);
 
     open_find(&menu, &snapshot);
     assert(forever_menu_find_set_query(&menu, "\xc3\xa9"));
-    assert(menu.addon_count == 3 && !strcmp(menu.addon_rows[1].name, "Caf\xc3\xa9"));
+    assert(menu.addon_count == 2 && !strcmp(row_name(&menu, 1), "Caf\xc3\xa9"));
     assert(forever_menu_find_set_query(&menu, "absent"));
-    assert(menu.addon_count == 2 && menu.addon_selected == 0);
+    assert(menu.addon_count == 1 && menu.addon_selected == 0);
     forever_menu_render(&menu, text, sizeof(text));
-    assert(strstr(text, "No add-ons match \"absent\""));
+    assert(strstr(text, "No addons match \"absent\""));
 
     assert(forever_menu_find_set_query(&menu, "old")); /* the live keyboard query */
     forever_menu_find_ime(&menu, "replacement", 0);
     assert(!strcmp(menu.addon_query, "old")); /* IME cancel keeps the typed query. */
     forever_menu_find_ime(&menu, "be", 1);
-    assert(!strcmp(menu.addon_query, "be") && !strcmp(menu.addon_rows[1].name, "Beta"));
+    assert(!strcmp(menu.addon_query, "be") && !strcmp(row_name(&menu, 1), "Beta"));
     assert(forever_menu_find_backspace(&menu));
     assert(!strcmp(menu.addon_query, "b"));
+    assert(!strcmp(row_name(&menu, 1), "Beta") && !strcmp(row_name(&menu, 2), "Zulu")); /* names first */
     {
-        char long_query[96];
+        /* Of a long link the end stays visible. */
+        char long_query[400];
         memset(long_query, 'w', sizeof(long_query) - 1);
         long_query[sizeof(long_query) - 1] = 0;
         assert(forever_menu_find_set_query(&menu, long_query));
         assert(strlen(menu.addon_query) == FOREVER_ADDON_QUERY_BYTES - 1);
         assert(!forever_menu_find_append(&menu, "x"));
+        assert(forever_menu_find_set_query(&menu, "https://github.com/someone-with-a-long-name/a-long-name-END"));
+        menu.addon_typing = 1;
+        forever_menu_render(&menu, text, sizeof(text));
+        assert(strstr(text, "Search: \xe2\x80\xa6") && strstr(text, "-long-name-END|\t"));
+        menu.addon_typing = 0;
     }
 
     assert(forever_menu_find_set_query(&menu, ""));
     forever_menu_addon_button(&menu, FOREVER_ADDON_SQUARE);
     assert(menu.addon_sort_downloads);
-    assert(!strcmp(menu.addon_rows[1].name, "Alpha"));
-    assert(!strcmp(menu.addon_rows[2].name, "Beta"));
+    assert(!strcmp(row_name(&menu, 1), "Alpha"));
+    assert(!strcmp(row_name(&menu, 2), "Beta"));
     assert(forever_menu_find_set_query(&menu, "a"));
-    assert(!strcmp(menu.addon_rows[1].name, "Alpha"));
-    assert(!strcmp(menu.addon_rows[2].name, "Beta")); /* filtering preserves sort */
+    assert(!strcmp(row_name(&menu, 1), "Alpha"));
+    assert(!strcmp(row_name(&menu, 2), "Beta")); /* filtering preserves sort */
 
     assert(!forever_menu_github_repo("owner/repo", repo, sizeof(repo), error, sizeof(error)));
     assert(!strcmp(repo, "owner/repo"));
@@ -1198,13 +1218,13 @@ static void test_find_search_and_github(void)
     assert(!forever_menu_github_repo("https://www.github.com/a/b.git/", repo, sizeof(repo),
                                      error, sizeof(error)));
     assert(!strcmp(repo, "a/b"));
-    assert(forever_menu_github_repo("http://github.com/a/b", repo, sizeof(repo),
-                                    error, sizeof(error)));
-    assert(forever_menu_github_repo("https://example.com/a/b", repo, sizeof(repo),
-                                    error, sizeof(error)));
-    assert(forever_menu_github_repo("owner", repo, sizeof(repo), error, sizeof(error)));
-    assert(forever_menu_github_repo("owner/re po", repo, sizeof(repo), error, sizeof(error)));
-    assert(forever_menu_github_repo("owner/repo?x=1", repo, sizeof(repo), error, sizeof(error)));
+    assert(!forever_menu_github_repo("github.com/a/b?tab=readme", repo, sizeof(repo), error, sizeof(error)));
+    assert(!strcmp(repo, "a/b"));
+    static const char *const refused[] = {
+        "http://github.com/a/b", "https://example.com/a/b", "owner", "owner/re po",
+        "owner/repo?x=1", "owner/", "/repo", "own.er/repo"};
+    for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++)
+        assert(forever_menu_github_repo(refused[i], repo, sizeof(repo), error, sizeof(error)));
     {
         char too_long[110] = {0};
         memset(too_long, 'a', 101);
@@ -1212,6 +1232,7 @@ static void test_find_search_and_github(void)
         assert(forever_menu_github_repo(too_long, repo, sizeof(repo), error, sizeof(error)));
     }
 
+    /* A search result installs. */
     open_find(&menu, &snapshot);
     result = forever_menu_select(&menu); /* pad CROSS on Search */
     assert(result.command == FOREVER_MENU_COMMAND_ADDONS_SEARCH_IME);
@@ -1220,26 +1241,23 @@ static void test_find_search_and_github(void)
     assert(result.command == FOREVER_MENU_COMMAND_ADDONS_INSTALL);
     assert(!strcmp(result.key, "cat:zulu"));
 
+    /* A link the catalogue does not know offers itself, and says what it is. */
     open_find(&menu, &snapshot);
+    forever_menu_find_ime(&menu, "https://github.com/owner/repo.git", 1);
+    assert(menu.addon_count == 2 && menu.addon_selected == 1);
+    forever_menu_render(&menu, text, sizeof(text));
+    assert(strstr(text, "> Install owner/repo\tfrom GitHub"));
     result = forever_menu_select(&menu);
-    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_SEARCH_IME);
-    menu.addon_selected = menu.addon_count - 1;
-    result = forever_menu_select(&menu);
-    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_GITHUB_IME);
-    result = forever_menu_github_ime(&menu, "https://github.com/owner/repo.git", 0);
-    assert(result.command == FOREVER_MENU_COMMAND_NONE &&
-           menu.addon_tab == FOREVER_ADDON_FIND);
-    result = forever_menu_github_ime(&menu, "https://example.com/owner/repo", 1);
-    assert(result.command == FOREVER_MENU_COMMAND_NONE &&
-           menu.addon_tab == FOREVER_ADDON_FIND);
-    assert(!strcmp(menu.status,
-                   "Enter owner/repo or an https://github.com/owner/repo link."));
-    result = forever_menu_github_ime(&menu, "https://github.com/owner/repo.git", 1);
     assert(result.command == FOREVER_MENU_COMMAND_ADDONS_INSTALL_GITHUB);
-    assert(!strcmp(result.key, "owner/repo"));
-    assert(result.tab == FOREVER_ADDON_INSTALLED && menu.addon_loading);
-}
+    assert(!strcmp(result.key, "owner/repo") && menu.addon_loading);
 
+    /* A known one is the catalogue's row, which knows how to update it. */
+    open_find(&menu, &snapshot);
+    forever_menu_find_ime(&menu, "github.com/owner/alpha", 1);
+    assert(menu.addon_count == 2 && !strcmp(row_name(&menu, 1), "Alpha"));
+    result = forever_menu_select(&menu);
+    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_INSTALL && !strcmp(result.key, "cat:alpha"));
+}
 
 static void test_exit_menu(void)
 {
@@ -1264,7 +1282,7 @@ static void test_exit_menu(void)
     forever_menu_move(&menu, 1);
     assert(menu.selected == FOREVER_MENU_EXIT);
     forever_menu_move(&menu, 1);
-    assert(menu.selected == FOREVER_MENU_FRAME_GENERATION);
+    assert(menu.selected == FOREVER_MENU_ADDONS);
 
     assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_EXIT).command ==
            FOREVER_MENU_COMMAND_NONE);
@@ -1310,166 +1328,217 @@ static void test_state_machine(void)
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
 
+    static const enum forever_menu_item order[] = {
+        FOREVER_MENU_FRAME_GENERATION, FOREVER_MENU_HDR, FOREVER_MENU_HUD, FOREVER_MENU_INVERT_SCROLL,
+        FOREVER_MENU_TOUCHPAD_MOUSE, FOREVER_MENU_VOICE, FOREVER_MENU_VOICE_LANGUAGE,
+        FOREVER_MENU_RESET_SETTINGS};
     forever_menu_init(&menu);
     assert(!forever_menu_is_open(&menu));
     forever_menu_open(&menu, &values);
-    assert(menu.page == FOREVER_MENU_MAIN && menu.selected == FOREVER_MENU_FRAME_GENERATION);
+    assert(menu.page == FOREVER_MENU_MAIN && menu.selected == FOREVER_MENU_ADDONS);
     forever_menu_move(&menu, -1);
     assert(menu.selected == FOREVER_MENU_EXIT);
     forever_menu_move(&menu, 1);
-    assert(menu.selected == FOREVER_MENU_FRAME_GENERATION);
-    forever_menu_move(&menu, 1);
-    forever_menu_move(&menu, 1);
-    forever_menu_move(&menu, 1);
-    assert(menu.selected == FOREVER_MENU_INVERT_SCROLL);
-    forever_menu_move(&menu, 1);
-    assert(menu.selected == FOREVER_MENU_TOUCHPAD_MOUSE);
-    forever_menu_move(&menu, 1);
-    assert(menu.selected == FOREVER_MENU_VOICE);
-    forever_menu_move(&menu, 1);
-    assert(menu.selected == FOREVER_MENU_VOICE_LANGUAGE);
-    forever_menu_move(&menu, 1);
     assert(menu.selected == FOREVER_MENU_ADDONS);
+    for (size_t i = 0; i < sizeof(order) / sizeof(order[0]); i++)
+    {
+        forever_menu_move(&menu, 1);
+        assert(menu.selected == order[i]);
+    }
+    forever_menu_open(&menu, &values);
     result = forever_menu_select(&menu);
     assert(result.command == FOREVER_MENU_COMMAND_ADDONS_OPEN);
     assert(menu.page == FOREVER_MENU_ADDON_PAGE && menu.addon_loading);
     forever_menu_render(&menu, text, sizeof(text));
-    assert(strstr(text, "Detecting installed WoW channels"));
-    assert(strstr(text, "[Installed]"));
+    assert(strstr(text, " Addons \xe2\x80\x94 Detecting installed WoW channels"));
+    assert(strstr(text, "[Installed]") && strstr(text, "ZIP files"));
+
+    /* The installed list answers the opening; the others arrive by themselves. */
     snapshot.tab = FOREVER_ADDON_INSTALLED;
-    snapshot.count = 0;
     snapshot.channel_count = 3;
+    snprintf(snapshot.channels[0].path, sizeof(snapshot.channels[0].path), "C:\\_retail_");
     snprintf(snapshot.channels[0].label, sizeof(snapshot.channels[0].label), "WoW Retail");
+    snprintf(snapshot.channels[1].path, sizeof(snapshot.channels[1].path), "C:\\_classic_era_");
     snprintf(snapshot.channels[1].label, sizeof(snapshot.channels[1].label), "WoW Classic Era");
-    snprintf(snapshot.channels[2].label, sizeof(snapshot.channels[2].label), "_future_");
+    add_row(&snapshot, "cat:beta", "Beta", "")->update_available = 1;
+    add_row(&snapshot, "cat:old", "Old", "");
     forever_menu_addon_snapshot(&menu, &snapshot);
+    assert(!menu.addon_loading && menu.addon_count == 2);
 
+    /* A check that failed does not go on for ever. */
+    menu.addon_installed_rows[1].checking = 1;
+    snapshot.failed = 1;
+    snprintf(snapshot.notice, sizeof(snapshot.notice), "No answer.");
+    forever_menu_addon_snapshot(&menu, &snapshot);
+    assert(!menu.addon_installed_rows[1].checking && !strcmp(menu.addon_installed_rows[1].status, "check failed"));
+    snapshot.failed = 0;
+    snapshot.notice[0] = 0;
+    forever_menu_addon_snapshot(&menu, &snapshot);
+    assert(!menu.addon_installed_rows[1].check_failed);
+
+    /* Changing tabs asks the service for nothing, and never waits. */
     result = forever_menu_addon_button(&menu, FOREVER_ADDON_RIGHT);
-    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_REFRESH);
-    assert(result.tab == FOREVER_ADDON_UPDATES);
-    snapshot.tab = FOREVER_ADDON_UPDATES;
-    forever_menu_addon_snapshot(&menu, &snapshot);
-    result = forever_menu_addon_button(&menu, FOREVER_ADDON_R1);
-    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_REFRESH);
-    assert(result.channel == 1);
-    snapshot.tab = FOREVER_ADDON_UPDATES;
-    snapshot.count = 0;
-    forever_menu_addon_snapshot(&menu, &snapshot);
+    assert(result.command == FOREVER_MENU_COMMAND_NONE && menu.addon_tab == FOREVER_ADDON_UPDATES);
+    assert(menu.addon_count == 1 && !strcmp(row_name(&menu, 0), "Beta"));
     forever_menu_render(&menu, text, sizeof(text));
-    assert(strstr(text, "WoW Classic Era"));
-    result = forever_menu_addon_button(&menu, FOREVER_ADDON_R1);
-    assert(result.channel == 2);
-    forever_menu_addon_snapshot(&menu, &snapshot);
-    forever_menu_render(&menu, text, sizeof(text));
-    assert(strstr(text, "_future_"));
-    snprintf(snapshot.message, sizeof(snapshot.message), "Add-ons aren't supported for this WoW version yet");
-    forever_menu_addon_snapshot(&menu, &snapshot);
-    forever_menu_render(&menu, text, sizeof(text));
-    assert(strstr(text, "Add-ons aren't supported for this WoW version yet"));
-    snapshot.message[0] = 0;
-    result = forever_menu_addon_button(&menu, FOREVER_ADDON_R1);
-    assert(result.channel == 0);
-    forever_menu_addon_snapshot(&menu, &snapshot);
-    result = forever_menu_addon_button(&menu, FOREVER_ADDON_RIGHT);
-    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_REFRESH);
-    assert(result.tab == FOREVER_ADDON_FIND);
-    snapshot.tab = FOREVER_ADDON_FIND;
-    snapshot.count = 0;
-    forever_menu_addon_snapshot(&menu, &snapshot);
-    forever_menu_render(&menu, text, sizeof(text));
-    assert(!strstr(text, " Source\t") && !strstr(text, " Last update\t"));
+    assert(strstr(text, "[Updates (1)]"));
     menu.addon_loading = 1;
-    forever_menu_addon_progress(&menu, "Downloading add-on... 37%");
+    assert(forever_menu_addon_button(&menu, FOREVER_ADDON_RIGHT).command == FOREVER_MENU_COMMAND_NONE);
+    assert(menu.addon_tab == FOREVER_ADDON_FIND);
     forever_menu_render(&menu, text, sizeof(text));
-    assert(strstr(text, "Downloading add-on... 37%"));
-    forever_menu_addon_progress(&menu, "Unpacking add-on... 2000/5960 files");
-    forever_menu_render(&menu, text, sizeof(text));
-    assert(strstr(text, "Unpacking add-on... 2000/5960 files"));
+    assert(strstr(text, "Loading...") || menu.status[0]);
 
     snapshot.tab = FOREVER_ADDON_FIND;
-    snapshot.count = 2;
-    snprintf(snapshot.rows[0].key, sizeof(snapshot.rows[0].key), "cat:alpha");
-    snprintf(snapshot.rows[0].name, sizeof(snapshot.rows[0].name), "Alpha");
-    snprintf(snapshot.rows[0].description, sizeof(snapshot.rows[0].description), "A useful addon.");
-    snprintf(snapshot.rows[0].source, sizeof(snapshot.rows[0].source), "GitHub");
-    snapshot.rows[0].installable = 1;
-    snapshot.rows[0].downloads = 7;
-    snprintf(snapshot.rows[1].key, sizeof(snapshot.rows[1].key), "cat:curse");
-    snprintf(snapshot.rows[1].name, sizeof(snapshot.rows[1].name), "Curse Example");
-    snprintf(snapshot.rows[1].description, sizeof(snapshot.rows[1].description), "Link only.");
-    snprintf(snapshot.rows[1].source, sizeof(snapshot.rows[1].source), "CurseForge");
-    snapshot.rows[1].curse_only = 1;
-    snapshot.rows[1].downloads = 42;
+    snapshot.partial = 1;
+    snapshot.count = 0;
+    {
+        struct forever_addon_row *row = add_row(&snapshot, "cat:curse", "Curse Example", "Link only.");
+        row->curse_only = 1;
+        row->installable = 0;
+        row->downloads = 42;
+        add_row(&snapshot, "cat:alpha", "Alpha", "A useful addon.")->downloads = 7;
+    }
     forever_menu_addon_snapshot(&menu, &snapshot);
-    menu.addon_selected = 1;
+    assert(menu.addon_loading && menu.addon_count == 3); /* not what the user waits for */
+    forever_menu_addon_progress(&menu, "Downloading addon... 37%");
     forever_menu_render(&menu, text, sizeof(text));
-    assert(strstr(text, " Last update\tUnknown"));
-    assert(menu.addon_tab == FOREVER_ADDON_FIND && menu.addon_count == 4);
+    assert(strstr(text, "Downloading addon... 37%"));
+    menu.addon_loading = 0;
+    menu.status[0] = 0;
+
     result = forever_menu_addon_button(&menu, FOREVER_ADDON_SQUARE);
     assert(result.command == FOREVER_MENU_COMMAND_NONE && menu.addon_sort_downloads);
-    assert(!strcmp(menu.addon_rows[1].name, "Curse Example"));
+    assert(!strcmp(row_name(&menu, 1), "Curse Example"));
     forever_menu_addon_button(&menu, FOREVER_ADDON_SQUARE);
-    assert(!menu.addon_sort_downloads && !strcmp(menu.addon_rows[1].name, "Alpha"));
+    assert(!menu.addon_sort_downloads && !strcmp(row_name(&menu, 1), "Alpha"));
     menu.addon_selected = 1;
     result = forever_menu_select(&menu);
-    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_INSTALL);
-    assert(!strcmp(result.key, "cat:alpha"));
-    forever_menu_addon_snapshot(&menu, &snapshot);
+    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_INSTALL && !strcmp(result.key, "cat:alpha"));
+    menu.addon_loading = 0;
+
+    /* A new list keeps the selection on its row, wherever that is now. */
     menu.addon_selected = 2;
+    add_row(&snapshot, "cat:aaa", "Aaa", "");
     forever_menu_addon_snapshot(&menu, &snapshot);
-    assert(menu.addon_selected == 2);
+    assert(menu.addon_count == 4 && menu.addon_selected == 3);
     result = forever_menu_select(&menu);
     assert(result.command == FOREVER_MENU_COMMAND_NONE);
     assert(strstr(menu.status, "Available on CurseForge only"));
-    forever_menu_render(&menu, text, sizeof(text));
-    assert(strstr(text, "Curse Example"));
-    assert(strstr(text, "Available on CurseForge only"));
 
-    result = forever_menu_addon_button(&menu, FOREVER_ADDON_RIGHT);
-    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_REFRESH);
-    assert(result.tab == FOREVER_ADDON_STARTER_PACKS);
+    /* A list that could not be loaded keeps the one that is shown. */
+    snapshot.failed = 1;
+    snapshot.count = 0;
+    snprintf(snapshot.message, sizeof(snapshot.message), "The addon service did not answer in time.");
+    forever_menu_addon_snapshot(&menu, &snapshot);
+    assert(menu.addon_count == 4 && strstr(menu.status, "did not answer"));
+    snapshot.failed = 0;
+    snapshot.message[0] = 0;
+
+    assert(forever_menu_addon_button(&menu, FOREVER_ADDON_RIGHT).command == FOREVER_MENU_COMMAND_NONE);
+    assert(menu.addon_tab == FOREVER_ADDON_STARTER_PACKS);
     snapshot.tab = FOREVER_ADDON_STARTER_PACKS;
-    snapshot.count = 1;
-    memset(&snapshot.rows[0], 0, sizeof(snapshot.rows[0]));
-    snprintf(snapshot.rows[0].key, sizeof(snapshot.rows[0].key), "starter:essentials");
-    snprintf(snapshot.rows[0].name, sizeof(snapshot.rows[0].name), "Forever Essentials");
-    snapshot.rows[0].installable = 1;
+    add_row(&snapshot, "starter:essentials", "Forever Essentials", "");
     forever_menu_addon_snapshot(&menu, &snapshot);
     result = forever_menu_select(&menu);
     assert(result.command == FOREVER_MENU_COMMAND_NONE);
     assert(menu.page == FOREVER_MENU_ADDON_CONFIRM && !menu.confirmation_selected);
-    result = forever_menu_select(&menu);
-    assert(result.command == FOREVER_MENU_COMMAND_NONE && menu.page == FOREVER_MENU_ADDON_PAGE);
-    forever_menu_select(&menu);
+    /* The question keeps its subject when the list below it changes. */
+    snapshot.count = 0;
+    add_row(&snapshot, "starter:other", "Other", "");
+    forever_menu_addon_snapshot(&menu, &snapshot);
+    forever_menu_render(&menu, text, sizeof(text));
+    assert(strstr(text, "Forever Essentials") && !strstr(text, "Other"));
     forever_menu_move(&menu, 1);
     result = forever_menu_select(&menu);
     assert(result.command == FOREVER_MENU_COMMAND_ADDONS_INSTALL_PACK);
     assert(!strcmp(result.key, "starter:essentials"));
-
-    menu.page = FOREVER_MENU_ADDON_PAGE;
-    menu.addon_tab = FOREVER_ADDON_INSTALLED;
     menu.addon_loading = 0;
-    snapshot.tab = FOREVER_ADDON_INSTALLED;
-    snapshot.count = 1;
-    memset(&snapshot.rows[0], 0, sizeof(snapshot.rows[0]));
-    snprintf(snapshot.rows[0].key, sizeof(snapshot.rows[0].key), "cat:alpha");
-    snprintf(snapshot.rows[0].name, sizeof(snapshot.rows[0].name), "Alpha");
+    forever_menu_select(&menu);
+    result = forever_menu_select(&menu); /* Cancel */
+    assert(result.command == FOREVER_MENU_COMMAND_NONE && menu.page == FOREVER_MENU_ADDON_PAGE);
+
+    /* ZIP files: looked for again on every visit, asked about, then installed. */
+    result = forever_menu_addon_button(&menu, FOREVER_ADDON_RIGHT);
+    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_LIST_ZIPS && menu.addon_tab == FOREVER_ADDON_ZIPS);
+    snapshot.tab = FOREVER_ADDON_ZIPS;
+    snapshot.count = 0;
     forever_menu_addon_snapshot(&menu, &snapshot);
+    menu.status[0] = 0;
+    forever_menu_render(&menu, text, sizeof(text));
+    assert(strstr(text, "/data/forever/prefix/drive_c/Forever/Addons/ZIP"));
+    assert(forever_menu_addon_button(&menu, FOREVER_ADDON_SQUARE).command ==
+           FOREVER_MENU_COMMAND_ADDONS_LIST_ZIPS);
+    add_row(&snapshot, "My addon.zip", "My addon.zip", "");
+    forever_menu_addon_snapshot(&menu, &snapshot);
+    result = forever_menu_select(&menu);
+    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_INSPECT_ZIP && menu.addon_loading);
+    assert(!strcmp(result.key, "My addon.zip"));
+    {
+        struct forever_addon_zip zip = {.supported = 0, .key = "f|My addon.zip", .title = "Mine",
+            .version = "1.0", .note = "Not made for this version of WoW: Mine"};
+        forever_menu_addon_zip(&menu, &zip);
+        assert(menu.page == FOREVER_MENU_ADDON_PAGE && !menu.addon_loading);
+        assert(!strcmp(menu.status, zip.note));
+        zip.supported = 1;
+        snprintf(zip.note, sizeof(zip.note), "Replaces Mine.");
+        forever_menu_select(&menu);
+        forever_menu_addon_zip(&menu, &zip);
+        assert(menu.page == FOREVER_MENU_ADDON_CONFIRM && !menu.confirmation_selected);
+        forever_menu_render(&menu, text, sizeof(text));
+        {
+            unsigned line = 0;
+            for (const char *at = text; at < strstr(text, "> Cancel"); at++) line += *at == '\n';
+            assert(line == FOREVER_MENU_LINE_CANCEL);
+        }
+        assert(strstr(text, "Install from ZIP?") && strstr(text, "Mine 1.0") && strstr(text, " File: My addon.zip\n") && strstr(text, "Replaces Mine."));
+        forever_menu_move(&menu, 1);
+        result = forever_menu_select(&menu);
+        assert(result.command == FOREVER_MENU_COMMAND_ADDONS_INSTALL_ZIP);
+        assert(!strcmp(result.key, "f|My addon.zip"));
+        menu.addon_loading = 0;
+        /* Leaving the tab takes the question back, also after returning to it. */
+        forever_menu_select(&menu);
+        forever_menu_addon_button(&menu, FOREVER_ADDON_LEFT);
+        forever_menu_addon_button(&menu, FOREVER_ADDON_RIGHT);
+        forever_menu_addon_zip(&menu, &zip);
+        assert(menu.page == FOREVER_MENU_ADDON_PAGE && !menu.addon_loading);
+        forever_menu_addon_button(&menu, FOREVER_ADDON_RIGHT);
+        assert(menu.addon_tab == FOREVER_ADDON_INSTALLED);
+        forever_menu_addon_zip(&menu, &zip);
+        assert(menu.page == FOREVER_MENU_ADDON_PAGE);
+    }
+
     result = forever_menu_addon_button(&menu, FOREVER_ADDON_R3);
     assert(result.command == FOREVER_MENU_COMMAND_NONE);
     assert(menu.page == FOREVER_MENU_ADDON_CONFIRM && !menu.confirmation_selected);
-    result = forever_menu_select(&menu);
-    assert(result.command == FOREVER_MENU_COMMAND_NONE);
+    assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_NONE);
     forever_menu_addon_button(&menu, FOREVER_ADDON_R3);
     forever_menu_move(&menu, 1);
     result = forever_menu_select(&menu);
-    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_REMOVE);
+    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_REMOVE && !strcmp(result.key, "cat:beta"));
 
-    menu.page = FOREVER_MENU_ADDON_PAGE;
+    /* Another WoW: the old lists go at once, a late one of the old WoW is not kept. */
+    menu.addon_loading = 0;
+    result = forever_menu_addon_button(&menu, FOREVER_ADDON_R1);
+    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_REFRESH && result.channel == 1);
+    assert(!menu.addon_count && !menu.addon_lists[FOREVER_ADDON_FIND].loaded);
+    snapshot.tab = FOREVER_ADDON_INSTALLED;
+    snapshot.channel = 1;
+    snapshot.partial = 0;
+    forever_menu_addon_snapshot(&menu, &snapshot);
+    forever_menu_render(&menu, text, sizeof(text));
+    assert(strstr(text, "WoW Classic Era") && menu.addon_count == 1);
+
     result = forever_menu_back(&menu);
     assert(result.command == FOREVER_MENU_COMMAND_ADDONS_CLOSE);
-    assert(menu.page == FOREVER_MENU_MAIN && menu.selected == FOREVER_MENU_ADDONS);
-    assert(strstr(menu.status, "Finishing add-on changes"));
+    assert(menu.page == FOREVER_MENU_MAIN && menu.selected == FOREVER_MENU_ADDONS && !menu.status[0]);
+    /* Opened again, everything is there before the service answers. */
+    result = forever_menu_select(&menu);
+    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_OPEN && result.channel == 1);
+    assert(menu.addon_count == 1 && menu.addon_loading);
+    assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_NONE); /* look, do not act */
+    result = forever_menu_back(&menu);
+    assert(strstr(menu.status, "Finishing addon changes"));
     result = forever_menu_back(&menu);
     assert(result.command == FOREVER_MENU_COMMAND_CLOSE);
 
@@ -1523,7 +1592,7 @@ static void test_wago_menu(void)
     assert(forever_menu_back(&menu).command == FOREVER_MENU_COMMAND_NONE);
     assert(menu.page == FOREVER_MENU_ADDON_PAGE);
     snapshot.wago_status = FOREVER_WAGO_NOT_CHECKED;
-    snapshot.wago_saved = 1;
+    snprintf(snapshot.message, sizeof(snapshot.message), "Wago key saved.");
     forever_menu_addon_snapshot(&menu, &snapshot);
     assert(!strcmp(menu.status, "Wago key saved."));
     forever_menu_addon_error(&menu, "Wago rejected this key.");
@@ -1531,7 +1600,7 @@ static void test_wago_menu(void)
     forever_menu_render(&menu, text, sizeof(text));
     assert(strstr(text, "Wago key\trejected"));
     snapshot.wago_status = FOREVER_WAGO_NOT_SET;
-    snapshot.wago_saved = 2;
+    snprintf(snapshot.message, sizeof(snapshot.message), "Wago key removed.");
     forever_menu_addon_snapshot(&menu, &snapshot);
     assert(!strcmp(menu.status, "Wago key removed."));
     assert(forever_menu_click_line(&menu, 9).command == FOREVER_MENU_COMMAND_NONE);

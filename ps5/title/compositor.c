@@ -76,6 +76,7 @@ static uint64_t cursor_owner = UINT64_MAX;
 #define MENU_BLANK_HEIGHT 14
 #define MENU_FOOTER_HEIGHT 58
 #define MENU_MAX_LINES 40
+#define MENU_ADDONS_HEIGHT 900 /* so that the list stays in place while typing */
 #define MENU_PANEL 0xff12151cu
 #define MENU_BORDER 0xff666a74u
 #define MENU_SELECTION 0xff34405cu
@@ -304,6 +305,24 @@ static int menu_line_blank(const char *text, size_t length)
     return 1;
 }
 
+/* An unused place in a list: as high as the row that may appear there. */
+static int menu_line_reserved(const char *text, size_t length)
+{
+    return length == 2 && !memcmp(text, "  ", 2);
+}
+
+static int menu_line_height(const struct menu_layout_line *line)
+{
+    if (line->separator) return MENU_SEPARATOR_HEIGHT;
+    if (line->blank && !menu_line_reserved(menu_text + line->begin, line->length)) return MENU_BLANK_HEIGHT;
+    return MENU_ROW_HEIGHT * (int)line->rows;
+}
+
+static int menu_shows_addons(void)
+{
+    return !strncmp(menu_text, " Addons \xe2\x80\x94", 11);
+}
+
 static void layout_menu(void)
 {
     const char *at = menu_text;
@@ -323,8 +342,6 @@ static void layout_menu(void)
             .rows = 1,
         };
         if (!menu_line_count) content_height += MENU_TITLE_HEIGHT;
-        else if (line->separator) content_height += MENU_SEPARATOR_HEIGHT;
-        else if (line->blank) content_height += MENU_BLANK_HEIGHT;
         else
         {
             const char *visible = at;
@@ -334,18 +351,19 @@ static void layout_menu(void)
                 visible++;
                 visible_length--;
             }
-            const char *tab = memchr(visible, '\t', visible_length);
-            if (tab) visible_length = (size_t)(tab - visible);
-            line->rows = menu_wrapped_rows(
-                visible, visible_length, 0,
-                MENU_PANEL_WIDTH - MENU_PANEL_PADDING - 48);
-            content_height += MENU_ROW_HEIGHT * (int)line->rows;
+            /* A name beside a value is cut; only plain text continues below. */
+            if (visible_length && !line->separator && !memchr(visible, '\t', visible_length))
+                line->rows = menu_wrapped_rows(
+                    visible, visible_length, 0,
+                    MENU_PANEL_WIDTH - MENU_PANEL_PADDING - 48);
+            content_height += menu_line_height(line);
         }
         menu_line_count++;
         if (!end || !end[1]) break;
         at = end + 1;
     }
     int height = 2 * MENU_PANEL_PADDING + content_height + MENU_FOOTER_HEIGHT;
+    if (menu_shows_addons() && height < MENU_ADDONS_HEIGHT) height = MENU_ADDONS_HEIGHT;
     int left = (DISPLAY_WIDTH - MENU_PANEL_WIDTH) / 2;
     int top = (DISPLAY_HEIGHT - height) / 2;
     int y = top + MENU_PANEL_PADDING;
@@ -353,9 +371,7 @@ static void layout_menu(void)
     for (unsigned i = 0; i < menu_line_count; i++)
     {
         struct menu_layout_line *line = &menu_lines[i];
-        int line_height = !i ? MENU_TITLE_HEIGHT :
-            line->separator ? MENU_SEPARATOR_HEIGHT :
-            line->blank ? MENU_BLANK_HEIGHT : MENU_ROW_HEIGHT * (int)line->rows;
+        int line_height = !i ? MENU_TITLE_HEIGHT : menu_line_height(line);
         line->rect = (struct display_rect){
             menu_rect.left + MENU_PANEL_PADDING / 2, y,
             menu_rect.right - MENU_PANEL_PADDING / 2, y + line_height};
@@ -968,12 +984,15 @@ static const char *menu_footer_text(void)
     static const char addon_footer[] =
         "\xe2\x9c\x95 Details   \xe2\x96\xa1 Update   \xe2\x96\xb3 All   R3 Remove   \xe2\x97\x8b Back";
     static const char find_footer[] =
-        "\xe2\x9c\x95 Install   \xe2\x96\xa1 Sort   L1/R1 Channel   \xe2\x97\x8b Back";
+        "\xe2\x9c\x95 Install   \xe2\x96\xa1 Sort   L1/R1 WoW version   \xe2\x97\x8b Back";
     static const char packs_footer[] =
-        "\xe2\x9c\x95 Confirm   L1/R1 Channel   \xe2\x97\x8b Back";
-    if (!strstr(menu_text, " Add-ons ")) return main_footer;
+        "\xe2\x9c\x95 Install   L1/R1 WoW version   \xe2\x97\x8b Back";
+    static const char zips_footer[] =
+        "\xe2\x9c\x95 Install   \xe2\x96\xa1 Look again   L1/R1 WoW version   \xe2\x97\x8b Back";
+    if (!menu_shows_addons()) return main_footer;
     if (strstr(menu_text, "[Find]")) return find_footer;
     if (strstr(menu_text, "[Starter packs]")) return packs_footer;
+    if (strstr(menu_text, "[ZIP files]")) return zips_footer;
     return addon_footer;
 }
 
@@ -1104,6 +1123,25 @@ static void draw_menu_wrapped_text(
     }
 }
 
+/* The name on a row, ending before its value. */
+static void draw_menu_name(const char *text, size_t length, const struct display_rect *line, int right,
+                           uint32_t color, const struct display_rect *damage, uint32_t *image)
+{
+    static const char more[] = "\xe2\x80\xa6";
+    int left = line->left + 24, room = right - left;
+    int baseline = line->top + (MENU_ROW_HEIGHT - FOREVER_FONT_REGULAR_ASCENT -
+        FOREVER_FONT_REGULAR_DESCENT) / 2 + FOREVER_FONT_REGULAR_ASCENT;
+    if (menu_text_width(text, length, 0) > room)
+    {
+        room -= menu_text_width(more, sizeof(more) - 1, 0);
+        while (length && menu_text_width(text, length, 0) > room)
+            do length--; while (length && ((unsigned char)text[length] & 0xc0) == 0x80);
+        draw_menu_text(more, sizeof(more) - 1, 0, left + menu_text_width(text, length, 0), baseline,
+                       color, &menu_rect, damage, image);
+    }
+    draw_menu_text(text, length, 0, left, baseline, color, &menu_rect, damage, image);
+}
+
 static int menu_line_contains(const struct menu_layout_line *line, const char *needle)
 {
     size_t length = strlen(needle);
@@ -1173,12 +1211,13 @@ static void draw_menu(const struct display_rect *damage, uint32_t *image)
             draw_menu_text(text, length, 1, x, baseline, color,
                            &menu_rect, damage, image);
         }
-        else
+        else if (!value)
             draw_menu_wrapped_text(text, length, &line->rect, color, damage, image);
         if (value)
         {
-            struct display_rect bounds;
+            struct display_rect bounds = {.left = line->rect.right - 24, .top = line->rect.top};
             compositor_menu_value_bounds((int)i, &bounds);
+            draw_menu_name(text, length, &line->rect, bounds.left - 24, color, damage, image);
             int baseline = bounds.top +
                 (MENU_ROW_HEIGHT - FOREVER_FONT_REGULAR_ASCENT -
                  FOREVER_FONT_REGULAR_DESCENT) / 2 + FOREVER_FONT_REGULAR_ASCENT;

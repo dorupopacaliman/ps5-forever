@@ -15,7 +15,23 @@ TOOLCHAIN = '1.99.1'
 TARGET = 'x86_64-pc-windows-gnullvm'
 UPSTREAM = '0dc9ab28f207f86e33770e359f2345043ef19585'
 GITHUB_CATALOGUE_URL = (
-    'https://raw.githubusercontent.com/bizkut/github-wow-addon-catalogue/main/addons.csv')
+    'https://raw.githubusercontent.com/dorupopacaliman/github-wow-addon-catalogue/main/addons.csv')
+# The catalogue repository's extra.json and releases.json, compiled in for the
+# first run. --refresh-catalogue updates them with the CSV.
+CATALOGUE_DATA = {'catalogue-extra.json': 'extra.json', 'catalogue-releases.json': 'releases.json'}
+
+
+def refresh_catalogue(directory):
+    data, receipt = catalogue_snapshot(None)
+    fetched = {'github-catalogue.csv': data}
+    for name, remote in CATALOGUE_DATA.items():
+        with urllib.request.urlopen(GITHUB_CATALOGUE_URL.replace('addons.csv', remote),
+                                    timeout=30) as response:
+            fetched[name] = response.read(4 * 1024 * 1024)
+        json.loads(fetched[name])
+    for name, data in fetched.items():
+        (directory / name).write_bytes(data)
+    print('ADDONFORGE_CATALOGUE ' + json.dumps(receipt, sort_keys=True), flush=True)
 
 
 def catalogue_snapshot(path):
@@ -158,7 +174,12 @@ def main():
                         help='qualify every starter against live releases and actual archive TOCs')
     parser.add_argument('--fetch-catalogue', type=Path,
                         help='refresh the build input before computing a build-cache key, then exit')
+    parser.add_argument('--refresh-catalogue', action='store_true',
+                        help='update the committed catalogue snapshots next to this script, then exit')
     args = parser.parse_args()
+    if args.refresh_catalogue:
+        refresh_catalogue(Path(__file__).resolve().parent)
+        return
     if args.fetch_catalogue:
         data, receipt = catalogue_snapshot(None)
         args.fetch_catalogue.parent.mkdir(parents=True, exist_ok=True)
@@ -183,6 +204,8 @@ def main():
     for patch in patches:
         run(['patch', '--batch', '--fuzz=0', '-p1', '-i', patch], cwd=work)
     (work / 'catalog/github.csv').write_bytes(snapshot)
+    for name, target in CATALOGUE_DATA.items():
+        shutil.copyfile(project / 'ps5/addonforge' / name, work / 'catalog' / target)
 
     fetch_home.mkdir(parents=True, exist_ok=True)
     vendor_root, lock_digest = vendor(work, args.cache.resolve(), fetch_home)
@@ -237,6 +260,7 @@ def main():
         'target': TARGET,
         'cargo_lock_sha256': lock_digest,
         'github_catalogue': snapshot_receipt,
+        'catalogue_data': {name: sha256(project / 'ps5/addonforge' / name) for name in CATALOGUE_DATA},
         'patches': patch_hashes,
         'cold_build_a_sha256': first_hash,
         'cold_build_b_sha256': second_hash,

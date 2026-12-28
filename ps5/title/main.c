@@ -53,7 +53,12 @@ static struct forever_menu_state menu;
 static char pending_menu_status[FOREVER_MENU_STATUS_BYTES];
 static struct forever_addon_snapshot pending_addon_snapshot;
 static char pending_addon_error[FOREVER_MENU_STATUS_BYTES];
-static int pending_menu_status_kind, pending_addon_kind, input_draining;
+static struct forever_addon_zip pending_addon_zip;
+static int pending_menu_status_kind, input_draining;
+/* Each kind waits for the desktop on its own, so none overwrites another. */
+static int pending_addon_list, pending_addon_details;
+static enum { ADDON_TEXT_NONE, ADDON_TEXT_PROGRESS, ADDON_TEXT_ERROR, ADDON_TEXT_PAUSE } pending_addon_text;
+static unsigned pending_addon_text_epoch;
 static int pending_voice_enabled, pending_voice_busy;
 static uint8_t physical_keys[256], forwarded_keys[256];
 static uint32_t physical_pad, menu_pad, physical_mouse, forwarded_mouse;
@@ -64,6 +69,7 @@ static struct forever_installer_continue installer_continue;
 int forever_title_menu_load(struct forever_menu_values *);
 int forever_title_addons_action(enum forever_menu_command, unsigned,
                                 enum forever_addon_tab, const char *);
+unsigned forever_title_addons_epoch(void);
 #ifdef FOREVER_MENU_DIAG
 #define MENU_DIAG_SCRIPT "/data/homebrew/PPSA99030/wine/menu-script.txt"
 #define MENU_DIAG_DONE "/data/homebrew/PPSA99030/wine/menu-script.done"
@@ -134,49 +140,56 @@ void title_desktop_voice_status(const char *text, int enabled, int busy)
     pthread_mutex_unlock(&message_mutex);
 }
 
-void title_desktop_addons_snapshot(const struct forever_addon_snapshot *snapshot)
+/* Waits for the desktop to take the previous list. Nonzero: the page this list
+ * was for is gone. */
+int title_desktop_addons_snapshot(const struct forever_addon_snapshot *snapshot)
 {
-    if (!snapshot) return;
-    pthread_mutex_lock(&message_mutex);
-    if (pending_addon_kind != 3)
+    for (;;)
     {
-        pending_addon_snapshot = *snapshot;
-        pending_addon_kind = 1;
+        int waiting;
+        if (snapshot->epoch != forever_title_addons_epoch()) return -1;
+        pthread_mutex_lock(&message_mutex);
+        if (!(waiting = pending_addon_list))
+        {
+            forever_addon_snapshot_copy(&pending_addon_snapshot, snapshot);
+            pending_addon_list = 1;
+        }
+        pthread_mutex_unlock(&message_mutex);
+        if (!waiting) return 0;
+        usleep(4000);
     }
+}
+
+void title_desktop_addons_zip(const struct forever_addon_zip *zip)
+{
+    pthread_mutex_lock(&message_mutex);
+    pending_addon_zip = *zip;
+    pending_addon_details = 1;
     pthread_mutex_unlock(&message_mutex);
 }
 
-void title_desktop_addons_error(const char *text)
+static void publish_addon_text(int kind, const char *text, unsigned epoch)
 {
     pthread_mutex_lock(&message_mutex);
-    if (pending_addon_kind != 3)
-    {
-        snprintf(pending_addon_error, sizeof(pending_addon_error), "%s",
-                 text ? text : "The add-on operation failed.");
-        pending_addon_kind = 2;
-    }
-    pthread_mutex_unlock(&message_mutex);
-}
-
-void title_desktop_addons_progress(const char *text)
-{
-    pthread_mutex_lock(&message_mutex);
-    if (pending_addon_kind != 3)
+    /* Progress never hides an error, and nothing hides a pause but a newer page. */
+    if ((int)pending_addon_text <= kind || pending_addon_text_epoch != epoch)
     {
         snprintf(pending_addon_error, sizeof(pending_addon_error), "%s", text ? text : "");
-        pending_addon_kind = 4;
+        pending_addon_text = kind;
+        pending_addon_text_epoch = epoch;
     }
     pthread_mutex_unlock(&message_mutex);
 }
 
-void title_desktop_addons_pause(const char *text)
+void title_desktop_addons_error(const char *text) { publish_addon_text(ADDON_TEXT_ERROR, text, forever_title_addons_epoch()); }
+void title_desktop_addons_progress(const char *text) 
 {
-    pthread_mutex_lock(&message_mutex);
-    snprintf(pending_addon_error, sizeof(pending_addon_error), "%s", text);
-    /* An old worker may already have passed its generation check. Keep this
-     * event ahead of its late snapshot/error until the compositor consumes it. */
-    pending_addon_kind = 3;
-    pthread_mutex_unlock(&message_mutex);
+    publish_addon_text(ADDON_TEXT_PROGRESS, text, forever_title_addons_epoch());
+}
+
+void title_desktop_addons_pause(const char *text, unsigned epoch)
+{
+    publish_addon_text(ADDON_TEXT_PAUSE, text, epoch);
 }
 #endif
 
@@ -938,7 +951,7 @@ static void menu_diag_step(uint64_t now)
         {
             size_t selected;
             for (selected = 0; selected < menu.addon_count; selected++)
-                if (!strcmp(menu.addon_rows[selected].key, command.name)) break;
+                if (!strcmp(forever_menu_addon_row(&menu, selected)->key, command.name)) break;
             if (selected < menu.addon_count || !strcmp(command.name, "menu:wago"))
             {
                 menu.addon_selected = selected;
@@ -1117,12 +1130,10 @@ static void apply_menu_result(struct forever_menu_result result)
         return;
     }
     if (result.command == FOREVER_MENU_COMMAND_ADDONS_SEARCH_IME ||
-        result.command == FOREVER_MENU_COMMAND_ADDONS_GITHUB_IME ||
         result.command == FOREVER_MENU_COMMAND_WAGO_IME)
     {
         const char *initial = result.command == FOREVER_MENU_COMMAND_ADDONS_SEARCH_IME ?
-            menu.addon_query : result.command == FOREVER_MENU_COMMAND_WAGO_IME ?
-            "" : "https://github.com/";
+            menu.addon_query : "";
         error = user >= 0 ? ime_show_text(user, initial) : -ENODEV;
         if (error)
         {
@@ -1131,7 +1142,10 @@ static void apply_menu_result(struct forever_menu_result result)
             forever_menu_status(&menu, status);
         }
         else
+        {
             menu_ime_command = result.command;
+            menu.addon_typing = result.command == FOREVER_MENU_COMMAND_ADDONS_SEARCH_IME;
+        }
         render_menu();
         return;
     }
@@ -1147,7 +1161,7 @@ static void apply_menu_result(struct forever_menu_result result)
 #endif
         if (error)
         {
-            snprintf(status, sizeof(status), "Could not start the add-on operation (error %d).",
+            snprintf(status, sizeof(status), "Could not start the addon operation (error %d).",
                      -error);
             forever_menu_addon_error(&menu, status);
         }
@@ -1230,13 +1244,12 @@ static void menu_ime_finish(const char *text, int accepted)
     enum forever_menu_command command = menu_ime_command;
     struct forever_menu_result result = {0};
     menu_ime_command = FOREVER_MENU_COMMAND_NONE;
+    menu.addon_typing = 0;
     /* IME owns the pad while open. Forget the stale Cross edge used to open
      * it, including the release consumed by the system keyboard. */
     menu_pad = physical_pad;
     if (command == FOREVER_MENU_COMMAND_ADDONS_SEARCH_IME)
         forever_menu_find_ime(&menu, text, accepted);
-    else if (command == FOREVER_MENU_COMMAND_ADDONS_GITHUB_IME)
-        result = forever_menu_github_ime(&menu, text, accepted);
     else if (command == FOREVER_MENU_COMMAND_WAGO_IME)
     {
         if (accepted)
@@ -1293,7 +1306,7 @@ static char menu_usb_character(uint32_t usage)
 static void menu_key(uint32_t usage)
 {
     if (menu.page == FOREVER_MENU_ADDON_PAGE &&
-        menu.addon_tab == FOREVER_ADDON_FIND && !menu.addon_loading)
+        menu.addon_tab == FOREVER_ADDON_FIND)
     {
         char character = menu_usb_character(usage);
         if (usage == KEY_BACKSPACE)
@@ -1420,7 +1433,9 @@ static int desktop_open(void)
     memset(physical_keys, 0, sizeof(physical_keys));
     memset(forwarded_keys, 0, sizeof(forwarded_keys));
     physical_pad = menu_pad = physical_mouse = forwarded_mouse = 0;
-    input_draining = pending_menu_status_kind = pending_addon_kind = 0;
+    input_draining = pending_menu_status_kind = 0;
+    pending_addon_list = pending_addon_details = 0;
+    pending_addon_text = ADDON_TEXT_NONE;
     menu_ime_command = FOREVER_MENU_COMMAND_NONE;
     menu_hint_started = 0;
     title_desktop_installer_mode(0);
@@ -1472,11 +1487,10 @@ static void desktop_frame(void)
         pending_menu_status_kind = 0;
         render_menu();
     }
-    if (pending_addon_kind)
+    if (pending_addon_text)
     {
-        if (pending_addon_kind == 1)
-            forever_menu_addon_snapshot(&menu, &pending_addon_snapshot);
-        else if (pending_addon_kind == 3)
+        if (pending_addon_text_epoch != forever_title_addons_epoch()) {}
+        else if (pending_addon_text == ADDON_TEXT_PAUSE)
         {
             if (forever_menu_addon_pause(&menu, pending_addon_error))
             {
@@ -1485,11 +1499,21 @@ static void desktop_frame(void)
                 ime_clear_text();
             }
         }
-        else if (pending_addon_kind == 4)
+        else if (pending_addon_text == ADDON_TEXT_PROGRESS)
             forever_menu_addon_progress(&menu, pending_addon_error);
         else
             forever_menu_addon_error(&menu, pending_addon_error);
-        pending_addon_kind = 0;
+        pending_addon_text = ADDON_TEXT_NONE;
+        render_menu();
+    }
+    if (pending_addon_list || pending_addon_details)
+    {
+        /* Late answers for a page or a WoW that is gone are dropped here. */
+        if (pending_addon_list && pending_addon_snapshot.epoch == forever_title_addons_epoch())
+            forever_menu_addon_snapshot(&menu, &pending_addon_snapshot);
+        if (pending_addon_details && pending_addon_zip.epoch == forever_title_addons_epoch())
+            forever_menu_addon_zip(&menu, &pending_addon_zip);
+        pending_addon_list = pending_addon_details = 0;
         render_menu();
     }
 #endif

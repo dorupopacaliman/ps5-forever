@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "sources": {
+    "farmer": {"catalogue": "218417567"},
+    "gtfo": {"wowi": 17996},
+    "handynotes": {"github": "Nevcairiel/HandyNotes"},
+    "healbot": {"wowi": 6096},
+    "hide-anything": {"catalogue": "1477704285"},
+    "spoken": {"catalogue": "1360371543:spoken"},
+    "tomtom": {"wowi": 7032}
+  }
+}

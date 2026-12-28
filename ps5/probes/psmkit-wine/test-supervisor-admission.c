@@ -8,6 +8,7 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include <unistd.h>
 #include "protocol.h"
 #include "../../title/forever-menu.h"
 
@@ -22,7 +23,9 @@ static int64_t clock_ms, graceful_eof, forced_eof;
 static int addon_open;
 static pthread_mutex_t message_mutex = PTHREAD_MUTEX_INITIALIZER;
 static struct forever_addon_snapshot pending_addon_snapshot;
-static int pending_addon_kind;
+static int pending_addon_list;
+static enum { ADDON_TEXT_NONE, ADDON_TEXT_PROGRESS, ADDON_TEXT_ERROR, ADDON_TEXT_PAUSE } pending_addon_text;
+static unsigned pending_addon_text_epoch, session_epoch = 1;
 static char pending_addon_error[FOREVER_MENU_STATUS_BYTES];
 #define addon_notice pending_addon_error
 static int64_t admission_now_ms(void) { return clock_ms; }
@@ -37,17 +40,15 @@ int sceKernelDebugOutText(int channel, const char *text)
     return 0;
 }
 
-static int forever_title_addons_action(enum forever_menu_command command, unsigned channel,
-                                       enum forever_addon_tab tab, const char *key)
+static unsigned forever_title_addons_epoch(void) { return session_epoch; }
+static unsigned addonforge_session_pause(void)
 {
-    assert(command == FOREVER_MENU_COMMAND_ADDONS_CLOSE && !channel &&
-           tab == FOREVER_ADDON_INSTALLED && !key);
     /* Stopping the Windows helper must not run while the supervisor lock is held. */
     assert(!pthread_mutex_trylock(&lock));
     pthread_mutex_unlock(&lock);
     addon_open = 0;
     stop_calls++;
-    return 0;
+    return ++session_epoch;
 }
 static int kill_slot(struct pw_slot *slot)
 {
@@ -84,7 +85,8 @@ static void fixture(unsigned occupied, int helper)
     addonforge_nonce = helper ? slots[5].nonce : 0;
     stopping = stop_calls = kill_calls = reap_after_kill = stop_during_wait = 0;
     clock_ms = graceful_eof = forced_eof = 0;
-    pending_addon_kind = 0;
+    pending_addon_list = 0;
+    pending_addon_text = ADDON_TEXT_NONE;
     addon_open = 1;
     addon_notice[0] = 0;
 }
@@ -100,6 +102,7 @@ static int admit(char *const argv[])
 static void pause_notice_consumer(void)
 {
     static struct forever_menu_state menu;
+    static struct forever_addon_snapshot late;
     static const enum forever_menu_page pages[] = {
         FOREVER_MENU_WAGO_KEY, FOREVER_MENU_ADDON_CONFIRM, FOREVER_MENU_ADDON_PAGE};
     char text[FOREVER_MENU_TEXT_BYTES];
@@ -107,18 +110,19 @@ static void pause_notice_consumer(void)
     {
         forever_menu_init(&menu);
         menu.page = pages[i];
-        assert(pending_addon_kind == 3);
-        title_desktop_addons_snapshot(&pending_addon_snapshot);
+        assert(pending_addon_text == ADDON_TEXT_PAUSE && pending_addon_text_epoch == session_epoch);
+        late.epoch = session_epoch - 1; /* of the page that the pause closed */
+        assert(title_desktop_addons_snapshot(&late) && !pending_addon_list);
         title_desktop_addons_error("late worker error");
-        assert(pending_addon_kind == 3 && strstr(addon_notice, "Close and reopen Add-ons"));
+        assert(pending_addon_text == ADDON_TEXT_PAUSE && strstr(addon_notice, "Close and reopen Addons"));
         assert(forever_menu_addon_pause(&menu, addon_notice));
         assert(menu.page == FOREVER_MENU_NOTICE);
         forever_menu_render(&menu, text, sizeof(text));
-        assert(strstr(text, "Close and reopen Add-ons") && !strstr(text, "Type key"));
+        assert(strstr(text, "Close and reopen Addons") && !strstr(text, "Type key"));
         forever_menu_move(&menu, 1);
-        forever_menu_addon_snapshot(&menu, &pending_addon_snapshot);
+        forever_menu_addon_snapshot(&menu, &late);
         forever_menu_addon_error(&menu, "late worker error");
-        assert(strstr(menu.status, "Close and reopen Add-ons"));
+        assert(strstr(menu.status, "Close and reopen Addons"));
         assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_NONE);
         assert(forever_menu_back(&menu).command == FOREVER_MENU_COMMAND_CLOSE);
     }
@@ -143,7 +147,7 @@ int main(void)
     graceful_eof = 500;
     assert(admit(renderer) == 5);
     assert(stop_calls == 1 && !kill_calls && clock_ms == 500);
-    assert(!addon_open && strstr(addon_notice, "Close and reopen Add-ons"));
+    assert(!addon_open && strstr(addon_notice, "Close and reopen Addons"));
     assert(occupied_slots() == 6 && slots[5].nonce == 1000);
     pause_notice_consumer();
 

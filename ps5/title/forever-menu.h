@@ -6,33 +6,37 @@
 #define FOREVER_MENU_TEXT_BYTES 4096
 #define FOREVER_MENU_STATUS_BYTES 256
 #define FOREVER_ADDON_ROWS 4096
+#define FOREVER_ADDON_INSTALLED_ROWS 1024
+#define FOREVER_ADDON_PACK_ROWS 64
+#define FOREVER_ADDON_ZIP_ROWS 256
 #define FOREVER_ADDON_VIEW_ROWS (FOREVER_ADDON_ROWS + 2)
-#define FOREVER_ADDON_KEY_BYTES 224
+#define FOREVER_ADDON_KEY_BYTES 320 /* a ZIP's fingerprint and file name */
 #define FOREVER_ADDON_NAME_BYTES 96
 #define FOREVER_ADDON_DETAIL_BYTES 240
 #define FOREVER_ADDON_SOURCE_BYTES 80
 #define FOREVER_ADDON_DATE_BYTES 32
-#define FOREVER_ADDON_QUERY_BYTES 65
+#define FOREVER_ADDON_QUERY_BYTES 257
 
 /* Text rows used by the compositor and mouse hit testing. */
-#define FOREVER_MENU_LINE_FRAME_GENERATION 2
-#define FOREVER_MENU_LINE_HDR 3
-#define FOREVER_MENU_LINE_HUD 4
-#define FOREVER_MENU_LINE_INVERT_SCROLL 5
-#define FOREVER_MENU_LINE_TOUCHPAD_MOUSE 6
-#define FOREVER_MENU_LINE_VOICE 7
-#define FOREVER_MENU_LINE_VOICE_LANGUAGE 8
-#define FOREVER_MENU_LINE_ADDONS 9
-#define FOREVER_MENU_LINE_RESET_SETTINGS 11
-#define FOREVER_MENU_LINE_REINSTALL 12
-#define FOREVER_MENU_LINE_UNINSTALL 13
-#define FOREVER_MENU_LINE_CLOSE 15
-#define FOREVER_MENU_LINE_EXIT 16
+#define FOREVER_MENU_LINE_ADDONS 2
+#define FOREVER_MENU_LINE_FRAME_GENERATION 4
+#define FOREVER_MENU_LINE_HDR 5
+#define FOREVER_MENU_LINE_HUD 6
+#define FOREVER_MENU_LINE_INVERT_SCROLL 7
+#define FOREVER_MENU_LINE_TOUCHPAD_MOUSE 8
+#define FOREVER_MENU_LINE_VOICE 9
+#define FOREVER_MENU_LINE_VOICE_LANGUAGE 10
+#define FOREVER_MENU_LINE_RESET_SETTINGS 12
+#define FOREVER_MENU_LINE_REINSTALL 13
+#define FOREVER_MENU_LINE_UNINSTALL 14
+#define FOREVER_MENU_LINE_CLOSE 16
+#define FOREVER_MENU_LINE_EXIT 17
 #define FOREVER_MENU_LINE_CANCEL 7
 #define FOREVER_MENU_LINE_CONFIRM 8
 #define FOREVER_MENU_LINE_ADDON_TABS 2
 #define FOREVER_MENU_LINE_ADDON_FIRST 4
 #define FOREVER_MENU_LINE_ADDON_LAST 8
+#define FOREVER_MENU_LINE_WAGO 9
 
 enum forever_menu_page
 {
@@ -88,7 +92,9 @@ enum forever_menu_command
     FOREVER_MENU_COMMAND_ADDONS_INSTALL_PACK,
     FOREVER_MENU_COMMAND_ADDONS_INSTALL_GITHUB,
     FOREVER_MENU_COMMAND_ADDONS_SEARCH_IME,
-    FOREVER_MENU_COMMAND_ADDONS_GITHUB_IME,
+    FOREVER_MENU_COMMAND_ADDONS_LIST_ZIPS,
+    FOREVER_MENU_COMMAND_ADDONS_INSPECT_ZIP,
+    FOREVER_MENU_COMMAND_ADDONS_INSTALL_ZIP,
     FOREVER_MENU_COMMAND_WAGO_IME,
     FOREVER_MENU_COMMAND_WAGO_SET,
     FOREVER_MENU_COMMAND_WAGO_FILE,
@@ -118,6 +124,7 @@ enum forever_addon_tab
     FOREVER_ADDON_UPDATES,
     FOREVER_ADDON_FIND,
     FOREVER_ADDON_STARTER_PACKS,
+    FOREVER_ADDON_ZIPS,
     FOREVER_ADDON_TAB_COUNT,
 };
 
@@ -146,7 +153,9 @@ struct forever_addon_row
     int installable;
     int update_available;
     int check_failed;
+    char github[144]; /* catalogue: owner/repo, to find the row of a link */
     int curse_only;
+    int checking; /* its update check has not answered yet */
 };
 
 enum forever_wago_key_status
@@ -157,17 +166,32 @@ enum forever_wago_key_status
     FOREVER_WAGO_REJECTED,
 };
 
+/* One list. Updates has none: it is a part of Installed. */
 struct forever_addon_snapshot
 {
     enum forever_addon_tab tab;
-    struct forever_addon_row rows[FOREVER_ADDON_ROWS];
-    size_t count;
+    int failed;  /* there is no list; `message` and `notice` say why */
+    int partial; /* what the user asked for has not finished with this list */
+    unsigned epoch; /* the service's, to recognise an answer that came too late */
+    unsigned channel;
     enum forever_wago_key_status wago_status;
-    int wago_saved;
     struct forever_addon_install channels[FOREVER_ADDON_CHANNELS];
     size_t channel_count;
     char message[FOREVER_MENU_STATUS_BYTES];
-    char notice[FOREVER_MENU_STATUS_BYTES]; /* successful empty view, not an operation failure */
+    char notice[FOREVER_MENU_STATUS_BYTES]; /* why the list is empty, not a failure */
+    size_t count;
+    struct forever_addon_row rows[FOREVER_ADDON_ROWS]; /* last: only `count` are copied */
+};
+
+/* What installing one ZIP file would do, shown before it is done. */
+struct forever_addon_zip
+{
+    unsigned epoch;
+    int supported;
+    char key[FOREVER_ADDON_KEY_BYTES];
+    char title[FOREVER_ADDON_NAME_BYTES];
+    char version[48];
+    char note[FOREVER_MENU_STATUS_BYTES];
 };
 
 struct forever_menu_values
@@ -204,14 +228,30 @@ struct forever_menu_state
     int addon_sort_downloads;
     size_t addon_selected;
     size_t addon_scroll;
-    size_t addon_count;
-    int addon_loading;
+    int addon_loading; /* the service starts or changes something: look, but do not act */
+    int addon_typing; /* the on-screen keyboard edits the query */
     enum forever_menu_command addon_confirmation;
-    struct forever_addon_row addon_rows[FOREVER_ADDON_VIEW_ROWS];
+    struct forever_addon_row addon_confirm; /* a copy: the lists change underneath */
+    struct forever_addon_zip addon_zip;
+    char addon_zip_asked[FOREVER_ADDON_KEY_BYTES]; /* forgotten when the tab is left */
+    /* Every list stays, also while the page is closed, so that changing tabs
+     * and opening the page again show it at once. They belong to one WoW. */
+    char addon_lists_path[sizeof(((struct forever_addon_install *)0)->path)];
+    struct
+    {
+        size_t count;
+        int loaded;
+        char notice[FOREVER_MENU_STATUS_BYTES];
+    } addon_lists[FOREVER_ADDON_TAB_COUNT];
+    struct forever_addon_row addon_installed_rows[FOREVER_ADDON_INSTALLED_ROWS];
     struct forever_addon_row addon_catalog_rows[FOREVER_ADDON_ROWS];
-    size_t addon_catalog_count;
+    struct forever_addon_row addon_pack_rows[FOREVER_ADDON_PACK_ROWS];
+    struct forever_addon_row addon_zip_rows[FOREVER_ADDON_ZIP_ROWS];
+    struct forever_addon_row addon_search_row, addon_github_row;
+    unsigned short addon_order[FOREVER_ADDON_ROWS]; /* the catalogue as sorted */
+    unsigned short addon_view[FOREVER_ADDON_VIEW_ROWS]; /* the rows of this tab */
+    size_t addon_count;
     size_t addon_match_count;
-    int addon_pending_github;
     char addon_query[FOREVER_ADDON_QUERY_BYTES];
     enum forever_wago_key_status wago_status;
     int wago_choice;
@@ -233,6 +273,9 @@ struct forever_menu_result forever_menu_addon_button(
     struct forever_menu_state *menu, enum forever_addon_button button);
 void forever_menu_addon_snapshot(
     struct forever_menu_state *menu, const struct forever_addon_snapshot *snapshot);
+void forever_menu_addon_zip(struct forever_menu_state *menu, const struct forever_addon_zip *zip);
+const struct forever_addon_row *forever_menu_addon_row(const struct forever_menu_state *menu, size_t index);
+void forever_addon_snapshot_copy(struct forever_addon_snapshot *to, const struct forever_addon_snapshot *from);
 void forever_menu_addon_error(struct forever_menu_state *menu, const char *text);
 int forever_menu_addon_pause(struct forever_menu_state *menu, const char *text);
 struct forever_menu_result forever_menu_back(struct forever_menu_state *menu);
@@ -249,8 +292,6 @@ int forever_menu_find_backspace(struct forever_menu_state *menu);
 void forever_menu_find_ime(struct forever_menu_state *menu, const char *text, int accepted);
 int forever_menu_github_repo(const char *input, char *repo, size_t repo_size,
                              char *error, size_t error_size);
-struct forever_menu_result forever_menu_github_ime(
-    struct forever_menu_state *menu, const char *text, int accepted);
 void forever_menu_progress(struct forever_menu_state *menu, const char *text);
 void forever_menu_addon_progress(struct forever_menu_state *menu, const char *text);
 void forever_menu_notice(struct forever_menu_state *menu, const char *text);

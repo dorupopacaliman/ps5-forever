@@ -1,6 +1,7 @@
 #ifndef PS5_TITLE_ADDONFORGE_CLIENT_H
 #define PS5_TITLE_ADDONFORGE_CLIENT_H
 
+#include <stdatomic.h>
 #include <stddef.h>
 #include "forever-menu.h"
 
@@ -15,19 +16,24 @@ struct addonforge_client
     unsigned short port;
     const char *token;
     unsigned timeout_ms;
+    atomic_int *cancel; /* optional: set by another thread, gives up with -ECANCELED */
 };
 
 int addonforge_http_health(const struct addonforge_client *client);
 int addonforge_http_command(const struct addonforge_client *client, const char *command,
                             const char *arguments, char *response, size_t response_size);
-int addonforge_install_github(const struct addonforge_client *client, const char *repo,
-                              char *response, size_t response_size);
+/* {"first":"...","second":"..."}; the second pair is optional. */
+int addonforge_arguments(char *arguments, size_t size, const char *first, const char *first_value,
+                         const char *second, const char *second_value);
+/* What a change did: the service's own words, or "<done> <addon>." */
+void addonforge_result_message(const char *response, const char *done, char *message, size_t size);
+int addonforge_result_true(const char *response, const char *name);
+int addonforge_parse_zip(const char *response, struct forever_addon_zip *zip);
 int addonforge_parse_snapshot(enum forever_addon_tab tab, const char *response,
                               struct forever_addon_snapshot *snapshot,
                               char *error, size_t error_size);
 int addonforge_response_error(const char *response, char *error, size_t error_size);
 int addonforge_parse_progress(const char *response, char *message, size_t size);
-int addonforge_install_arguments(const char *path, char *arguments, size_t size);
 void addonforge_plain_error(const char *technical, char *plain, size_t size);
 int addonforge_parse_wago_status(const char *response, enum forever_wago_key_status *status);
 int addonforge_wago_key_status(const struct addonforge_client *client,

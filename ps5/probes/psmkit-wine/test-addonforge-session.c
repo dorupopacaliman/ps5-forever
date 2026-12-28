@@ -1,0 +1,417 @@
+/* The real session thread, client and menu against a service that this test plays. */
+#include <arpa/inet.h>
+#include <assert.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include "../../title/addonforge-session.h"
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static struct forever_menu_state menu;
+static char requests[8192], progress[256], held[64];
+static int starts, stops, start_error, stop_error, dead, fail_change, channel_error, unchanged;
+static atomic_int hold, port_ready;
+static unsigned short port;
+
+static void note(const char *text)
+{
+    size_t used = strlen(requests);
+    snprintf(requests + used, sizeof(requests) - used, "%s;", text);
+}
+
+static const char *answer(const char *command, const char *request)
+{
+    static int catalogue;
+    if (!strcmp(command, "wago_key_status")) return "{\"set\":false,\"valid\":null}";
+    if (!strcmp(command, "operation_progress")) return "{\"message\":\"Downloading addon... 37%\"}";
+    if (!strcmp(command, "set_install_path")) return channel_error ? NULL : "{}";
+    if (!strcmp(command, "scan"))
+        return "[{\"key\":\"cat:a\",\"name\":\"Alpha\",\"status\":\"checking\"}]";
+    if (!strcmp(command, "check_updates"))
+        return "[{\"key\":\"cat:a\",\"name\":\"Alpha\",\"status\":\"update\"}]";
+    if (!strcmp(command, "catalog_list"))
+        return catalogue++ ? "{\"notice\":\"\",\"rows\":[{\"key\":\"cat:b\",\"name\":\"Beta\",\"github\":\"o/b\"},"
+            "{\"key\":\"cat:c\",\"name\":\"Gamma\",\"github\":\"o/c\"}]}" :
+            "{\"notice\":\"\",\"rows\":[{\"key\":\"cat:b\",\"name\":\"Beta\",\"github\":\"o/b\"}]}";
+    if (!strcmp(command, "bundles")) return "{\"notice\":\"No packs.\",\"rows\":[]}";
+    if (!strcmp(command, "list_archives")) return "[{\"name\":\"x y.zip\",\"size\":1500000,\"modified\":1}]";
+    if (!strcmp(command, "catalog_refresh")) return unchanged ? "{\"changed\":false}" : "{\"changed\":true}";
+    if (!strcmp(command, "inspect_archive"))
+    {
+        assert(strstr(request, "{\"name\":\"x y.zip\"}"));
+        return "{\"name\":\"x y.zip\",\"title\":\"Xylo\",\"version\":\"3\",\"supported\":true,"
+               "\"note\":\"New addon.\",\"fingerprint\":\"f1\"}";
+    }
+    if (!strcmp(command, "install_archive"))
+        assert(strstr(request, "{\"name\":\"x y.zip\",\"fingerprint\":\"f1\"}"));
+    if (fail_change) return NULL;
+    if (!strcmp(command, "install_archive")) return "{\"message\":\"Installed Xylo from x y.zip.\"}";
+    return "{\"key\":\"cat:b\",\"name\":\"Beta\"}";
+}
+
+static void *serve_one(void *argument)
+{
+    int fd = (int)(long)argument;
+    char request[4096] = {0}, response[4096], body[3000], command[64] = {0};
+    const char *at, *result;
+    size_t used = 0;
+    while (!(at = strstr(request, "\r\n\r\n")) ||
+           strlen(at + 4) < strtoul(strstr(request, "Content-Length: ") + 16, NULL, 10))
+    {
+        ssize_t count = recv(fd, request + used, sizeof(request) - 1 - used, 0);
+        if (count <= 0) goto done;
+        used += (size_t)count;
+    }
+    pthread_mutex_lock(&lock);
+    int silent = dead;
+    pthread_mutex_unlock(&lock);
+    if (silent) goto done;
+    if (strstr(request, "GET /health")) snprintf(body, sizeof(body), "{\"ok\":true,\"result\":{\"status\":\"ready\"}}");
+    else
+    {
+        sscanf(strstr(request, "\"command\":\"") + 11, "%63[a-z_]", command);
+        pthread_mutex_lock(&lock);
+        if (strcmp(command, "operation_progress") && strcmp(command, "wago_key_status")) note(command);
+        result = answer(command, request);
+        pthread_mutex_unlock(&lock);
+        while (atomic_load(&hold) && !strcmp(command, held)) usleep(1000);
+        if (result) snprintf(body, sizeof(body), "{\"ok\":true,\"result\":%s}", result);
+        else snprintf(body, sizeof(body), "{\"ok\":false,\"error\":\"The fixture says no.\"}");
+    }
+    snprintf(response, sizeof(response), "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\n\r\n%s", strlen(body), body);
+    send(fd, response, strlen(response), 0);
+done:
+    close(fd);
+    return NULL;
+}
+
+static void *serve(void *unused)
+{
+    struct sockaddr_in address = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t size = sizeof(address);
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    (void)unused;
+    assert(!bind(listener, (struct sockaddr *)&address, sizeof(address)) && !listen(listener, 16));
+    assert(!getsockname(listener, (struct sockaddr *)&address, &size));
+    port = ntohs(address.sin_port);
+    atomic_store(&port_ready, 1);
+    for (;;)
+    {
+        pthread_t thread;
+        int fd = accept(listener, NULL, NULL), on = 1;
+        assert(fd >= 0);
+#ifdef SO_NOSIGPIPE
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+#else
+        (void)on;
+#endif
+        assert(!pthread_create(&thread, NULL, serve_one, (void *)(long)fd));
+        pthread_detach(thread);
+    }
+}
+
+static int host_channels(struct forever_addon_install *channels, size_t *count)
+{
+    *count = 2;
+    snprintf(channels[0].path, sizeof(channels[0].path), "C:\\WoW\\_retail_");
+    snprintf(channels[0].label, sizeof(channels[0].label), "Retail");
+    snprintf(channels[1].path, sizeof(channels[1].path), "C:\\WoW\\_classic_");
+    snprintf(channels[1].label, sizeof(channels[1].label), "Classic");
+    return 0;
+}
+static int host_secret(char token[65]) { memset(token, 'a', 64); token[64] = 0; return 0; }
+static int host_start(const char *core, const char *worker)
+{
+    int error;
+    assert(strlen(core) == 64 && strlen(worker) == 64);
+    pthread_mutex_lock(&lock);
+    starts++;
+    error = start_error;
+    pthread_mutex_unlock(&lock);
+    return error;
+}
+static int host_stop(const char *worker)
+{
+    int error;
+    assert(strlen(worker) == 64);
+    pthread_mutex_lock(&lock);
+    error = stop_error;
+    stops++;
+    if (!stop_error) dead = 0;
+    pthread_mutex_unlock(&lock);
+    return error;
+}
+static void host_log(const char *format, ...)
+{
+    char line[512];
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(line, sizeof(line), format, arguments);
+    va_end(arguments);
+    assert(!strstr(line, "aaaaaaaa") && !strstr(line, "my-secret-key"));
+}
+static int host_snapshot(const struct forever_addon_snapshot *snapshot)
+{
+    if (snapshot->epoch != addonforge_session_epoch()) return -1;
+    pthread_mutex_lock(&lock);
+    forever_menu_addon_snapshot(&menu, snapshot);
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
+static void host_zip(const struct forever_addon_zip *zip)
+{
+    pthread_mutex_lock(&lock);
+    if (zip->epoch == addonforge_session_epoch()) forever_menu_addon_zip(&menu, zip);
+    pthread_mutex_unlock(&lock);
+}
+static void host_progress(const char *text)
+{
+    pthread_mutex_lock(&lock);
+    snprintf(progress, sizeof(progress), "%s", text);
+    pthread_mutex_unlock(&lock);
+}
+
+static int apply(struct forever_menu_result result)
+{
+    if (result.command == FOREVER_MENU_COMMAND_NONE) return 0;
+    return addonforge_session_action(result.command, (unsigned)result.channel,
+                                     result.key[0] ? result.key : NULL);
+}
+
+#define LOCKED(statement) do { pthread_mutex_lock(&lock); statement; pthread_mutex_unlock(&lock); } while (0)
+#define UNTIL(condition) do { int met = 0, tries = 0; \
+    while (!met) { LOCKED(met = !!(condition)); if (!met) { usleep(2000); \
+        if (++tries > 5000) { LOCKED(printf("%s:%d %s | %s | %s\n", __FILE__, __LINE__, #condition, requests, menu.status)); assert(0); } } } \
+    } while (0)
+
+static void open_page(void)
+{
+    struct forever_menu_result result;
+    LOCKED(
+        requests[0] = 0;
+        forever_menu_open(&menu, &(struct forever_menu_values){0});
+        result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_ADDONS));
+    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_OPEN && !apply(result));
+}
+
+static void close_page(void)
+{
+    LOCKED(forever_menu_close(&menu));
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_CLOSE, 0, NULL));
+}
+
+static struct forever_menu_result button(enum forever_addon_button which)
+{
+    struct forever_menu_result result;
+    LOCKED(result = forever_menu_addon_button(&menu, which));
+    return result;
+}
+
+static struct forever_menu_result cross(void)
+{
+    struct forever_menu_result result;
+    LOCKED(result = forever_menu_select(&menu));
+    return result;
+}
+
+#define ALL_LOADED "set_install_path;scan;catalog_list;bundles;list_archives;check_updates;" \
+    "catalog_refresh;catalog_list;bundles;check_updates;"
+#define RELOADED "scan;catalog_list;bundles;list_archives;check_updates;"
+
+int main(void)
+{
+    struct addonforge_session_host host = {
+        .channels = host_channels, .secret = host_secret, .start = host_start, .stop = host_stop,
+        .log = host_log, .snapshot = host_snapshot, .zip = host_zip, .progress = host_progress};
+    pthread_t thread;
+    struct forever_menu_result result;
+    assert(!pthread_create(&thread, NULL, serve, NULL));
+    while (!atomic_load(&port_ready)) usleep(1000);
+    host.port = port;
+    forever_menu_init(&menu);
+    assert(addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_OPEN, 0, NULL) == -ENOTSUP);
+    assert(!addonforge_session_init(&host));
+    assert(addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_UPDATE_ALL, 0, NULL) == -ESRCH);
+
+    /* Opening shows what is installed before the updates are known, then the rest. */
+    snprintf(held, sizeof(held), "check_updates");
+    atomic_store(&hold, 1);
+    open_page();
+    UNTIL(strstr(requests, "check_updates"));
+    LOCKED(
+        assert(!menu.addon_loading && menu.addon_count == 1);
+        assert(menu.addon_installed_rows[0].checking);
+        assert(menu.addon_lists[FOREVER_ADDON_FIND].count == 1));
+    /* A tab change asks for nothing, and the ZIP tab looks again at once. */
+    assert(!apply(button(FOREVER_ADDON_RIGHT)) && !apply(button(FOREVER_ADDON_RIGHT)) &&
+           !apply(button(FOREVER_ADDON_RIGHT)));
+    result = button(FOREVER_ADDON_RIGHT);
+    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_LIST_ZIPS && !apply(result));
+    UNTIL(strstr(requests, "check_updates;list_archives;check_updates;"));
+    atomic_store(&hold, 0);
+    UNTIL(strstr(requests, "catalog_refresh;catalog_list;bundles;check_updates;"));
+    UNTIL(menu.addon_installed_rows[0].update_available);
+    UNTIL(menu.addon_lists[FOREVER_ADDON_FIND].count == 2); /* the newer catalogue */
+
+    /* ZIP: details first, then exactly that file; the tab stays usable. */
+    result = cross();
+    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_INSPECT_ZIP && !apply(result));
+    UNTIL(menu.page == FOREVER_MENU_ADDON_CONFIRM);
+    LOCKED(assert(!menu.confirmation_selected && !strcmp(menu.addon_confirm.name, "Xylo")));
+    LOCKED(forever_menu_move(&menu, 1); requests[0] = 0);
+    snprintf(held, sizeof(held), "install_archive");
+    atomic_store(&hold, 1);
+    result = cross();
+    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_INSTALL_ZIP && !apply(result));
+    UNTIL(!strcmp(progress, "Downloading addon... 37%"));
+    /* Nothing interrupts a change, and a second one is refused. */
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_LIST_ZIPS, 0, NULL));
+    assert(addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_UPDATE_ALL, 0, NULL) == -EBUSY);
+    LOCKED(assert(menu.addon_loading));
+    atomic_store(&hold, 0);
+    UNTIL(!menu.addon_loading);
+    LOCKED(assert(!strcmp(menu.status, "Installed Xylo from x y.zip.")));
+    UNTIL(strstr(requests, "bundles;list_archives;check_updates;"));
+
+    /* A refused change says why, and the lists are read again. */
+    LOCKED(fail_change = 1; requests[0] = 0; menu.addon_loading = 1);
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_INSTALL_GITHUB, 0, "o/r"));
+    UNTIL(!menu.addon_loading);
+    LOCKED(assert(!strcmp(menu.status, "The fixture says no.")); fail_change = 0);
+    UNTIL(!strcmp(requests, "install_github;" RELOADED));
+
+    /* Another WoW: its lists only, and the old ones are gone at once. */
+    LOCKED(requests[0] = 0);
+    result = button(FOREVER_ADDON_R1);
+    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_REFRESH && result.channel == 1);
+    LOCKED(assert(!menu.addon_lists[FOREVER_ADDON_INSTALLED].loaded));
+    assert(!apply(result));
+    UNTIL(!strcmp(requests, ALL_LOADED));
+    LOCKED(assert(menu.addon_channel == 1 && strstr(menu.addon_lists_path, "_classic_")));
+
+    /* Closing during a list stops at once. The lists are there on reopening. */
+    LOCKED(requests[0] = 0);
+    snprintf(held, sizeof(held), "scan");
+    atomic_store(&hold, 1);
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REFRESH, 1, NULL));
+    UNTIL(strstr(requests, "scan"));
+    close_page();
+    UNTIL(stops == 1);
+    open_page();
+    LOCKED(assert(menu.addon_count == 1 && menu.addon_loading && menu.addon_channel == 1));
+    atomic_store(&hold, 0);
+    UNTIL(!strcmp(requests, ALL_LOADED));
+    LOCKED(assert(starts == 2));
+
+    /* Closing during a change lets it finish; reopening keeps the service. */
+    snprintf(held, sizeof(held), "update_all");
+    atomic_store(&hold, 1);
+    LOCKED(requests[0] = 0);
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_UPDATE_ALL, 1, NULL));
+    UNTIL(strstr(requests, "update_all"));
+    close_page();
+    open_page();
+    usleep(100000);
+    LOCKED(assert(stops == 1 && menu.addon_loading && !requests[0]));
+    atomic_store(&hold, 0);
+    UNTIL(!strcmp(requests, ALL_LOADED));
+    LOCKED(assert(starts == 2 && stops == 1));
+
+    /* A key never reaches a log line (host_log checks) and is confirmed. */
+    LOCKED(menu.addon_loading = 1);
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_WAGO_REMOVE, 1, NULL));
+    UNTIL(!menu.addon_loading);
+
+    /* A WoW the service does not know: said on every list, nothing else asked. */
+    LOCKED(channel_error = 1; requests[0] = 0; menu.addon_loading = 1);
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REFRESH, 0, NULL));
+    UNTIL(strstr(requests, "list_archives"));
+    LOCKED(
+        assert(!menu.addon_loading && !strcmp(menu.status, "The fixture says no."));
+        assert(!strcmp(menu.addon_lists[FOREVER_ADDON_FIND].notice, "The fixture says no."));
+        channel_error = 0);
+    /* The service still has the WoW from before: nothing may be changed there. */
+    LOCKED(requests[0] = 0; menu.addon_loading = 1);
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_INSTALL_GITHUB, 0, "o/r"));
+    UNTIL(!menu.addon_loading);
+    LOCKED(assert(!strcmp(menu.status, "The fixture says no.") && !strstr(requests, "install_github")));
+    LOCKED(menu.addon_loading = 1; menu.addon_tab = FOREVER_ADDON_ZIPS;
+           snprintf(menu.addon_zip_asked, sizeof(menu.addon_zip_asked), "x y.zip"));
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_INSPECT_ZIP, 0, "x y.zip"));
+    UNTIL(!menu.addon_loading);
+    LOCKED(assert(!strcmp(menu.status, "The fixture says no.") && !strstr(requests, "inspect_archive")));
+    close_page();
+    UNTIL(stops == 2);
+
+    /* A service that does not start is stopped again and can be tried again. */
+    LOCKED(start_error = -EIO);
+    open_page();
+    UNTIL(!menu.addon_loading);
+    LOCKED(assert(strstr(menu.status, "Could not reach the addon service")));
+    LOCKED(assert(starts == 3 && stops == 3); start_error = 0);
+    close_page();
+    open_page();
+    UNTIL(!strcmp(requests, ALL_LOADED));
+
+    /* A ZIP list does not end the wait for the installed list. */
+    snprintf(held, sizeof(held), "scan");
+    atomic_store(&hold, 1);
+    LOCKED(requests[0] = 0; menu.addon_loading = 1);
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REFRESH, 0, NULL));
+    UNTIL(strstr(requests, "scan"));
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_LIST_ZIPS, 0, NULL));
+    UNTIL(strstr(requests, "list_archives;scan;"));
+    LOCKED(assert(menu.addon_loading));
+    atomic_store(&hold, 0);
+    UNTIL(!menu.addon_loading && strstr(requests, "catalog_refresh;catalog_list;bundles;check_updates;"));
+
+    /* An interrupted catalogue refresh is followed by a new list in any case. */
+    snprintf(held, sizeof(held), "catalog_refresh");
+    atomic_store(&hold, 1);
+    LOCKED(requests[0] = 0);
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REFRESH, 0, NULL));
+    UNTIL(strstr(requests, "catalog_refresh"));
+    LOCKED(unchanged = 1);
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_LIST_ZIPS, 0, NULL));
+    atomic_store(&hold, 0);
+    UNTIL(strstr(requests, "list_archives;catalog_refresh;catalog_list;bundles;check_updates;"));
+    LOCKED(unchanged = 0);
+
+    /* A change accepted during a list is made although the page closes. */
+    snprintf(held, sizeof(held), "check_updates");
+    atomic_store(&hold, 1);
+    LOCKED(requests[0] = 0);
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REFRESH, 0, NULL));
+    UNTIL(strstr(requests, "check_updates"));
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REMOVE, 0, "cat:a"));
+    close_page();
+    atomic_store(&hold, 0);
+    UNTIL(stops == 4);
+    LOCKED(assert(strstr(requests, "remove_package")));
+
+    /* A service that ended by itself is replaced on reopening. */
+    open_page();
+    UNTIL(!strcmp(requests, ALL_LOADED));
+    LOCKED(assert(starts == 5); dead = 1);
+    close_page();
+    open_page();
+    UNTIL(!strcmp(requests, ALL_LOADED));
+    LOCKED(assert(starts == 6 && stops == 5));
+
+    /* A stop that failed is tried again without anyone asking. */
+    LOCKED(stop_error = -EIO);
+    close_page();
+    UNTIL(stops == 6);
+    LOCKED(stop_error = 0);
+    UNTIL(stops == 7);
+    usleep(50000);
+    LOCKED(assert(stops == 7));
+    puts("addonforge session: PASS (loading order, interruption, changes, channels, reopening)");
+    return 0;
+}

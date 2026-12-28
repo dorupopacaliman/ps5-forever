@@ -1572,7 +1572,7 @@ bool activate_session(const std::string &root, const std::string &wow_root,
         {
             if (!S_ISDIR(previous.st_mode))
             {
-                set_error(error, "installed add-on is not a real directory");
+                set_error(error, "installed addon is not a real directory");
                 return false;
             }
             move.previous = identity(previous);

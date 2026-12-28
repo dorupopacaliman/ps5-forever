@@ -459,7 +459,7 @@ static void test_menu_overlay(void)
     struct display_rect fg_value = {0}, hdr_value = {0}, hud_value = {0}, addons_value = {0};
     struct display_rect mouse_value = {0}, voice_value = {0};
     struct display_rect close_row = {0}, exit_row = {0}, cancel = {0}, confirm = {0};
-    struct display_rect addon_row = {0}, addon_value = {0}, hint = {0}, status = {0}, query_line = {0};
+    struct display_rect addon_row = {0}, addon_value = {0}, hint = {0}, status = {0};
     char text[FOREVER_MENU_TEXT_BYTES];
     unsigned antialiased = 0, title_pixels = 0, hint_text_pixels = 0;
     check(compositor_menu_text_supported("\xe2\x80\x94 \xe2\x80\xa6 \xe2\x80\x99 "
@@ -516,7 +516,7 @@ static void test_menu_overlay(void)
     check(menu_rect.top >= 0 && menu_rect.bottom <= DISPLAY_HEIGHT,
           "main menu including the final Exit Battle.net row fits on screen");
     check(compositor_menu_line_bounds(0, &title) &&
-          compositor_menu_line_bounds(FOREVER_MENU_LINE_FRAME_GENERATION, &selected) &&
+          compositor_menu_line_bounds(FOREVER_MENU_LINE_ADDONS, &selected) &&
           compositor_menu_line_bounds(FOREVER_MENU_LINE_HDR, &hdr),
           "menu publishes title and item geometry");
     check(compositor_menu_line_at((hdr.left + hdr.right) / 2, (hdr.top + hdr.bottom) / 2) ==
@@ -635,42 +635,45 @@ static void test_menu_overlay(void)
     assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_ADDONS_OPEN);
     for (int tab = 0; tab < FOREVER_ADDON_TAB_COUNT; tab++)
     {
-        static const char *const names[] = {"installed", "updates", "find", "starter-packs"};
+        static const char *const names[] = {"installed", "updates", "find", "starter-packs", "zip-files"};
         memset(&snapshot, 0, sizeof(snapshot));
         snapshot.tab = (enum forever_addon_tab)tab;
         snapshot.count = 1;
         snprintf(snapshot.rows[0].key, sizeof(snapshot.rows[0].key), "%s",
                  tab == FOREVER_ADDON_STARTER_PACKS ? "starter:essentials" : "cat:fixture");
         snprintf(snapshot.rows[0].name, sizeof(snapshot.rows[0].name), "%s",
-                 tab == FOREVER_ADDON_STARTER_PACKS ? "Forever Essentials" : "Fixture Add-on");
+                 tab == FOREVER_ADDON_STARTER_PACKS ? "Forever Essentials" : "Fixture Addon");
         snprintf(snapshot.rows[0].status, sizeof(snapshot.rows[0].status), "%s",
                  tab == FOREVER_ADDON_UPDATES ? "update available" : "up to date");
         snprintf(snapshot.rows[0].description, sizeof(snapshot.rows[0].description),
-                 "A small fixture used to verify the add-on page layout.");
+                 "A small fixture used to verify the addon page layout.");
         snprintf(snapshot.rows[0].source, sizeof(snapshot.rows[0].source), "GitHub");
         snprintf(snapshot.rows[0].updated, sizeof(snapshot.rows[0].updated), "2026-10-17");
         snapshot.rows[0].installable = 1;
         snapshot.rows[0].update_available = tab == FOREVER_ADDON_UPDATES;
         menu.addon_tab = snapshot.tab;
         forever_menu_addon_snapshot(&menu, &snapshot);
+        if (tab == FOREVER_ADDON_FIND) menu.addon_selected = 1;
         forever_menu_render(&menu, text, sizeof(text));
         compositor_menu(text);
         compositor_compose();
         check(compositor_menu_text_supported(text),
-              "rendered add-on page has no fallback glyphs");
+              "rendered addon page has no fallback glyphs");
         check(!compositor_menu_value_bounds(0, &addon_value),
-              "add-on title has no overlapping right-side hint");
+              "addon title has no overlapping right-side hint");
         check(compositor_menu_footer_fits(),
-              "active add-on footer fits inside the padded panel");
+              "active addon footer fits inside the padded panel");
+        check(menu_rect.top >= 0 && menu_rect.bottom <= DISPLAY_HEIGHT,
+              "addon page fits on screen");
         check(compositor_menu_line_bounds(FOREVER_MENU_LINE_ADDON_FIRST, &addon_row) &&
               compositor_menu_value_bounds(FOREVER_MENU_LINE_ADDON_FIRST, &addon_value),
-              "add-on row publishes hit and right-aligned status geometry");
+              "addon row publishes hit and right-aligned status geometry");
         check(compositor_menu_line_at((addon_row.left + addon_row.right) / 2,
                                       (addon_row.top + addon_row.bottom) / 2) ==
               FOREVER_MENU_LINE_ADDON_FIRST,
-              "mouse hit testing follows the selected add-on row");
+              "mouse hit testing follows the selected addon row");
         check(addon_value.right == addons_value.right,
-              "add-on statuses use the main menu's right-aligned value column");
+              "addon statuses use the main menu's right-aligned value column");
         write_addon_preview(names[tab]);
     }
     memset(&snapshot, 0, sizeof(snapshot));
@@ -689,11 +692,7 @@ static void test_menu_overlay(void)
     forever_menu_render(&menu, text, sizeof(text));
     compositor_menu(text);
     compositor_compose();
-    check(compositor_menu_title_fits(), "Find title fits without panel overlap");
-    check(compositor_menu_line_bounds(0, &title) &&
-          compositor_menu_line_bounds(1, &query_line) &&
-          query_line.bottom - query_line.top < title.bottom - title.top,
-          "active Find query uses a smaller line below the title");
+    check(!strncmp(text, " Addons ", 8), "Find keeps the page title");
     check(compositor_menu_text_supported(text),
           "active-query Find page has no fallback glyphs");
     write_addon_preview("find-search");
@@ -702,19 +701,28 @@ static void test_menu_overlay(void)
     forever_menu_render(&menu, text, sizeof(text));
     compositor_menu(text);
     compositor_compose();
-    check(strstr(text, "No add-ons match \"nothing\"") != NULL,
+    check(strstr(text, "No addons match \"nothing\"") != NULL,
           "empty Find result has the plain no-match message");
     check(compositor_menu_title_fits(), "no-result Find title fits without panel overlap");
     check(compositor_menu_text_supported(text),
           "no-result Find page has no fallback glyphs");
     write_addon_preview("find-no-results");
     assert(forever_menu_find_set_query(
-        &menu, "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"));
+        &menu, "https://github.com/BigWigsMods/LittleWigs_WrathOfTheLichKing-GOMMOMM"));
+    menu.addon_typing = 1;
+    menu.addon_selected = 0;
     forever_menu_render(&menu, text, sizeof(text));
     compositor_menu(text);
-    check(compositor_menu_title_fits(), "maximum-byte Find query uses a separate fitting line");
-    check(strstr(text, "\n Find: \"WWWW") != NULL,
-          "long Find query is separated from the title");
+    compositor_compose();
+    {
+        /* The system keyboard covers the screen from about x=1080. */
+        const char *line = strstr(text, "Search: "), *end = strchr(line, '\t');
+        check(end && end[-1] == '|' && compositor_menu_line_bounds(FOREVER_MENU_LINE_ADDON_FIRST, &addon_row) &&
+              addon_row.left + 24 + menu_text_width(line - 2, (size_t)(end - line) + 2, 0) < 1080,
+              "the end of the long typed link stays left of the keyboard");
+    }
+    write_addon_preview("find-typing");
+    menu.addon_typing = 0;
     forever_menu_find_set_query(&menu, "");
     menu.wago_status = FOREVER_WAGO_NOT_CHECKED;
     menu.addon_selected = menu.addon_count;

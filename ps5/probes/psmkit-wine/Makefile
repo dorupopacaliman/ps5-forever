@@ -29,7 +29,8 @@ B1_PROFILE_CONFIG ?=
 B1_GAME_PROFILE_CONFIG ?= $(CURDIR)/b1-game-wow.json
 B1_CONFIG_ARG := $(if $(B1_PROFILE_CONFIG),--profile-config "$(B1_PROFILE_CONFIG)",)
 TITLE_DESKTOP := ../../title/main.c ../../title/hub.c ../../title/compositor.c \
-	../../title/forever-menu.c ../../title/addonforge-client.c ../../title/display.c \
+	../../title/forever-menu.c ../../title/addonforge-client.c \
+	../../title/addonforge-session.c ../../title/display.c \
 	../../title/input.c ../../title/pointer.c ../../title/ime.c
 TITLE_VOICE := ../../title/voice.cpp ../../title/voice.h ../../title/voice-state.c \
 	../../title/voice-state.h ../../title/stubs/libSceAudioIn_stub.c
@@ -49,7 +50,7 @@ runtime-b1: $(HOST_OUT)/test-staged-runtime build-runtime.py runtime_profiles.py
 		pad-report.h protocol.c protocol.h title-log.c title-log.h $(TITLE_DESKTOP) $(TITLE_VOICE) \
 		../../title/installer-continue.h \
 		../../title/forever-menu.h ../../title/addonforge-client.h \
-		../../title/addonforge-security.h ../../title/menu-font.h \
+		../../title/addonforge-session.h ../../title/addonforge-security.h ../../title/menu-font.h \
 		../../title/menu-diag.h ../../title/tools/make-menu-font.py \
 		../../title/cursor-arrow.h ../../addon-worker/protocol.h \
 		$(PE_OUT)/audio-tone.exe $(WRITEBROKER_ELF) $(ADDON_WORKER_ELF)
@@ -119,7 +120,7 @@ test: $(HOST_OUT)/test-protocol $(HOST_OUT)/test-supervisor-admission $(HOST_OUT
 		$(HOST_OUT)/test-title-mic $(HOST_OUT)/test-fd-parking \
 		$(HOST_OUT)/test-writebroker-autostart $(HOST_OUT)/test-writebroker-space $(HOST_OUT)/test-title-log \
 		$(HOST_OUT)/test-forever-setup $(HOST_OUT)/test-forever-menu $(HOST_OUT)/test-forever-exit \
-		$(HOST_OUT)/test-addonforge-client $(HOST_OUT)/test-addonforge-worker $(HOST_OUT)/test-addonforge-security $(HOST_OUT)/test-addon-trash-native \
+		$(HOST_OUT)/test-addonforge-client $(HOST_OUT)/test-addonforge-session $(HOST_OUT)/test-addonforge-security $(HOST_OUT)/test-addon-trash-native \
 		$(HOST_OUT)/test-addon-native-worker $(HOST_OUT)/addon-worker-host $(HOST_OUT)/test-addon-worker-elf \
 		$(HOST_OUT)/test-addon-worker-request $(HOST_OUT)/test-registry-save \
 		$(HOST_OUT)/test-forever-menu-diag \
@@ -166,7 +167,7 @@ test: $(HOST_OUT)/test-protocol $(HOST_OUT)/test-supervisor-admission $(HOST_OUT
 	$(HOST_OUT)/test-forever-menu
 	$(HOST_OUT)/test-forever-exit
 	$(HOST_OUT)/test-addonforge-client
-	$(HOST_OUT)/test-addonforge-worker
+	$(HOST_OUT)/test-addonforge-session
 	$(HOST_OUT)/test-addonforge-security
 	$(HOST_OUT)/test-addon-trash-native
 	$(HOST_OUT)/test-addon-native-worker
@@ -340,10 +341,14 @@ $(HOST_OUT)/test-addonforge-client: test-addonforge-client.c \
 		test-addonforge-client.c ../../title/addonforge-client.c \
 		../../title/forever-menu.c -o $@
 
-$(HOST_OUT)/test-addonforge-worker: test-addonforge-worker.c build-addonforge-worker-test.py \
-		native-entry.c wow-channels.h ../../title/addonforge-client.c ../../title/addonforge-client.h \
+$(HOST_OUT)/test-addonforge-session: test-addonforge-session.c \
+		../../title/addonforge-session.c ../../title/addonforge-session.h \
+		../../title/addonforge-client.c ../../title/addonforge-client.h \
 		../../title/forever-menu.c ../../title/forever-menu.h
-	python3 build-addonforge-worker-test.py --output "$@" --cc "$(HOST_CC)"
+	mkdir -p $(HOST_OUT)
+	$(HOST_CC) -std=gnu11 -O2 -g -Wall -Wextra -Werror -pthread \
+		test-addonforge-session.c ../../title/addonforge-session.c \
+		../../title/addonforge-client.c ../../title/forever-menu.c -o $@
 
 $(HOST_OUT)/test-addon-trash-native: test-addon-trash-native.c addon-trash-native.h
 	mkdir -p $(HOST_OUT)

@@ -530,7 +530,7 @@ Discovery intentionally scans only the default
 `C:\Program Files (x86)\World of Warcraft` root. Battle.net's binary
 `.product.db` / `Launcher.db` are not parsed. Play handoffs accept structural
 channel paths at any C:/W: install root; custom roots are outside automatic
-settings/Add-ons/direct-start discovery for now.
+settings/Addons/direct-start discovery for now.
 
 Both the maintenance handoff and GPU startup resolve the requested executable
 and sibling loader with ASCII case-insensitive directory matching. Each must
@@ -540,7 +540,7 @@ the game wire and recorded replay, and existence checks use the resolved
 loader spelling. This covers Battle.net's `WoWClassic.exe` against installed
 `WowClassic.exe`/`WowClassic_loader.dll`, as well as `Wow.exe`/`wow_loader.dll`
 and `WowB.exe`/`WowB_loader.dll`, without special-casing an executable.
-Discovery still lists incomplete/ambiguous channels for settings and Add-ons
+Discovery still lists incomplete/ambiguous channels for settings and Addons
 with an empty loader; they do not block maintenance startup or other channels.
 
 The maintenance parent records each accepted Battle.net Play launch under
@@ -610,11 +610,11 @@ selector refused without fallback. Classic Era started `WowClassic.exe` after
 prefix sync checked 1,591 files, then `game.bin` faulted just after display-driver
 initialization with `SYSTEM_XO_VIOLATION` (`0xa0020328`, RIP `0x8000003e`).
 That crash is under investigation; the observation does not qualify Classic Era,
-other channels, per-channel Add-ons, or online compatibility. Battle.net had
+other channels, per-channel Addons, or online compatibility. Battle.net had
 rewritten `.build.info` to a Retail-only row; whether that contributes to the
 Classic Era failure is not established.
 
-## Add-ons source and packaging
+## Addons source and packaging
 
 - `deps.json` pins AddonForge commit `0dc9ab28f207f86e33770e359f2345043ef19585`
   and its tracked-content fingerprint. The numbered patches in
@@ -622,7 +622,7 @@ Classic Era failure is not established.
   token, final-channel mapping, install safety and behavioural tests.
   `0006-wago-key-control.patch` follows 0005 on that unchanged upstream base:
   `set_wago_key` trims and persists (empty clears), and `wago_key_status` returns
-  only `set` and `valid`. One bounded, authenticated add-on metadata request
+  only `set` and `valid`. One bounded, authenticated addon metadata request
   rejects 401/403 without saving; an unavailable check saves with `valid: null`.
   Redirects and HTML pages never count as successful validation. Neither
   response nor log includes key text. The upstream checkout is copied before patching.
@@ -639,7 +639,7 @@ Classic Era failure is not established.
   Forever/Camelot take precedence over the generic TOC. Version and source
   identifiers are never merged from a different flavour.
   Unknown products or unsupported engine families fail before source resolution;
-  a future Classic expansion cannot silently select Retail add-ons.
+  a future Classic expansion cannot silently select Retail addons.
   Per-channel installed records,
   pins and ignores are switched with the selected path. A Forever-only catalogue
   or starter pack list is never offered as another flavour.
@@ -673,17 +673,17 @@ Classic Era failure is not established.
   Generated notices include the catalogue attribution and full GPL-3.0 text.
 - `0009-own-catalogue-release-streams.patch` switches both the runtime endpoint
   and bundled input schema to
-  [Forever's catalogue fork](https://github.com/bizkut/github-wow-addon-catalogue),
+  [Forever's catalogue fork](https://github.com/dorupopacaliman/github-wow-addon-catalogue),
   derived from layday's GPL-3.0 data. Optional trailing CSV fields select a
   literal release-tag prefix, an exact or single-wildcard asset name, and the
   installed folder set. Plain layday-format rows still parse with empty
   selectors. Install and update pass the same selectors, so monorepo packs
   never cross tag streams; folder-first reconciliation attaches hand-installed
   copies to the matching row even when several rows share one repository.
-  Exact asset rows also separate distinct add-ons published in one release.
+  Exact asset rows also separate distinct addons published in one release.
 - `0010-distinct-github-release-streams.patch` deduplicates GitHub rows only
   when both repository and release selectors match, so independently packaged
-  add-ons from one repository remain separate Find entries.
+  addons from one repository remain separate Find entries.
 - `0011-native-addon-worker.patch` keeps source resolution and package state in
   AddonForge, but streams release bytes through the separately versioned
   `wine-title/addon-worker.elf` payload. A separate per-page worker key travels
@@ -705,7 +705,7 @@ Classic Era failure is not established.
   backups; committed cleanup preserves later user edits. Connection admission
   and protocol deadlines are bounded. Disconnects cancel and clean staging;
   no partial native operation silently falls back to Wine. The worker starts
-  before the core and stops when Add-ons closes or the title loses its lease.
+  before the core and stops when Addons closes or the title loses its lease.
 - `0012-audio-stream-idle-timeout.patch` keeps metadata requests on their
   120-second total/15-second connect deadline but gives archive bodies a
   15-minute total, 30-second read-idle and 15-second connect budget. Both native
@@ -729,10 +729,10 @@ Classic Era failure is not established.
   reports download percentage and unpacked file counts to the title; its
   15-second poll deadline avoids abandoning delayed loopback responses during
   heavy I/O.
-  Removing an add-on atomically renames its folders into hidden
+  Removing an addon atomically renames its folders into hidden
   `.addonforge-tmp/trash-*`, writes `.complete`, and returns immediately.
   In title/native mode, the native maintenance parent removes one no-follow
-  entry at a time with 5-ms pacing after the Add-ons core stops; reopening the
+  entry at a time with 5-ms pacing after the Addons core stops; reopening the
   page pauses cleanup so a reinstall never competes with deletion. Local/GUI
   cleanup applies the same marker-last commit order. Every completed trash
   directory emits a `forever: addon trash deleted` receipt. A title killed
@@ -789,6 +789,30 @@ Classic Era failure is not established.
   marker last, and left only the pre-existing HDRTuner plus an empty hidden
   staging directory. This is a live interruption-state observation and clean
   resumption, not a console power-cut test.
+- `0014-fast-lists-zip-and-release-index.patch` makes the Addons page fast and
+  independent of GitHub's hourly API allowance (60 requests per home):
+  - Reads run beside each other and never wait for a change. `scan` answers from
+    disk with the last known states; a change ends a running `check_updates`
+    with `superseded`.
+  - `resolve_cache.rs` keeps resolved releases for 15 minutes in memory and on
+    disk (`catalogue-cache/resolved.json`); Wago links stay in memory only.
+  - The catalogue fork publishes `releases.json`, the newest release of every
+    repository and tag stream, every four hours. The core compares it with
+    github.com's uncounted release pages and calls the API only when neither
+    settles the question. A used-up allowance stops all API calls until its
+    reset and is reported with the remaining minutes.
+  - `extra.json` in the fork links curse-only entries to their official sources.
+  - `zip_import.rs`: `list_archives`, `inspect_archive` and `install_archive`
+    for `C:\Forever\Addons\ZIP`. An install repeats the shown fingerprint of
+    the contents, the WoW folder and the packages it replaces.
+- `catalogue-extra.json` and `catalogue-releases.json` next to `build.py` are
+  the bundled copies for the first run. `build.py --refresh-catalogue` updates
+  them together with `github-catalogue.csv`.
+- `ps5/title/addonforge-session.c` owns the service on the console side: one
+  thread starts and stops it, loads the lists in order, lets a new request
+  interrupt a list but never a change, and stamps answers with an epoch so that
+  late ones are dropped. The menu keeps every list, so tabs change without a
+  request. `test-addonforge-session.c` runs it against a fake service.
 - The container pins rustup-init 1.28.2 by SHA-256 and Rust 1.99.1 with the
   `x86_64-pc-windows-gnullvm` target. `cargo vendor --locked --versioned-dirs`
   populates the persistent cache, verifies each vendored `.cargo-checksum.json`,
@@ -833,7 +857,7 @@ Classic Era failure is not established.
   The receipt, live report, raw CSV, executables and notices are in
   `private-builds/catalogue-014-addonforge/` and staged in both canonical
   `ps5/build/addonforge` and the rc-013b build tree. No console operation or
-  in-game add-on behavior was qualified by this work.
+  in-game addon behavior was qualified by this work.
   Private menu-diag input can select `addon menu:wago`, open it with `pad CROSS`,
   choose Type key with another `pad CROSS`, then submit `text <key>`.
   Text command contents are never logged, and frame dumps are refused while
@@ -854,7 +878,7 @@ Classic Era failure is not established.
   builds must supply the fresh artifacts themselves. If a staging path is a
   cache-output symlink, replace that symlink rather than modifying a
   content-addressed cache entry.
-- Add-on changes load the next time WoW starts, or after typing `/reload` in
+- Addon changes load the next time WoW starts, or after typing `/reload` in
   WoW. The manager remains available only in the Battle.net maintenance role.
 
 ## Pinned inputs and limits

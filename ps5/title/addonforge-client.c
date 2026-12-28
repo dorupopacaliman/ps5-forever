@@ -23,7 +23,7 @@ static long long now_ms(void)
     return (long long)time.tv_sec * 1000 + time.tv_usec / 1000;
 }
 
-static int wait_fd(int fd, short events, long long deadline)
+static int wait_fd(int fd, short events, long long deadline, atomic_int *cancel)
 {
     for (;;)
     {
@@ -32,19 +32,21 @@ static int wait_fd(int fd, short events, long long deadline)
         int remaining, ready;
         if (now < 0) return -EIO;
         if (now >= deadline) return -ETIMEDOUT;
+        if (cancel && atomic_load(cancel)) return -ECANCELED;
         remaining = deadline - now > 0x7fffffff ? 0x7fffffff : (int)(deadline - now);
+        if (cancel && remaining > 50) remaining = 50;
         ready = poll(&wait, 1, remaining);
         if (ready > 0)
         {
             if (wait.revents & events) return 0;
             if (wait.revents & (POLLERR | POLLHUP | POLLNVAL)) return -ECONNRESET;
         }
-        else if (!ready) return -ETIMEDOUT;
+        else if (!ready) continue;
         else if (errno != EINTR) return -errno;
     }
 }
 
-static int connect_loopback(unsigned short port, long long deadline)
+static int connect_loopback(unsigned short port, long long deadline, atomic_int *cancel)
 {
     struct sockaddr_in address = {
         .sin_family = AF_INET,
@@ -82,7 +84,7 @@ static int connect_loopback(unsigned short port, long long deadline)
         close(fd);
         return -error;
     }
-    if (result && (error = -wait_fd(fd, POLLOUT, deadline)))
+    if (result && (error = -wait_fd(fd, POLLOUT, deadline, cancel)))
     {
         close(fd);
         return -error;
@@ -96,13 +98,14 @@ static int connect_loopback(unsigned short port, long long deadline)
     return fd;
 }
 
-static int transfer(int fd, void *buffer, size_t size, int sending, long long deadline)
+static int transfer(int fd, void *buffer, size_t size, int sending, long long deadline,
+                    atomic_int *cancel)
 {
     char *bytes = buffer;
     while (size)
     {
         ssize_t count;
-        int error = wait_fd(fd, sending ? POLLOUT : POLLIN, deadline);
+        int error = wait_fd(fd, sending ? POLLOUT : POLLIN, deadline, cancel);
         if (error) return error;
         count = sending ? send(fd, bytes, size, 0) : recv(fd, bytes, size, 0);
         if (count > 0)
@@ -144,14 +147,14 @@ static int http_request(const struct addonforge_client *client, const char *meth
     deadline = now_ms();
     if (deadline < 0) return -EIO;
     deadline += client->timeout_ms;
-    fd = connect_loopback(client->port, deadline);
+    fd = connect_loopback(client->port, deadline, client->cancel);
     if (fd < 0) return fd;
-    result = transfer(fd, request, (size_t)length, 1, deadline);
+    result = transfer(fd, request, (size_t)length, 1, deadline, client->cancel);
     if (result < 0) goto done;
     for (;;)
     {
         ssize_t count;
-        result = wait_fd(fd, POLLIN, deadline);
+        result = wait_fd(fd, POLLIN, deadline, client->cancel);
         if (result == -ECONNRESET) break;
         if (result) goto done;
         count = recv(fd, incoming, sizeof(incoming), 0);
@@ -238,23 +241,31 @@ int addonforge_http_command(const struct addonforge_client *client, const char *
     return http_request(client, "POST", "/command", body, response, response_size);
 }
 
-int addonforge_install_github(const struct addonforge_client *client, const char *repo,
-                              char *response, size_t response_size)
+static int append_json(char *output, size_t size, size_t *used, const char *text, int escape)
 {
-    char arguments[FOREVER_ADDON_KEY_BYTES + 64];
-    size_t length;
-    int written;
-    if (!repo || !(length = strlen(repo)) || length >= FOREVER_ADDON_KEY_BYTES ||
-        strspn(repo, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-/") !=
-            length)
-        return -EINVAL;
-    written = snprintf(arguments, sizeof(arguments),
-                       "{\"repo\":\"%s\",\"allow_non_forever\":false}", repo);
-    if (written < 0 || (size_t)written >= sizeof(arguments)) return -EFBIG;
-    return addonforge_http_command(client, "install_github", arguments,
-                                   response, response_size);
+    for (const unsigned char *at = (const unsigned char *)text; *at; at++)
+    {
+        if (escape && *at < 32) return -EINVAL;
+        if (*used + 3 > size) return -EFBIG;
+        if (escape && (*at == '\\' || *at == '"')) output[(*used)++] = '\\';
+        output[(*used)++] = (char)*at;
+    }
+    output[*used] = 0;
+    return 0;
 }
 
+int addonforge_arguments(char *arguments, size_t size, const char *first, const char *first_value,
+                         const char *second, const char *second_value)
+{
+    const char *parts[] = {"{\"", first, "\":\"", first_value, "\",\"", second, "\":\"", second_value};
+    size_t used = 0;
+    int error;
+    if (!arguments || !size || !first || !first_value || !*first_value ||
+        (second && (!second_value || !*second_value))) return -EINVAL;
+    for (unsigned i = 0; i < (second ? 8u : 4u); i++)
+        if ((error = append_json(arguments, size, &used, parts[i], i % 4 == 3))) return error;
+    return append_json(arguments, size, &used, "\"}", 0);
+}
 
 static void json_space(const char **cursor, const char *end)
 {
@@ -536,12 +547,6 @@ static void copy_date(char *output, size_t size, const char *input)
     output[length] = 0;
 }
 
-static int row_name_compare(const void *left, const void *right)
-{
-    const struct forever_addon_row *a = left, *b = right;
-    return strcasecmp(a->name, b->name);
-}
-
 static int parse_row(enum forever_addon_tab tab, const char *begin, const char *end,
                      struct forever_addon_row *row)
 {
@@ -555,7 +560,21 @@ static int parse_row(enum forever_addon_tab tab, const char *begin, const char *
                          sizeof(row->filter_name))) return 0;
     memcpy(row->name, row->filter_name, sizeof(row->name));
     sanitize_menu_text(row->name);
-    json_string(begin, end, "key", row->key, sizeof(row->key));
+    if (tab == FOREVER_ADDON_ZIPS)
+    {
+        unsigned long long bytes = json_u64(begin, end, "size");
+        if (!json_string_raw(begin, end, "name", row->key, sizeof(row->key)) ||
+            strlen(row->key) + 1 >= sizeof(row->key)) return 0;
+        snprintf(row->status, sizeof(row->status), "%llu.%llu MB",
+                 bytes / 1000000, bytes / 100000 % 10);
+        snprintf(row->description, sizeof(row->description),
+                 "Shows what is inside before anything is installed.");
+        row->installable = 1;
+        return row->key[0] != 0;
+    }
+    /* A key names exactly one thing: never cleaned up, never cut. */
+    json_string_raw(begin, end, "key", row->key, sizeof(row->key));
+    if (strlen(row->key) + 1 >= sizeof(row->key)) return 0;
     json_string_raw(begin, end, "desc", row->filter_description,
                     sizeof(row->filter_description));
     if (!row->filter_description[0])
@@ -587,6 +606,7 @@ static int parse_row(enum forever_addon_tab tab, const char *begin, const char *
     wowi = json_present(begin, end, "wowi");
     tukui = json_present(begin, end, "tukui");
     curse = json_present(begin, end, "curse");
+    json_string_raw(begin, end, "github", row->github, sizeof(row->github));
     if (!row->source[0])
         snprintf(row->source, sizeof(row->source), "%s",
                  github ? "GitHub" : wowi ? "WoWInterface" : tukui ? "TukUI" :
@@ -628,7 +648,10 @@ static int parse_row(enum forever_addon_tab tab, const char *begin, const char *
                                    row->description, sizeof(row->description));
         }
         else if (!strcmp(raw_status, "checking"))
+        {
+            row->checking = 1;
             snprintf(row->status, sizeof(row->status), "checking");
+        }
         else if (!strcmp(raw_status, "no-source"))
         {
             row->check_failed = 1;
@@ -657,20 +680,15 @@ void addonforge_plain_error(const char *technical, char *plain, size_t size)
 {
     if (!size) return;
     if (!technical) technical = "";
-    if (strstr(technical, "429") || strstr(technical, "rate limit") ||
-        strstr(technical, "Rate limit") || strstr(technical, "403"))
-        snprintf(plain, size, "GitHub is limiting requests, try again in a few minutes.");
-    else if (strstr(technical, "timed out") || strstr(technical, "timeout") ||
+    if (strstr(technical, "timed out") || strstr(technical, "timeout") ||
              strstr(technical, "ETIMEDOUT"))
-        snprintf(plain, size, "The add-on service did not answer in time.");
+        snprintf(plain, size, "The addon service did not answer in time.");
     else if (strstr(technical, "No WoW install") || strstr(technical, "install selected"))
-        snprintf(plain, size, "This WoW channel is not installed yet.");
-    else if (strstr(technical, "connection") || strstr(technical, "connect"))
-        snprintf(plain, size, "Could not reach the add-on service.");
+        snprintf(plain, size, "This version of WoW is not installed yet.");
     else if (*technical)
         snprintf(plain, size, "%s", technical);
     else
-        snprintf(plain, size, "The add-on operation failed.");
+        snprintf(plain, size, "The addon operation failed.");
 }
 
 int addonforge_response_error(const char *response, char *error, size_t error_size)
@@ -685,7 +703,7 @@ int addonforge_response_error(const char *response, char *error, size_t error_si
     if (ok && end - ok >= 5 && !memcmp(ok, "false", 5))
     {
         if (!json_string(response, end, "error", technical, sizeof(technical)))
-            snprintf(technical, sizeof(technical), "The add-on operation failed.");
+            snprintf(technical, sizeof(technical), "The addon operation failed.");
         addonforge_plain_error(technical, error, error_size);
         return -EIO;
     }
@@ -718,13 +736,13 @@ int addonforge_parse_snapshot(enum forever_addon_tab tab, const char *response,
     if (ok && end - ok >= 5 && !memcmp(ok, "false", 5))
     {
         if (!json_string(response, end, "error", technical, sizeof(technical)))
-            snprintf(technical, sizeof(technical), "The add-on operation failed.");
+            snprintf(technical, sizeof(technical), "The addon operation failed.");
         addonforge_plain_error(technical, error, error_size);
         return -EIO;
     }
     if (!ok || end - ok < 4 || memcmp(ok, "true", 4) ||
         !(result = json_value(response, end, "result")) || result >= end) return -EPROTO;
-    memset(snapshot, 0, sizeof(*snapshot));
+    memset(snapshot, 0, offsetof(struct forever_addon_snapshot, rows));
     snapshot->tab = tab;
     if (tab == FOREVER_ADDON_FIND || tab == FOREVER_ADDON_STARTER_PACKS)
     {
@@ -744,35 +762,57 @@ int addonforge_parse_snapshot(enum forever_addon_tab tab, const char *response,
         if (!object_end(at, end, &after)) return -EPROTO;
         if (snapshot->count >= FOREVER_ADDON_ROWS)
         {
-            snprintf(error, error_size, "The add-on list is too large to display.");
+            snprintf(error, error_size, "The addon list is too large to display.");
             return -EOVERFLOW;
         }
         {
             struct forever_addon_row row;
-            if (parse_row(tab, at, after, &row) &&
-                (tab != FOREVER_ADDON_UPDATES || row.update_available || row.check_failed))
+            if (parse_row(tab, at, after, &row))
                 snapshot->rows[snapshot->count++] = row;
         }
         at = after;
     }
-    if (tab == FOREVER_ADDON_FIND)
-        qsort(snapshot->rows, snapshot->count, sizeof(snapshot->rows[0]), row_name_compare);
     return 0;
 }
-/* Preserve the selected channel's real path, including custom install roots. */
-int addonforge_install_arguments(const char *path, char *arguments, size_t size)
+static const char *response_result(const char *response, const char **after)
 {
-    size_t used = 9;
-    if (!path || !arguments || size < 13) return -EINVAL;
-    memcpy(arguments, "{\"path\":\"", used);
-    for (const unsigned char *at = (const unsigned char *)path; *at; ++at)
-    {
-        if (*at < 32) return -EINVAL;
-        if (used + 5 >= size) return -EFBIG;
-        if (*at == '\\' || *at == '"') arguments[used++] = '\\';
-        arguments[used++] = *at;
-    }
-    memcpy(arguments + used, "\"}", 3);
+    const char *end = response + strlen(response), *result = json_value(response, end, "result");
+    return result && object_end(result, end, after) ? result : NULL;
+}
+
+void addonforge_result_message(const char *response, const char *done, char *message, size_t size)
+{
+    char name[FOREVER_ADDON_NAME_BYTES] = {0};
+    const char *after, *result = response_result(response, &after);
+    if (result && json_string(result, after, "message", message, size) && message[0]) return;
+    if (result && json_string(result, after, "name", name, sizeof(name)) && name[0])
+        snprintf(message, size, "%s %s.", done, name);
+    else
+        snprintf(message, size, "%s.", done);
+}
+
+int addonforge_result_true(const char *response, const char *name)
+{
+    const char *after, *result = response_result(response, &after);
+    return result && json_bool(result, after, name);
+}
+
+int addonforge_parse_zip(const char *response, struct forever_addon_zip *zip)
+{
+    char name[FOREVER_ADDON_KEY_BYTES], fingerprint[FOREVER_ADDON_KEY_BYTES];
+    const char *after, *result = response_result(response, &after);
+    if (!result || !json_string_raw(result, after, "name", name, sizeof(name)) || !name[0] ||
+        !json_string_raw(result, after, "fingerprint", fingerprint, sizeof(fingerprint)) ||
+        !fingerprint[0] || strchr(fingerprint, '|') ||
+        strlen(name) + strlen(fingerprint) + 2 > sizeof(zip->key)) return -EPROTO;
+    strcpy(zip->key, fingerprint);
+    strcat(zip->key, "|");
+    strcat(zip->key, name);
+    if (!json_string(result, after, "title", zip->title, sizeof(zip->title)) || !zip->title[0])
+        snprintf(zip->title, sizeof(zip->title), "%.90s", name);
+    json_string(result, after, "version", zip->version, sizeof(zip->version));
+    json_string(result, after, "note", zip->note, sizeof(zip->note));
+    zip->supported = json_bool(result, after, "supported");
     return 0;
 }
 

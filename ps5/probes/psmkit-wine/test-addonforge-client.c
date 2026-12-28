@@ -76,7 +76,7 @@ static void *serve_fake(void *argument)
             assert(strstr(bytes, "POST /command HTTP/1.1\r\n"));
             assert(strstr(bytes,
                 "{\"command\":\"install_github\",\"args\":"
-                "{\"repo\":\"owner/repo\",\"allow_non_forever\":false}}"));
+                "{\"repo\":\"owner/repo\"}}"));
             length = snprintf(response, sizeof(response),
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                 "Content-Length: %zu\r\nConnection: close\r\n\r\n%s",
@@ -97,7 +97,7 @@ static void test_http_and_fake_catalogue(void)
     struct addonforge_client client = {.token = "session-secret", .timeout_ms = 2000};
     static struct forever_addon_snapshot snapshot;
     static char response[ADDONFORGE_RESPONSE_BYTES];
-    char error[FOREVER_MENU_STATUS_BYTES];
+    char error[FOREVER_MENU_STATUS_BYTES], arguments[256];
     socklen_t address_size = sizeof(address);
     pthread_t thread;
 
@@ -115,16 +115,19 @@ static void test_http_and_fake_catalogue(void)
                                     response, sizeof(response)));
     assert(!addonforge_parse_snapshot(FOREVER_ADDON_FIND, response, &snapshot,
                                      error, sizeof(error)));
-    assert(snapshot.count == 2);
-    assert(!strcmp(snapshot.rows[0].name, "Alpha")); /* catalogue is sorted without network */
-    assert(snapshot.rows[0].curse_only && !snapshot.rows[0].installable);
-    assert(!strcmp(snapshot.rows[0].status, "Available on CurseForge only"));
-    assert(!strcmp(snapshot.rows[1].name, "Zulu"));
-    assert(!snapshot.rows[1].installable && snapshot.rows[1].downloads == 42);
-    assert(!strcmp(snapshot.rows[1].status, "Installed"));
-    assert(!strcmp(snapshot.rows[1].source, "GitHub"));
-    assert(!strcmp(snapshot.rows[1].updated, "2026-10-16"));
-    assert(!addonforge_install_github(&client, "owner/repo", response, sizeof(response)));
+    assert(snapshot.count == 2); /* in the service's order; the menu sorts */
+    assert(!strcmp(snapshot.rows[1].name, "Alpha"));
+    assert(snapshot.rows[1].curse_only && !snapshot.rows[1].installable);
+    assert(!strcmp(snapshot.rows[1].status, "Available on CurseForge only"));
+    assert(!strcmp(snapshot.rows[0].name, "Zulu"));
+    assert(!snapshot.rows[0].installable && snapshot.rows[0].downloads == 42);
+    assert(!strcmp(snapshot.rows[0].status, "Installed"));
+    assert(!strcmp(snapshot.rows[0].source, "GitHub") && !strcmp(snapshot.rows[0].github, "owner/zulu"));
+    assert(!strcmp(snapshot.rows[0].updated, "2026-10-16"));
+    assert(!addonforge_arguments(arguments, sizeof(arguments), "repo", "owner/repo", NULL, NULL));
+    assert(!addonforge_http_command(&client, "install_github", arguments, response, sizeof(response)));
+    addonforge_result_message(response, "Installed", error, sizeof(error));
+    assert(!strcmp(error, "Installed Repo."));
     assert(!addonforge_response_error(response, error, sizeof(error)));
     assert(!pthread_join(thread, NULL));
 }
@@ -180,7 +183,10 @@ static void test_installed_statuses_and_plain_errors(void)
         forever_menu_addon_snapshot(&menu, &snapshot);
         assert(forever_menu_find_set_query(&menu, "\xc3\xa9"));
         assert(menu.addon_match_count == 1);
-        assert(!strcmp(menu.addon_rows[1].key, "cat:cafe"));
+        /* A link finds the row that the service sent. */
+        assert(forever_menu_find_set_query(&menu, "https://github.com/Owner/Cafe"));
+        assert(menu.addon_match_count == 1 && menu.addon_count == 2);
+        assert(!strcmp(forever_menu_addon_row(&menu, 1)->key, "cat:cafe"));
     }
     static const char nested_package[] =
         "{\"ok\":true,\"result\":[{\"missing_deps\":[{\"catalog_id\":null,"
@@ -207,7 +213,7 @@ static void test_installed_statuses_and_plain_errors(void)
     assert(snapshot.count == 1 && snapshot.rows[0].check_failed);
     assert(!strcmp(snapshot.rows[0].status, "check failed"));
     assert(!strcmp(snapshot.rows[0].description,
-                   "GitHub is limiting requests, try again in a few minutes."));
+                   "GitHub API returned 429 rate limit"));
     static const char real_bundle[] =
         "{\"ok\":true,\"result\":{\"notice\":\"\",\"rows\":[{\"addons\":[{\"desc\":\"Bags\","
         "\"forever\":true,\"id\":\"betterbags\",\"installable\":true,"
@@ -222,9 +228,9 @@ static void test_installed_statuses_and_plain_errors(void)
     assert(snapshot.rows[0].installable);
 
     addonforge_plain_error("GitHub API returned 429 rate limit", error, sizeof(error));
-    assert(!strcmp(error, "GitHub is limiting requests, try again in a few minutes."));
+    assert(!strcmp(error, "GitHub API returned 429 rate limit"));
     addonforge_plain_error("connect timed out", error, sizeof(error));
-    assert(!strcmp(error, "The add-on service did not answer in time."));
+    assert(!strcmp(error, "The addon service did not answer in time."));
 }
 
 static void test_wago_status_and_file(void)
@@ -386,13 +392,13 @@ static void test_live_sized_catalogue_is_fully_searchable(void)
     menu.page = FOREVER_MENU_ADDON_PAGE;
     menu.addon_tab = FOREVER_ADDON_FIND;
     forever_menu_addon_snapshot(&menu, &snapshot);
-    assert(menu.addon_catalog_count == 3000);
+    assert(menu.addon_lists[FOREVER_ADDON_FIND].count == 3000);
     assert(forever_menu_find_set_query(&menu, "Addon 2999"));
     assert(menu.addon_match_count == 1);
-    assert(!strcmp(menu.addon_rows[1].key, "cat:wowi-2999"));
+    assert(!strcmp(forever_menu_addon_row(&menu, 1)->key, "cat:wowi-2999"));
     assert(forever_menu_find_set_query(&menu, "Addon 0129"));
     assert(menu.addon_match_count == 1);
-    assert(!strcmp(menu.addon_rows[1].key, "cat:wowi-129"));
+    assert(!strcmp(forever_menu_addon_row(&menu, 1)->key, "cat:wowi-129"));
 
     used = (size_t)snprintf(response, sizeof(response),
         "{\"ok\":true,\"result\":{\"notice\":\"\",\"rows\":[");
@@ -408,19 +414,77 @@ static void test_live_sized_catalogue_is_fully_searchable(void)
     assert(strstr(error, "too large"));
 }
 
+static void test_zip_replies(void)
+{
+    static struct forever_addon_snapshot snapshot;
+    struct forever_addon_zip zip = {0};
+    char error[FOREVER_MENU_STATUS_BYTES], long_name[400];
+    assert(!addonforge_parse_snapshot(FOREVER_ADDON_ZIPS,
+        "{\"ok\":true,\"result\":[{\"name\":\"B\xc3\xa4gs \\\"x\\\".zip\",\"size\":12345678,\"modified\":1}]}",
+        &snapshot, error, sizeof(error)));
+    assert(snapshot.count == 1 && !strcmp(snapshot.rows[0].status, "12.3 MB"));
+    assert(!strcmp(snapshot.rows[0].key, "B\xc3\xa4gs \"x\".zip")); /* the exact file name */
+    assert(!addonforge_parse_zip("{\"ok\":true,\"result\":{\"name\":\"a.zip\",\"title\":\"A\","
+        "\"version\":\"1.2\",\"supported\":true,\"note\":\"New addon.\",\"fingerprint\":\"ff00\"}}", &zip));
+    assert(zip.supported && !strcmp(zip.key, "ff00|a.zip") && !strcmp(zip.version, "1.2"));
+    assert(!strcmp(zip.title, "A") && !strcmp(zip.note, "New addon."));
+    assert(addonforge_parse_zip("{\"ok\":true,\"result\":{\"name\":\"a.zip\"}}", &zip));
+    /* A name that does not fit is left out: a cut one would be another file. */
+    memset(long_name, 'n', sizeof(long_name) - 1);
+    long_name[sizeof(long_name) - 1] = 0;
+    char response[600];
+    snprintf(response, sizeof(response), "{\"ok\":true,\"result\":[{\"name\":\"%s\",\"size\":1}]}", long_name);
+    assert(!addonforge_parse_snapshot(FOREVER_ADDON_ZIPS, response, &snapshot, error, sizeof(error)));
+    assert(!snapshot.count);
+}
+
+static void *cancel_later(void *argument)
+{
+    usleep(100000);
+    atomic_store((atomic_int *)argument, 1);
+    return NULL;
+}
+
+/* A service that accepts and never answers must not hold the page. */
+static void test_cancel(void)
+{
+    struct sockaddr_in address = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t size = sizeof(address);
+    atomic_int cancel = 0;
+    struct addonforge_client client = {.token = "t", .timeout_ms = 30000, .cancel = &cancel};
+    char response[256];
+    pthread_t thread;
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    assert(!bind(listener, (struct sockaddr *)&address, sizeof(address)) && !listen(listener, 1));
+    assert(!getsockname(listener, (struct sockaddr *)&address, &size));
+    client.port = ntohs(address.sin_port);
+    assert(!pthread_create(&thread, NULL, cancel_later, &cancel));
+    assert(addonforge_http_command(&client, "scan", "{}", response, sizeof(response)) == -ECANCELED);
+    assert(!pthread_join(thread, NULL));
+    client.cancel = NULL;
+    client.timeout_ms = 100;
+    assert(addonforge_http_command(&client, "scan", "{}", response, sizeof(response)) == -ETIMEDOUT);
+    close(listener);
+}
+
 int main(void)
 {
     char arguments[2300], progress[FOREVER_MENU_STATUS_BYTES];
     assert(!addonforge_parse_progress(
-        "{\"ok\":true,\"result\":{\"message\":\"Downloading add-on... 37%\"}}",
+        "{\"ok\":true,\"result\":{\"message\":\"Downloading addon... 37%\"}}",
         progress, sizeof(progress)));
-    assert(!strcmp(progress, "Downloading add-on... 37%"));
-    assert(!addonforge_install_arguments("W:\\Games\\World of Warcraft\\_retail_", arguments, sizeof(arguments)));
+    assert(!strcmp(progress, "Downloading addon... 37%"));
+    assert(!addonforge_arguments(arguments, sizeof(arguments), "path",
+                                 "W:\\Games\\World of Warcraft\\_retail_", NULL, NULL));
     assert(!strcmp(arguments, "{\"path\":\"W:\\\\Games\\\\World of Warcraft\\\\_retail_\"}"));
-    assert(!addonforge_install_arguments("C:\\Games\\World of Warcraft\\_classic_era_", arguments, sizeof(arguments)));
-    assert(strstr(arguments, "_classic_era_"));
-    assert(!addonforge_install_arguments("C:\\Games\\World of Warcraft\\_future_", arguments, sizeof(arguments)));
-    assert(strstr(arguments, "_future_"));
+    assert(!addonforge_arguments(arguments, sizeof(arguments), "name", "My \"best\" b\xc3\xa4gs (1).zip",
+                                 "fingerprint", "ab12"));
+    assert(!strcmp(arguments, "{\"name\":\"My \\\"best\\\" b\xc3\xa4gs (1).zip\",\"fingerprint\":\"ab12\"}"));
+    assert(addonforge_arguments(arguments, sizeof(arguments), "name", "a\nb", NULL, NULL) == -EINVAL);
+    assert(addonforge_arguments(arguments, sizeof(arguments), "name", "", NULL, NULL) == -EINVAL);
+    assert(addonforge_arguments(arguments, 12, "name", "too long", NULL, NULL) == -EFBIG);
+    test_zip_replies();
+    test_cancel();
     test_http_and_fake_catalogue();
     test_wago_status_and_file();
     test_wago_commands_and_redaction();

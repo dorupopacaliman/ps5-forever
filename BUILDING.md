@@ -385,7 +385,7 @@ remain in force.
   installer and restarts into the existing installer path; World of Warcraft
   paths are never deletion roots.
 
-## Add-ons source and packaging
+## Addons source and packaging
 
 - `deps.json` pins AddonForge commit `0dc9ab28f207f86e33770e359f2345043ef19585`
   and its tracked-content fingerprint. The numbered patches in
@@ -393,12 +393,12 @@ remain in force.
   token, final-channel mapping and behavioural tests; the upstream checkout is
   copied before patching and is never modified.
 - CI uses the committed `ps5/addonforge/github-catalogue.csv` snapshot, not a
-  live fetch: 750,358 bytes, 2,699 rows, SHA-256
-  `e25e6521ef0e2e8db05965abe95b12c05d92a06add4f74b220434ca28db9a590`.
+  live fetch: 1,168,029 bytes, 3,850 rows, SHA-256
+  `16f9c11a75118342f53cfc57dced5f0444fdd99aa88720241b709f29242875a0`.
   It is compiled into the core and packaged as
   `wine-title/addonforge/github-catalogue.csv`; runtime refreshes remain separate.
 - `0009-own-catalogue-release-streams.patch` uses Forever's daily-refreshed
-  [catalogue fork](https://github.com/bizkut/github-wow-addon-catalogue), which
+  [catalogue fork](https://github.com/dorupopacaliman/github-wow-addon-catalogue), which
   remains GPL-3.0 and credits layday. Optional tag-prefix, asset-name and folder
   columns keep monorepo and multi-pack installs and updates on their selected
   release stream; old layday-format rows remain valid. Cache records bind their
@@ -410,12 +410,12 @@ remain in force.
   separately from exhaustive no-stream results; neither falls back to latest.
   `0010-distinct-github-release-streams.patch` deduplicates GitHub rows only
   when both repository and release selectors match, so independently packaged
-  add-ons from one repository remain separate Find entries.
+  addons from one repository remain separate Find entries.
   `0011-native-addon-worker.patch` streams release bytes through the separately
   versioned `wine-title/addon-worker.elf` payload instead of Wine filesystem
   writes. A separate worker key travels over the inherited ELF-loader socket;
   mutual HMAC challenges authenticate loopback requests without sending it.
-  The retained loader socket leases the worker to the Add-ons page/title.
+  The retained loader socket leases the worker to the Addons page/title.
   Archive writes stay in helper-owned, read-only-to-Wine
   `C:\Forever\AddonStaging\<operation>` trees. The helper enforces a 4-GiB
   archive, 16-GiB expansion, 32,768-entry, ASCII Windows-safe path/depth,
@@ -447,10 +447,10 @@ remain in force.
 
   The total also includes core safety/admission and state work. This is one
   native install workload, not an old/new speed comparison on the same console,
-  an in-game add-on test, or a console power-cut qualification. Host regressions
+  an in-game addon test, or a console power-cut qualification. Host regressions
   cover rejected archives, UID isolation, rollback/recovery, cancellation,
   protocol deadlines and serialized request handoff.
-- Add-on metadata retains a 120-second total timeout. Archive bodies use a
+- Addon metadata retains a 120-second total timeout. Archive bodies use a
   separate 15-minute total, 30-second read-idle and 15-second connect budget,
   matching native STORE bounds. Body-transfer, timeout and JSON/schema errors
   are reported separately; no retry or source substitution is added.
@@ -461,7 +461,7 @@ remain in force.
 - In native-title mode, only the native parent cleans completed removal trash.
   Local/GUI cleanup remains available. Both delete and synchronize payload before
   removing the root `.complete` marker, so an interrupted removal cannot restore
-  a partially deleted add-on.
+  a partially deleted addon.
 - Production-profile 01.000.019 candidate
   `c13a770b1b6541a9ed00d8a2aeff350569cbdd215128b2f9193398ff024ce31e`
   was exercised on console `.41` with the existing 01.000.018 catalogue cache.
@@ -485,6 +485,30 @@ remain in force.
   marker last, and left only the pre-existing HDRTuner plus an empty hidden
   staging directory. This is a live interruption-state observation and clean
   resumption, not a console power-cut test.
+- `0014-fast-lists-zip-and-release-index.patch` makes the Addons page fast and
+  independent of GitHub's hourly API allowance (60 requests per home):
+  - Reads run beside each other and never wait for a change. `scan` answers from
+    disk with the last known states; a change ends a running `check_updates`
+    with `superseded`.
+  - `resolve_cache.rs` keeps resolved releases for 15 minutes in memory and on
+    disk (`catalogue-cache/resolved.json`); Wago links stay in memory only.
+  - The catalogue fork publishes `releases.json`, the newest release of every
+    repository and tag stream, every four hours. The core compares it with
+    github.com's uncounted release pages and calls the API only when neither
+    settles the question. A used-up allowance stops all API calls until its
+    reset and is reported with the remaining minutes.
+  - `extra.json` in the fork links curse-only entries to their official sources.
+  - `zip_import.rs`: `list_archives`, `inspect_archive` and `install_archive`
+    for `C:\Forever\Addons\ZIP`. An install repeats the shown fingerprint of
+    the contents, the WoW folder and the packages it replaces.
+- `catalogue-extra.json` and `catalogue-releases.json` next to `build.py` are
+  the bundled copies for the first run. `build.py --refresh-catalogue` updates
+  them together with `github-catalogue.csv`.
+- `ps5/title/addonforge-session.c` owns the service on the console side: one
+  thread starts and stops it, loads the lists in order, lets a new request
+  interrupt a list but never a change, and stamps answers with an epoch so that
+  late ones are dropped. The menu keeps every list, so tabs change without a
+  request. `test-addonforge-session.c` runs it against a fake service.
 - The container pins rustup-init 1.28.2 by SHA-256 and Rust 1.99.1 with the
   `x86_64-pc-windows-gnullvm` target. `cargo vendor --locked --versioned-dirs`
   populates the persistent cache, verifies each vendored `.cargo-checksum.json`,
@@ -500,7 +524,7 @@ remain in force.
   `forever-maintenance.exe` are Windows PE executables run by Wine. The homebrew
   catalog scan rejects payload ELF executables; it does not classify these PEs
   as payloads, just as it does not classify Wine's other Windows PEs that way.
-- Add-on changes load the next time WoW starts, or after typing `/reload` in
+- Addon changes load the next time WoW starts, or after typing `/reload` in
   WoW. The manager remains available only in the Battle.net maintenance role.
 
 ## Pinned inputs and limits

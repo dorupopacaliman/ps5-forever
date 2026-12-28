@@ -14,6 +14,7 @@
 #include "forever-paths.h"
 #include "forever-setup.h"
 #include "forever-menu-settings.h"
+#include "../../title/addonforge-session.h"
 #include "../../title/addonforge-client.h"
 #include "../../title/addonforge-security.h"
 #include "../../addon-worker/protocol.h"
@@ -2279,48 +2280,17 @@ static void forever_addon_trash_shutdown(void)
     forever_addon_trash.started = 0;
 }
 
-void title_desktop_addons_snapshot(const struct forever_addon_snapshot *);
+int title_desktop_addons_snapshot(const struct forever_addon_snapshot *);
+void title_desktop_addons_zip(const struct forever_addon_zip *);
 void title_desktop_addons_error(const char *);
-void title_desktop_addons_pause(const char *);
+void title_desktop_addons_pause(const char *, unsigned);
 void title_desktop_addons_progress(const char *);
 static int pw_writebroker_connect_port(unsigned int, int64_t);
 static int pw_title_addon_worker_start(const char token[AW_TOKEN_BYTES]);
 static int pw_title_addon_worker_stop(const char token[AW_TOKEN_BYTES]);
 
-struct forever_addons_request
-{
-    unsigned generation;
-    enum forever_menu_command command;
-    unsigned channel;
-    enum forever_addon_tab tab;
-    char key[ADDONFORGE_WAGO_KEY_BYTES];
-};
-
-static struct
-{
-    pthread_mutex_t lock;
-    pthread_mutex_t lifecycle_lock;
-    struct forever_addons_request request;
-    struct forever_addon_snapshot snapshot;
-    struct forever_addon_install channels[FOREVER_ADDON_CHANNELS];
-    size_t channel_count;
-    char response[ADDONFORGE_RESPONSE_BYTES];
-    char token[65];
-    char worker_token[65];
-    char control_token[65];
-    unsigned generation;
-    enum forever_wago_key_status wago_status; /* global key state survives per-view failures */
-    int open, busy, stopping, available;
-} forever_addons = {
-    .lock = PTHREAD_MUTEX_INITIALIZER,
-    .lifecycle_lock = PTHREAD_MUTEX_INITIALIZER,
-};
-
-struct forever_addons_progress_poll
-{
-    struct addonforge_client client;
-    atomic_int done;
-};
+/* What the Addons page needs from this console; the rest is addonforge-session.c. */
+static char forever_addons_control_token[65];
 
 static int forever_addons_urandom(uint8_t *buffer, size_t bytes)
 {
@@ -2350,11 +2320,11 @@ static int forever_addons_new_secret(char output[65])
 
 static int forever_addons_control_secret_init(void)
 {
-    int error = forever_addons_new_secret(forever_addons.control_token);
+    int error = forever_addons_new_secret(forever_addons_control_token);
     if (error) return error;
-    if (setenv("FOREVER_ADDONS_CONTROL_TOKEN", forever_addons.control_token, 1))
+    if (setenv("FOREVER_ADDONS_CONTROL_TOKEN", forever_addons_control_token, 1))
     {
-        memset(forever_addons.control_token, 0, sizeof(forever_addons.control_token));
+        memset(forever_addons_control_token, 0, sizeof(forever_addons_control_token));
         return -errno;
     }
     return 0;
@@ -2368,7 +2338,7 @@ static int forever_addons_control(const char *command)
     int64_t deadline;
     unsigned timeout_ms = !strncmp(command, "STOP", 4) ? 750000 : 10000;
     length = snprintf(wire, sizeof(wire), "AUTH %s %s\n",
-                      forever_addons.control_token, command);
+                      forever_addons_control_token, command);
     if (length < 0 || (size_t)length >= sizeof(wire)) return -EFBIG;
     for (unsigned attempt = 0; attempt < 100; attempt++)
     {
@@ -2409,433 +2379,111 @@ static int forever_addons_control(const char *command)
     return 0;
 }
 
-static int forever_addons_current(unsigned generation)
+struct forever_addons_channels
 {
-    int current;
-    pthread_mutex_lock(&forever_addons.lock);
-    current = forever_addons.open && forever_addons.generation == generation;
-    pthread_mutex_unlock(&forever_addons.lock);
-    return current;
-}
+    struct forever_addon_install *channels;
+    size_t count;
+};
 
-static void forever_addons_publish_error(unsigned generation, int error, const char *detail)
+static int forever_addons_channel_visit(const struct wow_channel *channel, void *opaque)
 {
-    char message[FOREVER_MENU_STATUS_BYTES];
-    if (!forever_addons_current(generation)) return;
-    if (detail && *detail)
-        snprintf(message, sizeof(message), "%s", detail);
-    else if (error == -ETIMEDOUT)
-        snprintf(message, sizeof(message), "The add-on service did not answer in time.");
-    else
-        snprintf(message, sizeof(message), "Could not reach the add-on service (error %d).",
-                 error < 0 ? -error : error);
-    io_log("forever addons error generation=%u result=%d detail=%.160s",
-           generation, error, detail ? detail : "");
-    snprintf(forever_addons.snapshot.message, sizeof(forever_addons.snapshot.message), "%s", message);
-    title_desktop_addons_snapshot(&forever_addons.snapshot);
-}
-
-static int forever_addons_command(
-    struct addonforge_client *client, const char *command, const char *arguments,
-    unsigned timeout_ms, char *plain, size_t plain_size)
-{
-    int error;
-    client->timeout_ms = timeout_ms;
-    error = addonforge_http_command(client, command, arguments,
-                                    forever_addons.response, sizeof(forever_addons.response));
-    if (error) return error;
-    return addonforge_response_error(forever_addons.response, plain, plain_size);
-}
-
-static void *forever_addons_progress_worker(void *argument)
-{
-    struct forever_addons_progress_poll *poll = argument;
-    const struct timespec interval = {.tv_sec = 1, .tv_nsec = 0};
-    char response[1024], message[FOREVER_MENU_STATUS_BYTES];
-    poll->client.timeout_ms = 15000;
-    while (!atomic_load_explicit(&poll->done, memory_order_acquire))
-    {
-        if (!addonforge_http_command(&poll->client, "operation_progress", "{}",
-                                     response, sizeof(response)) &&
-            !addonforge_parse_progress(response, message, sizeof(message)) && message[0])
-            title_desktop_addons_progress(message);
-        nanosleep(&interval, NULL);
-    }
-    return NULL;
-}
-
-static int forever_addons_mutation_command(
-    struct addonforge_client *client, const char *command, const char *arguments,
-    unsigned timeout_ms, char *plain, size_t plain_size)
-{
-    struct forever_addons_progress_poll poll = {.client = *client};
-    pthread_t thread;
-    int started = !pthread_create(&thread, NULL, forever_addons_progress_worker, &poll);
-    int result = forever_addons_command(client, command, arguments, timeout_ms, plain, plain_size);
-    atomic_store_explicit(&poll.done, 1, memory_order_release);
-    if (started) pthread_join(thread, NULL);
-    return result;
-}
-
-static int forever_addons_select_channel(
-    struct addonforge_client *client, unsigned channel,
-    char *plain, size_t plain_size)
-{
-    char arguments[2 * WOW_PATH_BYTES + 32];
-    int error;
-    if (channel >= forever_addons.channel_count)
-    {
-        snprintf(plain, plain_size, "No installed WoW channels found.");
-        return -ENOENT;
-    }
-    error = addonforge_install_arguments(forever_addons.channels[channel].path, arguments, sizeof(arguments));
-    return error ? error : forever_addons_command(client, "set_install_path", arguments, 15000,
-                                                 plain, plain_size);
-}
-
-static int forever_addons_refresh(
-    struct addonforge_client *client, enum forever_addon_tab tab,
-    char *plain, size_t plain_size)
-{
-    static const struct
-    {
-        const char *command, *arguments;
-        unsigned timeout_ms;
-    } requests[FOREVER_ADDON_TAB_COUNT] = {
-        {"check_updates", "{}", 180000},
-        {"check_updates", "{}", 180000},
-        {"catalog_list", "{\"refresh\":false}", 30000},
-        {"bundles", "{}", 30000},
-    };
-    int error = forever_addons_command(
-        client, requests[tab].command, requests[tab].arguments,
-        requests[tab].timeout_ms, plain, plain_size);
-    if (error) return error;
-    return addonforge_parse_snapshot(tab, forever_addons.response,
-                                     &forever_addons.snapshot, plain, plain_size);
-}
-
-static int forever_addons_safe_key(const char *key)
-{
-    size_t length;
-    if (!key || !(length = strnlen(key, FOREVER_ADDON_KEY_BYTES)) ||
-        length == FOREVER_ADDON_KEY_BYTES) return 0;
-    for (size_t i = 0; i < length; i++)
-        if (!((key[i] >= 'a' && key[i] <= 'z') ||
-              (key[i] >= 'A' && key[i] <= 'Z') ||
-              (key[i] >= '0' && key[i] <= '9') ||
-              strchr("._-:/", key[i]))) return 0;
-    return 1;
-}
-
-static int forever_addons_mutate(
-    struct addonforge_client *client, const struct forever_addons_request *request,
-    char *plain, size_t plain_size)
-{
-    enum { ADDON_MUTATION_TIMEOUT_MS = 30 * 60 * 1000 };
-    char arguments[FOREVER_ADDON_KEY_BYTES + 64];
-    const char *command, *key = request->key;
-    int length;
-    if (request->command == FOREVER_MENU_COMMAND_ADDONS_UPDATE_ALL)
-        return forever_addons_mutation_command(client, "update_all", "{}",
-                                               ADDON_MUTATION_TIMEOUT_MS, plain, plain_size);
-    if (request->command == FOREVER_MENU_COMMAND_WAGO_SET ||
-        request->command == FOREVER_MENU_COMMAND_WAGO_FILE ||
-        request->command == FOREVER_MENU_COMMAND_WAGO_REMOVE)
-    {
-        enum forever_wago_key_status status = FOREVER_WAGO_NOT_SET;
-        int error;
-        client->timeout_ms = 15000;
-        error = request->command == FOREVER_MENU_COMMAND_WAGO_FILE ?
-            addonforge_set_wago_key_file(client, ADDONFORGE_WAGO_KEY_FILE, &status) :
-            addonforge_set_wago_key(client,
-                request->command == FOREVER_MENU_COMMAND_WAGO_REMOVE ? "" : key, &status);
-        if (!error || status == FOREVER_WAGO_REJECTED)
-            forever_addons.wago_status = status;
-        if (error == -EACCES)
-            snprintf(plain, plain_size, "Wago rejected this key.");
-        else if (error == -ENOENT && request->command == FOREVER_MENU_COMMAND_WAGO_FILE)
-            snprintf(plain, plain_size, "No wago-key.txt found in C:\\Forever\\Addons.");
-        else if (error == -EFBIG)
-            snprintf(plain, plain_size, "Wago key is too long (maximum 256 characters).");
-        else if (error == -EINVAL)
-            snprintf(plain, plain_size, "The Wago key is empty or contains invalid characters.");
-        else if (error)
-            snprintf(plain, plain_size, "Could not save the Wago key.");
-        return error;
-    }
-    if (!forever_addons_safe_key(key)) return -EINVAL;
-    if (request->command == FOREVER_MENU_COMMAND_ADDONS_INSTALL_GITHUB)
-    {
-        int error;
-        client->timeout_ms = ADDON_MUTATION_TIMEOUT_MS;
-        error = addonforge_install_github(client, key, forever_addons.response,
-                                          sizeof(forever_addons.response));
-        if (error) return error;
-        return addonforge_response_error(forever_addons.response, plain, plain_size);
-    }
-    switch (request->command)
-    {
-    case FOREVER_MENU_COMMAND_ADDONS_INSTALL:
-        if (strncmp(key, "cat:", 4)) return -EINVAL;
-        command = "install_catalog";
-        length = snprintf(arguments, sizeof(arguments), "{\"id\":\"%s\"}", key + 4);
-        break;
-    case FOREVER_MENU_COMMAND_ADDONS_UPDATE:
-        command = "update_package";
-        length = snprintf(arguments, sizeof(arguments), "{\"key\":\"%s\"}", key);
-        break;
-    case FOREVER_MENU_COMMAND_ADDONS_REMOVE:
-        command = "remove_package";
-        length = snprintf(arguments, sizeof(arguments), "{\"key\":\"%s\"}", key);
-        break;
-    case FOREVER_MENU_COMMAND_ADDONS_INSTALL_PACK:
-        if (strncmp(key, "starter:", 8)) return -EINVAL;
-        command = "install_bundle";
-        length = snprintf(arguments, sizeof(arguments), "{\"id\":\"%s\"}", key + 8);
-        break;
-    default:
-        return 0;
-    }
-    if (length < 0 || (size_t)length >= sizeof(arguments)) return -EFBIG;
-    return forever_addons_mutation_command(client, command, arguments,
-                                           ADDON_MUTATION_TIMEOUT_MS, plain, plain_size);
-}
-
-static int forever_addons_channel_visit(const struct wow_channel *channel, void *unused)
-{
+    struct forever_addons_channels *found = opaque;
     struct forever_addon_install *install;
-    (void)unused;
-    if (forever_addons.channel_count == FOREVER_ADDON_CHANNELS) return -E2BIG;
-    install = &forever_addons.channels[forever_addons.channel_count++];
+    if (found->count == FOREVER_ADDON_CHANNELS) return -E2BIG;
+    install = &found->channels[found->count++];
     snprintf(install->path, sizeof(install->path), "%s", channel->windows_cwd);
     snprintf(install->label, sizeof(install->label), "%s", wow_channel_label(channel));
     return 0;
 }
 
-static void *forever_addons_worker(void *unused)
+static int forever_addons_channels(struct forever_addon_install *channels, size_t *count)
 {
-    struct forever_addons_request request;
-    enum forever_wago_key_status wago_status;
-    struct addonforge_client client = {
-        .port = ADDONFORGE_CORE_PORT, .token = forever_addons.token, .timeout_ms = 1000};
-    char plain[FOREVER_MENU_STATUS_BYTES] = {0}, control[160];
-    int error = 0, addon_worker_started = 0, services_ready = 0;
-    (void)unused;
-    pthread_mutex_lock(&forever_addons.lock);
-    request = forever_addons.request;
-    memset(forever_addons.request.key, 0, sizeof(forever_addons.request.key));
-    pthread_mutex_unlock(&forever_addons.lock);
-
-    if (request.command == FOREVER_MENU_COMMAND_ADDONS_OPEN)
-    {
-        forever_addons.channel_count = 0;
-        error = wow_channels_scan(PW_RUNTIME_PREFIX, forever_addons_channel_visit, NULL);
-        if (error) goto done;
-        pthread_mutex_lock(&forever_addons.lifecycle_lock);
-        if (!forever_addons_current(request.generation))
-            error = -ECANCELED;
-        else
-            error = pw_title_addon_worker_start(forever_addons.worker_token);
-        if (!error)
-        {
-            addon_worker_started = 1;
-            snprintf(control, sizeof(control), "START %s %s",
-                     forever_addons.token, forever_addons.worker_token);
-            error = forever_addons_control(control);
-        }
-        if (!error && !forever_addons_current(request.generation))
-        {
-            int stop_error = forever_addons_control("STOP");
-            error = stop_error ? stop_error : -ECANCELED;
-        }
-        pthread_mutex_unlock(&forever_addons.lifecycle_lock);
-        if (error) goto done;
-        for (unsigned attempt = 0; attempt < 60; attempt++)
-        {
-            if (!forever_addons_current(request.generation))
-            {
-                pthread_mutex_lock(&forever_addons.lifecycle_lock);
-                error = forever_addons_control("STOP");
-                pthread_mutex_unlock(&forever_addons.lifecycle_lock);
-                if (!error) error = -ECANCELED;
-                goto done;
-            }
-            if (!(error = addonforge_http_health(&client))) break;
-            usleep(250000);
-        }
-        if (error) goto done;
-        services_ready = 1;
-        io_log("forever addons core ready generation=%u port=%u",
-               request.generation, ADDONFORGE_CORE_PORT);
-    }
-    if ((error = forever_addons_select_channel(
-             &client, request.channel, plain, sizeof(plain)))) goto done;
-    if (request.command != FOREVER_MENU_COMMAND_ADDONS_OPEN &&
-        request.command != FOREVER_MENU_COMMAND_ADDONS_REFRESH &&
-        (error = forever_addons_mutate(&client, &request, plain, sizeof(plain))))
-        goto done;
-    if ((error = forever_addons_refresh(&client, request.tab, plain, sizeof(plain)))) goto done;
-    forever_addons.snapshot.channel_count = forever_addons.channel_count;
-    memcpy(forever_addons.snapshot.channels, forever_addons.channels,
-           forever_addons.channel_count * sizeof(forever_addons.channels[0]));
-    client.timeout_ms = 15000;
-    if ((error = addonforge_wago_key_status(&client, &wago_status))) goto done;
-    forever_addons.wago_status = wago_status;
-    addonforge_snapshot_wago_status(&forever_addons.snapshot, wago_status);
-    forever_addons.snapshot.wago_saved =
-        request.command == FOREVER_MENU_COMMAND_WAGO_REMOVE ? 2 :
-        request.command == FOREVER_MENU_COMMAND_WAGO_SET ||
-        request.command == FOREVER_MENU_COMMAND_WAGO_FILE;
-    if (forever_addons_current(request.generation))
-    {
-        title_desktop_addons_snapshot(&forever_addons.snapshot);
-        io_log("forever addons result generation=%u command=%d channel=%u tab=%d rows=%zu",
-               request.generation, request.command, request.channel, request.tab,
-               forever_addons.snapshot.count);
-    }
-done:
-    if (error && addon_worker_started && !services_ready)
-    {
-        int stop_error;
-        pthread_mutex_lock(&forever_addons.lifecycle_lock);
-        stop_error = pw_title_addon_worker_stop(forever_addons.worker_token);
-        pthread_mutex_unlock(&forever_addons.lifecycle_lock);
-        io_log("forever addon worker rollback stop result=%d", stop_error);
-    }
-    if (error && error != -ECANCELED && forever_addons_current(request.generation))
-    {
-        memset(&forever_addons.snapshot, 0, sizeof(forever_addons.snapshot));
-        forever_addons.snapshot.tab = request.tab;
-        forever_addons.snapshot.wago_status = forever_addons.wago_status;
-        forever_addons.snapshot.channel_count = forever_addons.channel_count;
-        memcpy(forever_addons.snapshot.channels, forever_addons.channels,
-               forever_addons.channel_count * sizeof(forever_addons.channels[0]));
-    }
-    if (error && error != -ECANCELED)
-        forever_addons_publish_error(request.generation, error, plain);
-    memset(request.key, 0, sizeof(request.key));
-    pthread_mutex_lock(&forever_addons.lock);
-    forever_addons.busy = 0;
-    pthread_mutex_unlock(&forever_addons.lock);
-    return NULL;
+    struct forever_addons_channels found = {.channels = channels};
+    int error = wow_channels_scan(PW_RUNTIME_PREFIX, forever_addons_channel_visit, &found);
+    /* The folder the user copies ZIP files to should be there to be found. */
+    if (mkdir(PW_RUNTIME_PREFIX "/drive_c/Forever/Addons/ZIP", 0777) && errno != EEXIST)
+        io_log("forever addons zip folder errno=%d", errno);
+    *count = found.count;
+    return error;
 }
 
-static void *forever_addons_stop_worker(void *unused)
+struct forever_addons_worker_boot
 {
-    int error, worker_error;
-    (void)unused;
-    pthread_mutex_lock(&forever_addons.lifecycle_lock);
-    worker_error = pw_title_addon_worker_stop(forever_addons.worker_token);
-    error = forever_addons_control("STOP");
-    pthread_mutex_unlock(&forever_addons.lifecycle_lock);
-    io_log("forever addons core stop result=%d addon_worker=%d", error, worker_error);
-    pthread_mutex_lock(&forever_addons.lock);
-    memset(forever_addons.token, 0, sizeof(forever_addons.token));
-    memset(forever_addons.worker_token, 0, sizeof(forever_addons.worker_token));
-    forever_addons.stopping = 0;
-    if (!error) atomic_store(&forever_addon_core_active, 0);
-    pthread_mutex_unlock(&forever_addons.lock);
-    return NULL;
-}
-
-int forever_title_addons_action(
-    enum forever_menu_command command, unsigned channel,
-    enum forever_addon_tab tab, const char *key)
-{
-    pthread_t thread;
+    const char *token;
     int result;
-    if (!forever_addons.available)
-    {
-        if (command == FOREVER_MENU_COMMAND_ADDONS_CLOSE) return 0;
-        title_desktop_addons_error("Add-ons are unavailable on this console");
-        return -ENOTSUP;
-    }
-    if (command == FOREVER_MENU_COMMAND_ADDONS_CLOSE)
-    {
-        pthread_mutex_lock(&forever_addons.lock);
-        forever_addons.open = 0;
-        forever_addons.generation++;
-        if (forever_addons.stopping)
-        {
-            pthread_mutex_unlock(&forever_addons.lock);
-            return 0;
-        }
-        forever_addons.stopping = 1;
-        pthread_mutex_unlock(&forever_addons.lock);
-        result = pthread_create(&thread, NULL, forever_addons_stop_worker, NULL);
-        if (result)
-        {
-            pthread_mutex_lock(&forever_addons.lock);
-            forever_addons.stopping = 0;
-            pthread_mutex_unlock(&forever_addons.lock);
-            return -result;
-        }
-        pthread_detach(thread);
-        return 0;
-    }
-    if (tab < FOREVER_ADDON_INSTALLED || tab >= FOREVER_ADDON_TAB_COUNT ||
-        channel >= FOREVER_ADDON_CHANNELS) return -EINVAL;
-    if (key && strlen(key) >= sizeof(forever_addons.request.key)) return -EFBIG;
-    pthread_mutex_lock(&forever_addons.lock);
-    if (forever_addons.busy || forever_addons.stopping)
-    {
-        pthread_mutex_unlock(&forever_addons.lock);
-        return -EBUSY;
-    }
-    if (command == FOREVER_MENU_COMMAND_ADDONS_OPEN)
-    {
-        result = forever_addons_new_secret(forever_addons.token);
-        if (!result)
-            result = forever_addons_new_secret(forever_addons.worker_token);
-        if (result)
-        {
-            memset(forever_addons.token, 0, sizeof(forever_addons.token));
-            memset(forever_addons.worker_token, 0, sizeof(forever_addons.worker_token));
-            pthread_mutex_unlock(&forever_addons.lock);
-            return result;
-        }
-        forever_addons.open = 1;
-        atomic_store(&forever_addon_core_active, 1);
-        forever_addons.generation++;
-    }
-    else if (!forever_addons.open)
-    {
-        pthread_mutex_unlock(&forever_addons.lock);
-        return -ESRCH;
-    }
-    forever_addons.request = (struct forever_addons_request){
-        .generation = forever_addons.generation,
-        .command = command, .channel = channel, .tab = tab};
-    if (key) snprintf(forever_addons.request.key, sizeof(forever_addons.request.key), "%s", key);
-    forever_addons.busy = 1;
-    result = pthread_create(&thread, NULL, forever_addons_worker, NULL);
-    if (result)
-    {
-        forever_addons.busy = 0;
-        if (command == FOREVER_MENU_COMMAND_ADDONS_OPEN)
-        {
-            forever_addons.open = 0;
-            atomic_store(&forever_addon_core_active, 0);
-            memset(forever_addons.token, 0, sizeof(forever_addons.token));
-            memset(forever_addons.worker_token, 0, sizeof(forever_addons.worker_token));
-        }
-    }
-    pthread_mutex_unlock(&forever_addons.lock);
-    if (result) return -result;
-    pthread_detach(thread);
-    return 0;
+};
+
+static void *forever_addons_worker_boot(void *argument)
+{
+    struct forever_addons_worker_boot *boot = argument;
+    boot->result = pw_title_addon_worker_start(boot->token);
+    return NULL;
+}
+
+/* The core and the native worker do not need each other to start. */
+static int forever_addons_start(const char *core_token, const char *worker_token)
+{
+    struct forever_addons_worker_boot boot = {.token = worker_token};
+    char control[160];
+    pthread_t thread;
+    int started, error;
+    atomic_store(&forever_addon_core_active, 1);
+    started = !pthread_create(&thread, NULL, forever_addons_worker_boot, &boot);
+    snprintf(control, sizeof(control), "START %s %s", core_token, worker_token);
+    error = forever_addons_control(control);
+    memset(control, 0, sizeof(control));
+    if (started) pthread_join(thread, NULL);
+    else forever_addons_worker_boot(&boot);
+    return error ? error : boot.result;
+}
+
+static int forever_addons_stop(const char *worker_token)
+{
+    int worker_error = pw_title_addon_worker_stop(worker_token);
+    int error = forever_addons_control("STOP");
+    if (worker_error) io_log("forever addon worker stop result=%d", worker_error);
+    if (!error) atomic_store(&forever_addon_core_active, 0);
+    return error;
+}
+
+static int forever_addons_init(void)
+{
+    static const struct addonforge_session_host host = {
+        .channels = forever_addons_channels,
+        .secret = forever_addons_new_secret,
+        .start = forever_addons_start,
+        .stop = forever_addons_stop,
+        .log = io_log,
+        .snapshot = title_desktop_addons_snapshot,
+        .zip = title_desktop_addons_zip,
+        .progress = title_desktop_addons_progress,
+    };
+    int error = forever_addons_control_secret_init();
+    return error ? error : addonforge_session_init(&host);
+}
+
+unsigned forever_title_addons_epoch(void)
+{
+    return addonforge_session_epoch();
+}
+
+int forever_title_addons_action(enum forever_menu_command command, unsigned channel,
+                                enum forever_addon_tab tab, const char *key)
+{
+    int error = addonforge_session_action(command, channel, key);
+    (void)tab;
+    if (error == -ENOTSUP) title_desktop_addons_error("Addons are unavailable on this console.");
+    return error;
 }
 
 /* Admission pressure pauses the optional service, not Battle.net's renderer.
- * CLOSE invalidates in-flight snapshots and starts the existing graceful stop
- * worker. The supervisor bounds its wait and can terminate the child if needed. */
+ * CLOSE drops what is loading and stops the service after a running change.
+ * The supervisor bounds its wait and can terminate the child if needed. */
 void forever_title_addons_yield(void)
 {
-    (void)forever_title_addons_action(FOREVER_MENU_COMMAND_ADDONS_CLOSE, 0,
-                                     FOREVER_ADDON_INSTALLED, NULL);
+    unsigned epoch = addonforge_session_pause();
     title_desktop_addons_pause(
-        "Add-ons paused to keep Battle.net running. Close and reopen Add-ons to continue.");
+        "Addons paused to keep Battle.net running. Close and reopen Addons to continue.", epoch);
 }
 
 static void *pw_forever_menu_remove(void *argument)
@@ -4007,8 +3655,7 @@ int main(int argc, char **argv)
 #if !PW_RUNTIME_HEADLESS
     if (!forever_prefix_init && !installer)
     {
-        result = forever_addons_control_secret_init();
-        forever_addons.available = !result;
+        result = forever_addons_init();
         io_log("forever addons control entropy result=%d source=urandom", result);
     }
 #endif

@@ -101,19 +101,19 @@ Open it over Battle.net with **Options** or **F12**. Its title shows the
 launcher's version; the PS5's own Information screen can keep showing the first
 one you installed. From the menu you can:
 
+- manage **Addons** (below);
 - turn **frame generation**, **HDR** and the **performance overlay** on or off;
 - turn **Invert mouse scroll** on or off (USB mouse wheel; on by default);
 - leave **Touchpad mouse in WoW** on for mouse gestures and clicks. Turn it off
-  for add-ons that use the touchpad themselves: WoW and add-ons then get both
+  for addons that use the touchpad themselves: WoW and addons then get both
   touch contacts and every touchpad press. Battle.net keeps its mouse controls
   either way. Applies the next time WoW starts;
 - turn **Voice-to-Text** on (first use downloads a 574 MB speech model) and set
   its **language**: **Auto**, or **English** (most accurate for English);
-- manage **Add-ons** (below);
 - **Reset all settings** to the launcher's defaults, after a question: the
   settings in this menu (Voice-to-Text turns off) and WoW's graphics, sound,
   controller and accessibility settings, in every installed WoW version. Key
-  bindings, macros and add-ons stay. This can't be undone;
+  bindings, macros and addons stay. This can't be undone;
 - remove Battle.net, or remove and reinstall it; your games and settings stay;
 - **Exit Battle.net** to close the app.
 
@@ -123,22 +123,32 @@ change right away.
 If you minimize Battle.net, an **Open Battle.net** button appears on the empty
 desktop. Click it to bring Battle.net back.
 
-### Add-ons
+### Addons
 
-Open **Add-ons** before pressing Play. **L1/R1** pick the WoW version,
-**Left/Right** switch between Installed, Updates, Find and Starter packs.
-**Cross** opens or installs, **Square** updates, **Triangle** updates all,
-**R3** removes. Changes load the next time WoW starts, or after `/reload`.
+Open **Addons** before pressing Play. **L1/R1** pick the WoW version,
+**Left/Right** switch between Installed, Updates, Find, Starter packs and ZIP
+files. **Cross** opens or installs, **Square** updates, **Triangle** updates
+all, **R3** removes. Changes load the next time WoW starts, or after `/reload`.
 
-Find searches [Forever's GitHub add-on catalogue](https://github.com/bizkut/github-wow-addon-catalogue)
-(based on [layday's](https://github.com/layday/github-wow-addon-catalogue)),
+**Find:** the first row is for searching and for adding from GitHub. Type part
+of a name or description, or `owner/repo` or a GitHub link. Find covers
+[Forever's GitHub addon catalogue](https://github.com/dorupopacaliman/github-wow-addon-catalogue)
+(a fork of [bizkut's](https://github.com/bizkut/github-wow-addon-catalogue),
+based on [layday's](https://github.com/layday/github-wow-addon-catalogue)),
 WoWInterface and Tukui, for Retail, Classic, Anniversary, Classic Era and
-Forever. **Add from GitHub link…** takes `owner/repo` or a GitHub URL.
-CurseForge-only add-ons can't be installed.
+Forever. Addons that are only on CurseForge can't be installed from Find; use a
+ZIP file.
 
-**Wago** add-ons need the add-on manager key Wago gives its
+**ZIP files:** copy addon ZIPs by FTP to
+`/data/forever/prefix/drive_c/Forever/Addons/ZIP`, open the **ZIP files** tab and
+press Cross. You see the addon, its version and what it replaces before anything
+is installed. Files that don't belong in an addon and addons for another WoW
+version are refused. The ZIP stays where it is. An addon with a known source
+gets updates like any other; otherwise copy a newer ZIP.
+
+**Wago** addons need the addon manager key Wago gives its
 [Patreon supporters](https://addons.wago.io/patreon), not the API key from
-your Wago account page. Enter it with **Wago key** on the Add-ons page, or save
+your Wago account page. Enter it with **Wago key** on the Addons page, or save
 it as the first line of `C:\Forever\Addons\wago-key.txt` and choose **Read
 from file**.
 
@@ -186,7 +196,7 @@ use **Reset all settings** in the Forever menu to go back to the base settings.
 
 Only `C:\Program Files (x86)\World of Warcraft` is scanned automatically. WoW
 installed elsewhere still launches from Battle.net, but gets no preset,
-Add-ons or direct start.
+Addons or direct start.
 
 **Start one version directly:** put its folder name (for example
 `_classic_era_` or `_retail_`) in `/data/homebrew/PPSA99030/wine/direct-game`
@@ -220,7 +230,7 @@ before posting them.
   under Wine. Blocking the telemetry server makes exit slower (11–13 s of
   waiting instead of 4–5 s), so don't block it.
 - **Leave WoW with Log Out or Exit Game, not by closing the app.** WoW saves
-  your settings, key bindings and add-on data when you log out or exit. If you
+  your settings, key bindings and addon data when you log out or exit. If you
   close Forever Launcher from the PS5 home screen while WoW is running, changes
   made since you logged in are lost.
 - Only the `C:` and `W:` drives work inside Wine; `Z:` and network shares don't.
@@ -275,7 +285,7 @@ them. Licences and details are in [NOTICE.md](NOTICE.md).
 - [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) by THS: frame-generation shaders,
   used only from your own copy.
 - [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and OpenAI's Whisper models: Voice-to-Text (MIT).
-- [AddonForge](https://github.com/Topher121/AddonForge): the add-on manager (MIT).
+- [AddonForge](https://github.com/Topher121/AddonForge): the addon manager (MIT).
 - [FreeType](https://freetype.org/), [GnuTLS](https://www.gnutls.org/),
   [Nettle](https://www.lysator.liu.se/~nisse/nettle/), [libtasn1](https://www.gnu.org/software/libtasn1/)
   and the [pacbrew](https://github.com/OpenAGC/pacbrew-repo) recipes that build them.

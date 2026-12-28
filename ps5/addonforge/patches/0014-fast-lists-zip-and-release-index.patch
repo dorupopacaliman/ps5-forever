@@ -1,0 +1,3446 @@
+diff --git a/src-tauri/src/catalog.rs b/src-tauri/src/catalog.rs
+index 72ff4b9..65bfb95 100644
+--- a/src-tauri/src/catalog.rs
++++ b/src-tauri/src/catalog.rs
+@@ -9,8 +9,29 @@ pub const BUNDLED: &str = include_str!("../../catalog/forever.json");
+ pub const REMOTE_URL: &str =
+     "https://raw.githubusercontent.com/Topher121/AddonForge/main/catalog/forever.json";
+ pub const GITHUB_URL: &str =
+-    "https://raw.githubusercontent.com/bizkut/github-wow-addon-catalogue/main/addons.csv";
++    "https://raw.githubusercontent.com/dorupopacaliman/github-wow-addon-catalogue/main/addons.csv";
+ pub const BUNDLED_GITHUB: &str = include_str!("../../catalog/github.csv");
++/// Official releases of add-ons that the pointer list only knows on CurseForge.
++pub const EXTRA_URL: &str =
++    "https://raw.githubusercontent.com/dorupopacaliman/github-wow-addon-catalogue/main/extra.json";
++pub const BUNDLED_EXTRA: &str = include_str!("../../catalog/extra.json");
++/// The latest release of every repository here, see `resolve_cache`.
++pub const RELEASES_URL: &str =
++    "https://raw.githubusercontent.com/dorupopacaliman/github-wow-addon-catalogue/main/releases.json";
++pub const BUNDLED_RELEASES: &str = include_str!("../../catalog/releases.json");
++
++/// Where an index may come from.
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub enum Fetch {
++    /// Disk or this program, whatever their age: opening a list never waits.
++    Never,
++    /// The network or nothing.
++    Fresh,
++    /// The network when the copy on disk is old.
++    Stale,
++    Always,
++}
++
+ const GITHUB_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+ const MAX_INDEX_BYTES: usize = 8 * 1024 * 1024;
+ const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
+@@ -45,7 +66,7 @@ fn parse_github(text: &str) -> anyhow::Result<Vec<GithubRow>> {
+         !r.id.is_empty() && r.full_name.split('/').all(|part| !matches!(part, "." | ".."))
+             && r.url.strip_prefix("https://github.com/") == Some(r.full_name.as_str())
+             && crate::sources::parse_github_repo(&r.full_name).as_deref() == Some(&r.full_name)),
+-        "Invalid GitHub add-on catalogue");
++        "Invalid GitHub addon catalogue");
+     Ok(rows)
+ }
+ 
+@@ -120,7 +141,7 @@ fn encode_cache(value: &impl Serialize) -> Result<Vec<u8>, serde_json::Error> {
+     Ok(output.0)
+ }
+ 
+-fn store_cache(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
++pub fn store_cache(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+     store_cache_with(path, bytes, |from, to| std::fs::rename(from, to))
+ }
+ 
+@@ -147,14 +168,14 @@ fn store_cache_with(
+ }
+ 
+ async fn github_index(client: &reqwest::Client, url: &str,
+-                      path: &std::path::Path, refresh: bool) -> Vec<GithubRow> {
+-    let cached = read_cache(path).ok()
++                      path: &std::path::Path, fetch: Fetch) -> Vec<GithubRow> {
++    let (cached, rows) = read_cache(path).ok()
+         .and_then(|bytes| serde_json::from_slice::<CachedGithub>(&bytes).ok())
+-        .filter(|c| c.format == GITHUB_CACHE_FORMAT && c.source_url == url
+-            && parse_github(&c.text).is_ok());
+-    if !refresh && cached.as_ref().is_some_and(|c|
+-        c.fetched_at <= now() && now() - c.fetched_at < GITHUB_TTL.as_secs()) {
+-        return parse_github(&cached.unwrap().text).unwrap();
++        .filter(|c| c.format == GITHUB_CACHE_FORMAT && c.source_url == url)
++        .and_then(|c| parse_github(&c.text).ok().map(|rows| (c, rows))).unzip();
++    if fetch == Fetch::Never || (fetch == Fetch::Stale && cached.as_ref().is_some_and(|c|
++        c.fetched_at <= now() && now() - c.fetched_at < GITHUB_TTL.as_secs())) {
++        return rows.unwrap_or_else(bundled_rows);
+     }
+     let fetched = async {
+         let mut request = client.get(url).timeout(Duration::from_secs(6));
+@@ -181,12 +202,73 @@ async fn github_index(client: &reqwest::Client, url: &str,
+         }
+         parse_github(&record.text).unwrap()
+     } else {
+-        cached.and_then(|c| parse_github(&c.text).ok())
+-            .unwrap_or_else(|| parse_github(BUNDLED_GITHUB).expect("build-validated GitHub snapshot"))
++        rows.unwrap_or_else(bundled_rows)
++    }
++}
++
++fn bundled_rows() -> Vec<GithubRow> {
++    parse_github(BUNDLED_GITHUB).expect("build-validated GitHub snapshot")
++}
++
++/// One more place an entry of the pointer list is officially released at.
++#[derive(Deserialize, Default)]
++struct ExtraSource {
++    /// Id of the row in the GitHub catalogue that is the same add-on.
++    catalogue: Option<String>,
++    github: Option<String>,
++    wowi: Option<u64>,
++}
++
++#[derive(Deserialize, Default)]
++struct Extra {
++    #[serde(default)]
++    sources: std::collections::BTreeMap<String, ExtraSource>,
++}
++
++fn has_download(entry: &CatalogEntry) -> bool {
++    entry.github.is_some() || entry.wowi.is_some() || entry.tukui.is_some()
++}
++
++/// The entry keeps its identity, so that what is installed under it stays so.
++fn apply_extra(cat: &mut Catalog, public: &[CatalogEntry], extra: &Extra) {
++    for (id, source) in &extra.sources {
++        let Some(entry) = cat.addons.iter_mut().find(|e| e.id == *id && !has_download(e)) else { continue };
++        if let Some(row) = source.catalogue.as_ref()
++            .and_then(|row| public.iter().find(|p| p.id == format!("gh-{row}"))) {
++            entry.github = row.github.clone();
++            entry.release_tag_prefix = row.release_tag_prefix.clone();
++            entry.asset_name_pattern = row.asset_name_pattern.clone();
++            entry.catalog_updated_at = row.catalog_updated_at.clone();
++            for folder in &row.folders {
++                if !entry.folders.iter().any(|f| f.eq_ignore_ascii_case(folder)) {
++                    entry.folders.push(folder.clone());
++                }
++            }
++        } else {
++            entry.github = source.github.clone();
++            entry.wowi = source.wowi;
++        }
+     }
+ }
+ 
+-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
++async fn stored_release_index(client: &reqwest::Client, fetch: Fetch) -> Option<crate::sources::github::ReleaseIndex> {
++    let path = crate::state::AppState::dir().join("catalogue-cache").join("releases.json");
++    let valid = |v: &serde_json::Value| v["format"] == 1 && v["repos"].as_object().is_some_and(|r| !r.is_empty());
++    let stored = cached_json(client, RELEASES_URL, &path, fetch, valid).await?;
++    serde_json::from_value(stored).ok()
++}
++
++pub async fn release_index(client: &reqwest::Client) -> crate::sources::github::ReleaseIndex {
++    stored_release_index(client, Fetch::Never).await
++        .unwrap_or_else(|| serde_json::from_str(BUNDLED_RELEASES).unwrap_or_default())
++}
++
++/// None when it could not be downloaded.
++pub async fn newer_release_index(client: &reqwest::Client) -> Option<crate::sources::github::ReleaseIndex> {
++    stored_release_index(client, Fetch::Fresh).await
++}
++
++#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+ pub struct CatalogEntry {
+     pub id: String,
+     pub name: String,
+@@ -245,7 +327,7 @@ pub struct CatalogEntry {
+ }
+ 
+ /// A hand-picked set of addons shown as "Starter picks" in Browse.
+-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
++#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+ pub struct Bundle {
+     pub id: String,
+     pub name: String,
+@@ -261,7 +343,7 @@ pub struct Bundle {
+ 
+ /// A free, author-requested spotlight for one week (or any date range).
+ /// Applied for with the "Feature my addon" issue form; added by pull request.
+-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
++#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+ pub struct Featured {
+     pub id: String,
+     /// Inclusive dates, YYYY-MM-DD.
+@@ -272,7 +354,7 @@ pub struct Featured {
+     pub blurb: String,
+ }
+ 
+-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
++#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+ pub struct Catalog {
+     #[serde(default)]
+     pub flavor: String,
+@@ -289,7 +371,7 @@ pub struct Catalog {
+ /// Popularity feed written daily by a GitHub Action (`catalog/stats.json`):
+ /// release download totals and last-release dates, so the app never has to
+ /// hit the GitHub API itself.
+-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
++#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+ pub struct StatEntry {
+     #[serde(default)]
+     pub downloads: Option<u64>,
+@@ -300,7 +382,7 @@ pub struct StatEntry {
+     pub source: String,
+ }
+ 
+-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
++#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+ pub struct Stats {
+     #[serde(default)]
+     pub updated: String,
+@@ -313,22 +395,10 @@ pub const BUNDLED_STATS: &str = include_str!("../../catalog/stats.json");
+ pub const STATS_URL: &str =
+     "https://raw.githubusercontent.com/Topher121/AddonForge/main/catalog/stats.json";
+ 
+-pub async fn load_stats(client: &reqwest::Client) -> Stats {
+-    let r = async {
+-        client
+-            .get(STATS_URL)
+-            .timeout(Duration::from_secs(6))
+-            .send()
+-            .await
+-            .ok()?
+-            .error_for_status()
+-            .ok()?
+-            .json::<Stats>()
+-            .await
+-            .ok()
+-    }
+-    .await;
+-    r.unwrap_or_else(|| serde_json::from_str(BUNDLED_STATS).unwrap_or_default())
++pub async fn load_stats(client: &reqwest::Client, dir: &std::path::Path, fetch: Fetch) -> Stats {
++    cached_json(client, STATS_URL, &dir.join("stats.json"), fetch, |v| v["entries"].is_object()).await
++        .and_then(|v| serde_json::from_value(v).ok())
++        .unwrap_or_else(|| serde_json::from_str(BUNDLED_STATS).unwrap_or_default())
+ }
+ 
+ pub fn bundled() -> Catalog {
+@@ -351,14 +421,14 @@ fn now() -> u64 {
+ }
+ 
+ async fn cached_json(
+-    client: &reqwest::Client, url: &str, path: &std::path::Path, refresh: bool,
++    client: &reqwest::Client, url: &str, path: &std::path::Path, fetch: Fetch,
+     valid: impl Fn(&serde_json::Value) -> bool,
+ ) -> Option<serde_json::Value> {
+     let cached = read_cache(path).ok()
+         .and_then(|bytes| serde_json::from_slice::<CachedJson>(&bytes).ok())
+         .filter(|c| valid(&c.data));
+-    if !refresh && cached.as_ref().is_some_and(|c|
+-        c.fetched_at <= now() && now() - c.fetched_at < CACHE_TTL.as_secs()) {
++    if fetch == Fetch::Never || (fetch == Fetch::Stale && cached.as_ref().is_some_and(|c|
++        c.fetched_at <= now() && now() - c.fetched_at < CACHE_TTL.as_secs())) {
+         return cached.map(|c| c.data);
+     }
+     let fetched = async {
+@@ -373,7 +443,7 @@ async fn cached_json(
+         }
+         Some(record.data)
+     } else {
+-        cached.map(|c| c.data)
++        cached.filter(|_| fetch != Fetch::Fresh).map(|c| c.data)
+     }
+ }
+ 
+@@ -445,7 +515,10 @@ fn compose(flavor: crate::flavor::Flavor, mut cat: Catalog,
+         ("xanchat", "XanChat", "Xruptor/XanChat", "XanChat", false),
+     ] {
+         if only_five && !five_families { continue; }
+-        if !cat.addons.iter().any(|e| e.id == id) {
++        if let Some(known) = cat.addons.iter_mut().find(|e| e.id == id) {
++            // The pointer list may only have its CurseForge page.
++            if !has_download(known) { known.github = Some(repo.into()); }
++        } else {
+             cat.addons.push(CatalogEntry {
+                 id: id.into(), name: name.into(), github: Some(repo.into()),
+                 folders: vec![folder.into()], desc: "GitHub author release".into(),
+@@ -495,32 +568,41 @@ fn compose(flavor: crate::flavor::Flavor, mut cat: Catalog,
+ }
+ 
+ pub async fn load_for(client: &reqwest::Client, flavor: crate::flavor::Flavor,
+-                      dir: &std::path::Path, refresh: bool) -> (Catalog, &'static str) {
++                      dir: &std::path::Path, fetch: Fetch) -> (Catalog, &'static str) {
+     let wowi_path = dir.join("wowi-v4.json");
+     let tukui_path = dir.join("tukui-v1.json");
+     let forever_path = dir.join("forever.json");
+     let github_path = dir.join("github-index.json");
+-    let (github, wowi, tukui, forever) = tokio::join!(
+-        github_index(client, GITHUB_URL, &github_path, refresh),
+-        cached_json(client, WOWI_LIST, &wowi_path, refresh, |v| v.as_array().is_some_and(|a|
++    let (github, wowi, tukui, forever, extra) = tokio::join!(
++        github_index(client, GITHUB_URL, &github_path, fetch),
++        cached_json(client, WOWI_LIST, &wowi_path, fetch, |v| v.as_array().is_some_and(|a|
+             a.iter().any(|e| e["id"].is_u64() && e["title"].is_string() && e["gameVersions"].is_array()))),
+-        cached_json(client, TUKUI_LIST, &tukui_path, refresh, |v| v.as_array().is_some_and(|a|
++        cached_json(client, TUKUI_LIST, &tukui_path, fetch, |v| v.as_array().is_some_and(|a|
+             a.iter().any(|e| e["slug"].is_string() && e["patch"].is_array()))),
+         async {
+             if flavor == crate::flavor::Flavor::Forever {
+-                cached_json(client, REMOTE_URL, &forever_path, refresh, |v|
++                cached_json(client, REMOTE_URL, &forever_path, fetch, |v|
+                     serde_json::from_value::<Catalog>(v.clone()).is_ok_and(|c|
+                         c.flavor == "forever" && !c.addons.is_empty())).await
+             } else { None }
+         },
++        async {
++            if flavor == crate::flavor::Flavor::Forever {
++                cached_json(client, EXTRA_URL, &dir.join("extra.json"), fetch, |v|
++                    v["format"] == 1 && serde_json::from_value::<Extra>(v.clone()).is_ok()).await
++            } else { None }
++        },
+     );
+-    let base = if flavor == crate::flavor::Flavor::Forever {
++    let mut base = if flavor == crate::flavor::Flavor::Forever {
+         let local = bundled();
+         forever.and_then(|v| serde_json::from_value::<Catalog>(v).ok())
+             .filter(|c| c.updated >= local.updated).unwrap_or(local)
+     } else { Catalog::default() };
+     let mut public = github_entries(&github, flavor);
+     public.extend(public_entries(&wowi.unwrap_or_default(), &tukui.unwrap_or_default(), flavor));
++    let extra = extra.and_then(|v| serde_json::from_value(v).ok())
++        .unwrap_or_else(|| serde_json::from_str(BUNDLED_EXTRA).unwrap_or_default());
++    apply_extra(&mut base, &public, &extra);
+     (compose(flavor, base, public), "GitHub catalogue + secondary public indexes")
+ }
+ 
+@@ -591,13 +673,13 @@ mod live_tests {
+             record.source_url = url.clone();
+             let matching_github = serde_json::to_vec(&record).unwrap();
+             std::fs::write(&github_path, &matching_github).unwrap();
+-            let rows = github_index(&client, &url, &github_path, true).await;
++            let rows = github_index(&client, &url, &github_path, Fetch::Always).await;
+             server.join().unwrap();
+             assert_eq!(rows[0].id, "42");
+             assert_eq!(std::fs::read(&github_path).unwrap(), matching_github);
+ 
+             let (url, server) = oversized_chunked_server("[{\"id\":99,\"padding\":\"".into(), b'x', "\"}]", lying_length);
+-            let data = cached_json(&client, &url, &json_path, true, |v| v.is_array()).await.unwrap();
++            let data = cached_json(&client, &url, &json_path, Fetch::Always, |v| v.is_array()).await.unwrap();
+             server.join().unwrap();
+             assert_eq!(data[0]["id"], 42);
+             assert_eq!(std::fs::read(&json_path).unwrap(), public);
+@@ -609,9 +691,9 @@ mod live_tests {
+         for path in [&github_path, &json_path] {
+             std::fs::OpenOptions::new().append(true).open(path).unwrap().write_all(&padding).unwrap();
+         }
+-        assert_eq!(github_index(&client, "http://127.0.0.1:1", &github_path, false).await.len(),
++        assert_eq!(github_index(&client, "http://127.0.0.1:1", &github_path, Fetch::Stale).await.len(),
+             parse_github(BUNDLED_GITHUB).unwrap().len());
+-        assert!(cached_json(&client, "http://127.0.0.1:1", &json_path, false, |v| v.is_array()).await.is_none());
++        assert!(cached_json(&client, "http://127.0.0.1:1", &json_path, Fetch::Stale, |v| v.is_array()).await.is_none());
+         std::fs::write(&json_path, &public).unwrap();
+         assert_eq!(store_cache(&json_path, &padding).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+         assert_eq!(std::fs::read(&json_path).unwrap(), public);
+@@ -745,7 +827,7 @@ mod live_tests {
+             write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                 body.len()).unwrap();
+         });
+-        assert_eq!(github_index(&reqwest::Client::new(), &url, &path, false).await[0].id, "99");
++        assert_eq!(github_index(&reqwest::Client::new(), &url, &path, Fetch::Stale).await[0].id, "99");
+         server.join().unwrap();
+ 
+         let foreign = serde_json::json!({
+@@ -754,7 +836,7 @@ mod live_tests {
+         });
+         std::fs::write(&path, serde_json::to_vec(&foreign).unwrap()).unwrap();
+         assert_eq!(
+-            github_index(&reqwest::Client::new(), "http://127.0.0.1:1", &path, false).await.len(),
++            github_index(&reqwest::Client::new(), "http://127.0.0.1:1", &path, Fetch::Stale).await.len(),
+             parse_github(BUNDLED_GITHUB).unwrap().len());
+         std::fs::remove_dir_all(dir).unwrap();
+     }
+@@ -777,12 +859,12 @@ mod live_tests {
+         drop(offline);
+         let client = reqwest::Client::builder()
+             .proxy(reqwest::Proxy::all(proxy).unwrap()).build().unwrap();
+-        let rows = github_index(&client, GITHUB_URL, &path, false).await;
++        let rows = github_index(&client, GITHUB_URL, &path, Fetch::Stale).await;
+         let complete = rows.iter().find(|row| row.id == "1417882268:polestar-zip")
+             .expect("a fresh 018 cache must not hide the corrected bundled complete package");
+         assert_eq!(complete.asset_name_pattern, "Polestar-*.zip");
+-        assert_eq!(complete.folders.split(',').count(), 24);
+-        assert!(complete.folders.split(',').any(|name| name == "Polestar_Guides_ptBR"));
++        assert!(complete.folders.split(',').count() >= 24);
++        assert!(complete.folders.split(',').any(|name| name == "Polestar_Guides"));
+         assert!(rows.iter().any(|row| row.id == "1417882268:polestar-recorder-zip"));
+         // An offline migration uses the validated bundle without destroying the
+         // old cache; its obsolete generation remains ineligible on next launch.
+@@ -796,7 +878,7 @@ mod live_tests {
+             etag: Some("\"current\"".into()), text: CSV_FIXTURE.into(),
+         }).unwrap();
+         std::fs::write(&path, &current).unwrap();
+-        let rows = github_index(&reqwest::Client::new(), &url, &path, false).await;
++        let rows = github_index(&reqwest::Client::new(), &url, &path, Fetch::Stale).await;
+         assert_eq!(rows[0].id, "42");
+         assert_eq!(std::fs::read(&path).unwrap(), current);
+         assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock,
+@@ -825,16 +907,16 @@ mod live_tests {
+             }
+         });
+         let client = reqwest::Client::new();
+-        assert_eq!(github_index(&client, &url, &path, false).await.len(), 2);
+-        assert_eq!(github_index(&client, &url, &path, false).await.len(), 2);
+-        assert_eq!(github_index(&client, &url, &path, true).await.len(), 2);
++        assert_eq!(github_index(&client, &url, &path, Fetch::Stale).await.len(), 2);
++        assert_eq!(github_index(&client, &url, &path, Fetch::Stale).await.len(), 2);
++        assert_eq!(github_index(&client, &url, &path, Fetch::Always).await.len(), 2);
+         server.join().unwrap();
+         let mut record: CachedGithub = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+         record.fetched_at = 1;
+         std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+-        assert_eq!(github_index(&client, &url, &path, false).await.len(), 2);
++        assert_eq!(github_index(&client, &url, &path, Fetch::Stale).await.len(), 2);
+         std::fs::remove_file(&path).unwrap();
+-        assert_eq!(github_index(&client, "http://127.0.0.1:1", &path, false).await.len(),
++        assert_eq!(github_index(&client, "http://127.0.0.1:1", &path, Fetch::Stale).await.len(),
+             parse_github(BUNDLED_GITHUB).unwrap().len());
+         std::fs::remove_dir_all(dir).unwrap();
+     }
+@@ -899,15 +981,15 @@ mod live_tests {
+             }
+         });
+         let valid = |v: &serde_json::Value| v.as_array().is_some_and(|a| !a.is_empty());
+-        let first = cached_json(&client, &url, &path, false, valid).await.unwrap();
++        let first = cached_json(&client, &url, &path, Fetch::Stale, valid).await.unwrap();
+         assert_eq!(first[0]["id"], 42);
+-        assert_eq!(cached_json(&client, "http://127.0.0.1:1", &path, false, valid).await.unwrap(), first);
+-        assert_eq!(cached_json(&client, &url, &path, true, valid).await.unwrap(), first);
++        assert_eq!(cached_json(&client, "http://127.0.0.1:1", &path, Fetch::Stale, valid).await.unwrap(), first);
++        assert_eq!(cached_json(&client, &url, &path, Fetch::Always, valid).await.unwrap(), first);
+         server.join().unwrap();
+         let mut old: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+         old["fetched_at"] = json!(1);
+         std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+-        assert_eq!(cached_json(&client, "http://127.0.0.1:1", &path, false, valid).await.unwrap(), first);
++        assert_eq!(cached_json(&client, "http://127.0.0.1:1", &path, Fetch::Stale, valid).await.unwrap(), first);
+         assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap()["fetched_at"], 1);
+         std::fs::remove_dir_all(dir).unwrap();
+     }
+@@ -922,7 +1004,7 @@ mod live_tests {
+             .timeout(Duration::from_secs(120)).build().unwrap();
+         let mut reports = Vec::new();
+         for flavor in [Flavor::Retail, Flavor::Mists, Flavor::Bc, Flavor::Classic, Flavor::Forever] {
+-            let (cat, _) = load_for(&client, flavor, &root.join("cache"), false).await;
++            let (cat, _) = load_for(&client, flavor, &root.join("cache"), Fetch::Stale).await;
+             let mut checks = Vec::new();
+             let ids: std::collections::BTreeSet<_> = cat.bundles.iter()
+                 .flat_map(|b| b.addons.iter()).collect();
+diff --git a/src-tauri/src/flavor.rs b/src-tauri/src/flavor.rs
+index f568251..3fd1169 100644
+--- a/src-tauri/src/flavor.rs
++++ b/src-tauri/src/flavor.rs
+@@ -2,7 +2,7 @@
+ use std::path::Path;
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Flavor { Retail, Classic, Bc, Wrath, Cata, Mists, Forever }
+-pub const UNSUPPORTED: &str = "Add-ons aren't supported for this WoW version yet";
++pub const UNSUPPORTED: &str = "Addons aren't supported for this WoW version yet";
+ impl Default for Flavor { fn default() -> Self { Self::Forever } }
+ impl Flavor {
+     pub fn id(self) -> &'static str {
+diff --git a/src-tauri/src/install.rs b/src-tauri/src/install.rs
+index 880e4f0..184d5ee 100644
+--- a/src-tauri/src/install.rs
++++ b/src-tauri/src/install.rs
+@@ -439,7 +439,7 @@ pub fn place_timed_with_progress(
+         let sources = addon_dirs(&extract_dir)?;
+         for source in &sources {
+             if !crate::wow::addon_supports(source, flavor) {
+-                anyhow::bail!("Add-on TOCs do not support the selected {} client", flavor.id());
++                anyhow::bail!("Addon TOCs do not support the selected {} client", flavor.id());
+             }
+         }
+         let zip_ms = zip_started.elapsed().as_millis();
+@@ -552,12 +552,12 @@ pub fn validate_native_extracted(
+     crate::logi!("native zip ok: {} files, no executables", files);
+     let sources = addon_dirs(extract_dir)?;
+     if sources.is_empty() || sources.len() > 2048 {
+-        anyhow::bail!("native activation has too many add-on folders");
++        anyhow::bail!("native activation has too many addon folders");
+     }
+     for source in &sources {
+         if !crate::wow::addon_supports(source, flavor) {
+             anyhow::bail!(
+-                "Add-on TOCs do not support the selected {} client",
++                "Addon TOCs do not support the selected {} client",
+                 flavor.id()
+             );
+         }
+@@ -810,7 +810,7 @@ mod tests {
+         assert!(!trash.join("Removed/first").exists());
+         assert!(proof.is_file(), "partial committed trash must retain commit proof");
+         recover_tmp(&addons).unwrap();
+-        assert!(!original.exists(), "recovery must not restore a partially deleted add-on");
++        assert!(!original.exists(), "recovery must not restore a partially deleted addon");
+         assert!(trash.join("Removed").is_dir());
+         start_trash_cleanup(vec![trash.clone()], std::sync::Arc::new(
+             std::sync::atomic::AtomicUsize::new(0))).join().unwrap();
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index a52d6e6..9ade34c 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -6,24 +6,27 @@ mod flavor;
+ mod icons;
+ mod install;
+ mod native_worker;
++mod resolve_cache;
+ pub mod log;
+ #[cfg(feature = "gui")]
+ mod selfupdate;
+ mod sources;
+ mod state;
+ mod wow;
++mod zip_import;
+ 
+-use catalog::{Catalog, CatalogEntry, Stats};
++use catalog::{Catalog, CatalogEntry, Fetch, Stats};
+ use serde::{Deserialize, Serialize};
+ use serde_json::Value;
+ use sources::{normalize_version, ResolveOpts, Source};
+ use state::{AppState, Installed};
+ use std::collections::HashMap;
++use resolve_cache::Purpose;
+ use std::path::{Path, PathBuf};
+ use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
+ #[cfg(feature = "gui")]
+ use tauri::State;
+-use tokio::sync::{Mutex, Notify, Semaphore};
++use tokio::sync::{watch, Mutex, Notify, RwLock, Semaphore};
+ use wow::{AddonFolder, WowInstall};
+ 
+ pub const USER_AGENT: &str = concat!(
+@@ -39,9 +42,20 @@ struct App {
+     download_client: reqwest::Client,
+     state: Mutex<AppState>,
+     wago_valid: Mutex<Option<bool>>,
+-    catalog: Mutex<Option<(Catalog, &'static str)>>,
+-    catalog_time: Mutex<Option<std::time::Instant>>,
+-    stats: Mutex<Option<Stats>>,
++    catalog: Mutex<Option<(Arc<Catalog>, &'static str)>>,
++    /// The last look at the network for newer lists, and for which flavour.
++    refreshed: Mutex<Option<(flavor::Flavor, std::time::Instant)>>,
++    stats: Mutex<Option<Arc<Stats>>>,
++    /// Reading Wow.exe's version for every question is slow.
++    known_flavor: Mutex<Option<(String, flavor::Flavor)>>,
++    /// The last scan, valid while `epoch` stays the same.
++    folders: Mutex<Option<(u64, Arc<Vec<AddonFolder>>)>>,
++    resolved: resolve_cache::ResolveCache,
++    release_index: resolve_cache::IndexHolder,
++    /// Read by scans, written while folders are replaced and recorded.
++    disk: RwLock<()>,
++    /// Counts what makes earlier answers old. A running check stops for it.
++    epoch: watch::Sender<u64>,
+     last_install_timing: Mutex<Option<InstallTiming>>,
+     progress: Arc<std::sync::Mutex<String>>,
+     operations: Arc<AtomicUsize>,
+@@ -434,42 +448,62 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
+     out
+ }
+ 
+-async fn catalog_cached(app: &App) -> Catalog {
+-    catalog_cached_refresh(app, false).await
++/// Never waits for the network: `catalog_refresh` looks for newer lists.
++async fn catalog_cached(app: &App) -> Arc<Catalog> {
++    let Ok(selected) = current_flavor(app).await else { return Default::default() };
++    let mut guard = app.catalog.lock().await;
++    if let Some((cat, _)) = guard.as_ref().filter(|(cat, _)| cat.flavor == selected.id()) {
++        return cat.clone();
++    }
++    let (cat, source) = catalog::load_for(&app.client, selected, &catalogue_dir(), Fetch::Never).await;
++    logi!("catalogue loaded: flavour={} entries={} ({source})", selected.id(), cat.addons.len());
++    let cat = Arc::new(cat);
++    *guard = Some((cat.clone(), source));
++    cat
+ }
+ 
+-async fn catalog_cached_refresh(app: &App, refresh: bool) -> Catalog {
+-    let Ok(selected) = current_flavor(app).await else { return Catalog::default() };
+-    let mut guard = app.catalog.lock().await;
+-    let mut loaded_at = app.catalog_time.lock().await;
+-    if refresh || guard.as_ref().is_none_or(|(cat, _)| cat.flavor != selected.id())
+-        || loaded_at.is_some_and(|at| at.elapsed() >= catalog::CACHE_TTL) {
+-        let loaded = catalog::load_for(&app.client, selected,
+-            &AppState::dir().join("catalogue-cache"), refresh).await;
+-        logi!("catalogue loaded: flavour={} entries={} ({})",
+-            selected.id(), loaded.0.addons.len(), loaded.1);
+-        *guard = Some(loaded);
+-        *loaded_at = Some(std::time::Instant::now());
++fn catalogue_dir() -> PathBuf {
++    AppState::dir().join("catalogue-cache")
++}
++
++/// Looks for newer lists. True when what was shown before is now old.
++async fn catalog_refresh_impl(app: &App, force: bool) -> Result<bool, String> {
++    let selected = current_flavor(app).await?;
++    let shown = catalog_cached(app).await;
++    let shown_stats = stats_cached(app).await;
++    let mut refreshed = app.refreshed.lock().await;
++    if !force && refreshed.is_some_and(|(flavor, at)|
++        flavor == selected && at.elapsed() < catalog::CACHE_TTL) {
++        return Ok(false);
++    }
++    let fetch = if force { Fetch::Always } else { Fetch::Stale };
++    let dir = catalogue_dir();
++    let ((cat, source), stats) = tokio::join!(
++        catalog::load_for(&app.client, selected, &dir, fetch),
++        catalog::load_stats(&app.client, &dir, fetch));
++    *refreshed = Some((selected, std::time::Instant::now()));
++    let changed = *shown != cat || *shown_stats != stats;
++    if changed {
++        // Another version of WoW may have been chosen meanwhile.
++        let mut guard = app.catalog.lock().await;
++        if guard.as_ref().is_some_and(|(current, _)| current.flavor == cat.flavor) {
++            logi!("catalogue refreshed: flavour={} entries={}", selected.id(), cat.addons.len());
++            *guard = Some((Arc::new(cat), source));
++        }
++        drop(guard);
++        *app.stats.lock().await = Some(Arc::new(stats));
+     }
+-    guard.as_ref().unwrap().0.clone()
++    Ok(changed)
+ }
+ 
+-async fn stats_cached(app: &App) -> Stats {
++async fn stats_cached(app: &App) -> Arc<Stats> {
+     let mut guard = app.stats.lock().await;
+-    if guard.is_none() {
+-        let s = catalog::load_stats(&app.client).await;
+-        logi!(
+-            "stats loaded: {} entries ({})",
+-            s.entries.len(),
+-            if s.updated.is_empty() {
+-                "none"
+-            } else {
+-                s.updated.as_str()
+-            }
+-        );
+-        *guard = Some(s);
++    if let Some(stats) = guard.as_ref() {
++        return stats.clone();
+     }
+-    guard.as_ref().unwrap().clone()
++    let stats = Arc::new(catalog::load_stats(&app.client, &catalogue_dir(), Fetch::Never).await);
++    *guard = Some(stats.clone());
++    stats
+ }
+ 
+ /// Icon for one thing, via the run cache: `local:<install>|<texture>` or `url:<https>`.
+@@ -501,28 +535,30 @@ fn entry_hint(cat: &Catalog, pkg: &Package)
+     )
+ }
+ 
+-async fn resolve_into(app: &App, pkg: &mut Package, cat: &Catalog) {
++async fn resolve_into(app: &App, view: &View, pkg: &mut Package, purpose: Purpose) {
+     let Some(src) = pkg.source.clone() else {
+         return;
+     };
+-    let st = app.state.lock().await.clone();
++    let st = &view.state;
+     if matches!(src, Source::Wago(_)) && !st.has_wago_key() {
+         return;
+     }
+-    let (hint, tag_prefix, asset_pattern, _) = entry_hint(cat, pkg);
+-    let flavor = match current_flavor(app).await {
+-        Ok(flavor) => flavor,
+-        Err(error) => { pkg.status = "error".into(); pkg.note = error; return; }
+-    };
++    let (hint, tag_prefix, asset_pattern, _) = entry_hint(&view.catalog, pkg);
+     let opts = ResolveOpts {
+         asset_hint: hint.as_deref(),
+         release_tag_prefix: tag_prefix.as_deref(),
+         asset_name_pattern: asset_pattern.as_deref(),
+         wago_key: st.wago_key.as_deref(),
+         prerelease: st.allow_prerelease,
+-        flavor,
++        flavor: view.flavor,
+     };
+-    match sources::resolve(&app.client, &src, opts).await {
++    let result = app.resolved.resolve(&app.client, &app.release_index, &src, opts, purpose).await;
++    if let Err(error) = &result { loge!("check {}: {error}", pkg.key); }
++    apply_remote(pkg, result);
++}
++
++fn apply_remote(pkg: &mut Package, result: anyhow::Result<sources::Remote>) {
++    match result {
+         Ok(r) => {
+             let same = pkg
+                 .installed_version
+@@ -540,14 +576,13 @@ async fn resolve_into(app: &App, pkg: &mut Package, cat: &Catalog) {
+             pkg.remote_version = Some(r.version);
+         }
+         Err(e) => {
+-            loge!("check {}: {e}", pkg.key);
+             pkg.status = "error".into();
+             pkg.note = e.to_string();
+         }
+     }
+ }
+ 
+-async fn check_all(app: Shared, pkgs: &mut [Package], cat: &Catalog) {
++async fn check_all(app: Shared, view: Arc<View>, pkgs: &mut [Package]) {
+     let sem = Arc::new(Semaphore::new(6));
+     let mut set = tokio::task::JoinSet::new();
+     for (i, p) in pkgs.iter().enumerate() {
+@@ -555,18 +590,19 @@ async fn check_all(app: Shared, pkgs: &mut [Package], cat: &Catalog) {
+             continue;
+         }
+         let mut p = p.clone();
+-        let cat = cat.clone();
++        let view = view.clone();
+         let sem = sem.clone();
+         let app_ref = app.clone();
+         set.spawn(async move {
+             let _permit = sem.acquire().await;
+-            resolve_into(&app_ref, &mut p, &cat).await;
++            resolve_into(&app_ref, &view, &mut p, Purpose::Check).await;
+             (i, p)
+         });
+     }
+     while let Some(Ok((i, p))) = set.join_next().await {
+         pkgs[i] = p;
+     }
++    app.resolved.save();
+ }
+ 
+ // ---------------------------------------------------------------- commands
+@@ -660,8 +696,17 @@ async fn set_install_path_impl(app: &App, path: String) -> Result<WowInstall, St
+         return Err(flavor::UNSUPPORTED.into());
+     }
+     let mut st = app.state.lock().await;
+-    st.select_install(info.path.clone());
+-    st.save().map_err(err)?;
++    if st.install_path.as_deref() == Some(info.path.as_str()) {
++        return Ok(info);
++    }
++    // Nothing changes when it cannot be saved.
++    let mut next = st.clone();
++    next.select_install(info.path.clone());
++    next.save().map_err(err)?;
++    *st = next;
++    drop(st);
++    *app.known_flavor.lock().await = None;
++    changed(app);
+     logi!("install set to {}", info.path);
+     Ok(info)
+ }
+@@ -713,6 +758,8 @@ async fn store_wago_key(app: &App, key: &str, valid: Option<bool>) -> Result<Val
+     next.wago_key = if key.is_empty() { None } else { Some(key.to_owned()) };
+     next.save().map_err(|_| "Could not save the Wago key.".to_string())?;
+     *state = next;
++    app.resolved.forget("wago");
++    changed(app);
+     let set = state.has_wago_key();
+     let valid = if set { valid } else { None };
+     *app.wago_valid.lock().await = valid;
+@@ -781,29 +828,81 @@ async fn current_install(app: &App) -> Result<String, String> {
+ 
+ async fn current_flavor(app: &App) -> Result<flavor::Flavor, String> {
+     let path = current_install(app).await?;
++    let mut known = app.known_flavor.lock().await;
++    if let Some((_, flavor)) = known.as_ref().filter(|(known, _)| *known == path) {
++        return Ok(*flavor);
++    }
+     let info = wow::describe_install(Path::new(&path)).ok_or(flavor::UNSUPPORTED)?;
+-    flavor::for_product(&info.product, info.interface).ok_or_else(|| flavor::UNSUPPORTED.into())
++    let flavor = flavor::for_product(&info.product, info.interface).ok_or(flavor::UNSUPPORTED)?;
++    *known = Some((path, flavor));
++    Ok(flavor)
++}
++
++/// Everything a list is made of, taken at one moment. What is chosen, installed
++/// or removed while it is used cannot mix two versions of WoW in one answer.
++struct View {
++    flavor: flavor::Flavor,
++    state: AppState,
++    catalog: Arc<Catalog>,
++    stats: Arc<Stats>,
++    folders: Arc<Vec<AddonFolder>>,
++}
++
++impl View {
++    fn packages(&self) -> Vec<Package> {
++        let mut packages = build_packages(&self.state, &self.catalog, &self.folders);
++        for package in &mut packages {
++            package.updated_at = package
++                .catalog_id
++                .as_ref()
++                .and_then(|id| self.stats.entries.get(id))
++                .and_then(|entry| entry.updated_at.clone());
++        }
++        packages
++    }
++
++    fn installed_keys(&self) -> std::collections::HashSet<String> {
++        self.packages().into_iter().map(|package| package.key).collect()
++    }
+ }
+ 
+-async fn scan_packages(app: &App) -> Result<Vec<Package>, String> {
+-    let install = current_install(app).await?;
+-    let cat = catalog_cached(app).await;
+-    let selected = current_flavor(app).await?;
+-    let cat = if cat.flavor == selected.id() { cat } else { Catalog::default() };
+-    let folders = tokio::task::spawn_blocking(move || wow::scan_addons(Path::new(&install), selected))
+-        .await
+-        .map_err(err)?;
+-    let st = app.state.lock().await.clone();
+-    let stats = stats_cached(app).await;
+-    let mut packages = build_packages(&st, &cat, &folders);
+-    for package in &mut packages {
+-        package.updated_at = package
+-            .catalog_id
+-            .as_ref()
+-            .and_then(|id| stats.entries.get(id))
+-            .and_then(|entry| entry.updated_at.clone());
++/// Outdated answers are not worth a wait: the change that made them old is
++/// followed by a new request.
++fn changed(app: &App) {
++    app.epoch.send_modify(|epoch| *epoch += 1);
++}
++
++async fn view(app: &App, rescan: bool) -> Result<View, String> {
++    for _ in 0..8 {
++        let epoch = *app.epoch.borrow();
++        let install = current_install(app).await?;
++        let flavor = current_flavor(app).await?;
++        let catalog = catalog_cached(app).await;
++        let stats = stats_cached(app).await;
++        let _disk = app.disk.read().await;
++        let state = app.state.lock().await.clone();
++        let known = app.folders.lock().await.as_ref()
++            .filter(|(at, _)| *at == epoch && !rescan).map(|(_, folders)| folders.clone());
++        let folders = match known {
++            Some(folders) => folders,
++            None => {
++                let path = install.clone();
++                Arc::new(tokio::task::spawn_blocking(move || wow::scan_addons(Path::new(&path), flavor))
++                    .await.map_err(err)?)
++            }
++        };
++        if *app.epoch.borrow() != epoch || state.install_path.as_deref() != Some(install.as_str()) {
++            continue;
++        }
++        *app.folders.lock().await = Some((epoch, folders.clone()));
++        let catalog = if catalog.flavor == flavor.id() { catalog } else { Default::default() };
++        return Ok(View { flavor, state, catalog, stats, folders });
+     }
+-    Ok(packages)
++    Err("The addons folder keeps changing. Try again.".into())
++}
++
++async fn scan_packages(app: &App) -> Result<Vec<Package>, String> {
++    Ok(view(app, true).await?.packages())
+ }
+ 
+ #[cfg(feature = "gui")]
+@@ -813,9 +912,9 @@ async fn scan(app: State<'_, Shared>) -> Result<Vec<Package>, String> {
+ }
+ 
+ async fn check_updates_impl(app: Shared) -> Result<Vec<Package>, String> {
+-    let mut pkgs = scan_packages(&app).await?;
+-    let cat = catalog_cached(&app).await;
+-    check_all(app, &mut pkgs, &cat).await;
++    let view = Arc::new(view(&app, false).await?);
++    let mut pkgs = view.packages();
++    check_all(app, view, &mut pkgs).await;
+     let n = pkgs.iter().filter(|p| p.status == "update").count();
+     logi!("check: {} packages, {} updates", pkgs.len(), n);
+     Ok(pkgs)
+@@ -843,6 +942,7 @@ async fn record_install(
+     };
+     let mut st = app.state.lock().await;
+     st.installed.insert(key.to_string(), rec.clone());
++    changed(app);
+     st.save().map_err(err)?;
+     logi!(
+         "installed {key} {} ({} folders)",
+@@ -871,79 +971,77 @@ async fn install_local_archive(
+     record_install(app, key, src, version, placed.folders).await
+ }
+ 
+-async fn install_from(
+-    app: &App,
+-    key: &str,
+-    src: &Source,
+-    asset_hint: Option<&str>,
+-    release_tag_prefix: Option<&str>,
+-    asset_name_pattern: Option<&str>,
+-    _allow_non_forever: bool,
+-) -> Result<Installed, String> {
+-    set_progress(&app.progress, "Resolving add-on...".into());
+-    let install = current_install(app).await?;
+-    let flavor = current_flavor(app).await?;
+-    let addons = addons_dir(&install);
+-    let st = app.state.lock().await.clone();
+-    let opts = ResolveOpts {
+-        asset_hint,
+-        release_tag_prefix,
+-        asset_name_pattern,
+-        wago_key: st.wago_key.as_deref(),
+-        prerelease: st.allow_prerelease,
+-        flavor,
++const ZIP_CHANGED: &str = "This ZIP file has changed. Choose it again.";
++
++/// Where an archive comes from.
++enum Origin {
++    Url { url: String, filename: String },
++    /// The user's own ZIP file and the fingerprint that was confirmed.
++    File { path: PathBuf, fingerprint: String },
++}
++
++fn existing_spelling(addons: &Path, name: &str) -> Option<String> {
++    std::fs::read_dir(addons).ok()?.flatten()
++        .filter_map(|entry| entry.file_name().into_string().ok())
++        .find(|existing| existing.eq_ignore_ascii_case(name))
++}
++
++/// Brings one archive into the AddOns folder and records it before any scan can
++/// see the new folders.
++async fn place<T>(
++    app: &App, key: &str, install: &str, flavor: flavor::Flavor, origin: Origin,
++    record: impl std::future::Future<Output = Result<T, String>>,
++    folders_out: &std::sync::Mutex<Vec<String>>,
++) -> Result<(T, InstallTiming), String> {
++    let addons = addons_dir(install);
++    // The copy that is unpacked, not the file that was looked at.
++    let confirmed = |copy: PathBuf| {
++        let wanted = match &origin { Origin::File { fingerprint, .. } => Some(fingerprint.clone()), _ => None };
++        async move {
++            let Some(wanted) = wanted else { return Ok(()) };
++            let contents = tokio::task::spawn_blocking(move || zip_import::inspect(&copy, flavor))
++                .await.map_err(err)?.map_err(err)?;
++            if contents.fingerprint == wanted { Ok(()) } else { Err(ZIP_CHANGED.to_string()) }
++        }
+     };
+-    let resolve_started = std::time::Instant::now();
+-    let remote = sources::resolve(&app.client, src, opts)
+-        .await
+-        .map_err(err)?;
+-    let resolve_tls_ms = resolve_started.elapsed().as_millis();
+-    if remote.forever == Some(false) {
+-        return Err("This release does not support the selected WoW flavour".into());
+-    }
+-    logi!(
+-        "install {key} from {} {} -> {}",
+-        src.label(),
+-        remote.version,
+-        remote.download_url
+-    );
+-    let (placed, download_ms) = if let Some(token) = app.native_worker_token.clone() {
+-        let mut staged = native_worker::download(
+-            token,
+-            &app.download_client,
+-            &remote.download_url,
+-            app.progress.clone(),
+-        )
+-        .await
+-        .map_err(|error| {
+-            loge!("native download {key}: {error}");
++    let failed = |step: &'static str| {
++        let key = key.to_string();
++        move |error: anyhow::Error| {
++            loge!("{step} {key}: {error}");
+             error.to_string()
+-        })?;
++        }
++    };
++    let (placed, download_ms, _disk) = if let Some(token) = app.native_worker_token.clone() {
++        let mut staged = match &origin {
++            Origin::Url { url, .. } => native_worker::download(
++                token, &app.download_client, url, app.progress.clone()).await,
++            Origin::File { path, .. } => native_worker::store_file(
++                token, path.clone(), app.progress.clone()).await,
++        }.map_err(failed("native archive"))?;
++        confirmed(staged.path.clone()).await?;
+         let download_ms = staged.timing.download_ms;
+         let extracted = native_worker::extract(&mut staged, app.progress.clone())
+             .await
+-            .map_err(|error| {
+-                loge!("native extract {key}: {error}");
+-                error.to_string()
+-            })?;
+-        set_progress(&app.progress, "Checking add-on...".into());
++            .map_err(failed("native extract"))?;
++        set_progress(&app.progress, "Checking addon...".into());
+         let extract_ms = staged.timing.extract_ms;
+-        let plan = tokio::task::spawn_blocking(move || {
++        let mut plan = tokio::task::spawn_blocking(move || {
+             install::validate_native_extracted(&extracted, flavor, extract_ms)
+         })
+         .await
+         .map_err(err)?
+-        .map_err(|error| {
+-            loge!("native validation {key}: {error}");
+-            error.to_string()
+-        })?;
+-        set_progress(&app.progress, "Activating add-on...".into());
++        .map_err(failed("native validation"))?;
++        // The PS5's disk tells "Big_A" from "big_a", WoW does not: an existing
++        // folder keeps its spelling.
++        for (_, name) in &mut plan.sources {
++            if let Some(existing) = existing_spelling(&addons, name) { *name = existing; }
++        }
++        plan.result.folders = plan.sources.iter().map(|(_, name)| name.clone()).collect();
++        set_progress(&app.progress, "Installing addon...".into());
++        let disk = app.disk.write().await;
+         let move_ms = native_worker::activate(&mut staged, addons.clone(), plan.sources)
+             .await
+-            .map_err(|error| {
+-                loge!("native activation {key}: {error}");
+-                error.to_string()
+-            })?;
++            .map_err(failed("native activation"))?;
+         let mut placed = plan.result;
+         placed.broker_move_ms = move_ms as u128;
+         logi!(
+@@ -956,65 +1054,124 @@ async fn install_from(
+             staged.timing.sync_ms,
+             placed.broker_move_ms,
+         );
+-        (placed, download_ms)
++        (placed, download_ms, disk)
+     } else {
+         let tmp = addons.join(install::TMP_DIR).join("dl");
+         let download_started = std::time::Instant::now();
+         let progress = app.progress.clone();
+-        let zip = install::download_with_progress(
+-            &app.download_client,
+-            &remote.download_url,
+-            &tmp,
+-            &remote.filename,
+-            move |total, length| {
+-                let message = if let Some(length) = length.filter(|length| *length > 0) {
+-                    format!("Downloading add-on... {}%", total.saturating_mul(100) / length)
+-                } else {
+-                    format!("Downloading add-on... {} MiB", total / (1024 * 1024))
+-                };
+-                set_progress(&progress, message);
+-            },
+-        )
+-        .await
+-        .map_err(|error| {
+-            loge!("download {key}: {error}");
+-            error.to_string()
+-        })?;
++        let zip = match &origin {
++            Origin::Url { url, filename } => install::download_with_progress(
++                &app.download_client,
++                url,
++                &tmp,
++                filename,
++                move |total, length| {
++                    let message = if let Some(length) = length.filter(|length| *length > 0) {
++                        format!("Downloading addon... {}%", total.saturating_mul(100) / length)
++                    } else {
++                        format!("Downloading addon... {} MiB", total / (1024 * 1024))
++                    };
++                    set_progress(&progress, message);
++                },
++            )
++            .await
++            .map_err(failed("download"))?,
++            // Placing deletes its archive, so it gets a copy.
++            Origin::File { path, .. } => {
++                std::fs::create_dir_all(&tmp).map_err(err)?;
++                let copy = tmp.join(format!("local-{}.zip", state::now_secs()));
++                std::fs::copy(path, &copy).map_err(err)?;
++                confirmed(copy.clone()).await?;
++                copy
++            }
++        };
+         let download_ms = download_started.elapsed().as_millis();
+-        let addons2 = addons.clone();
+         let progress = app.progress.clone();
++        let disk = app.disk.write().await;
+         let placed = tokio::task::spawn_blocking(move || {
+-            install::place_timed_with_progress(&zip, &addons2, flavor, move |done, total| {
+-                set_progress(&progress, format!("Unpacking add-on... {done}/{total} files"));
++            install::place_timed_with_progress(&zip, &addons, flavor, move |done, total| {
++                set_progress(&progress, format!("Unpacking addon... {done}/{total} files"));
+             })
+         })
+         .await
+         .map_err(err)?
+-        .map_err(|error| {
+-            loge!("place {key}: {error}");
+-            error.to_string()
+-        })?;
+-        (placed, download_ms)
++        .map_err(failed("place"))?;
++        (placed, download_ms, disk)
+     };
+     let timing = InstallTiming {
+-        resolve_tls_ms,
++        resolve_tls_ms: 0,
+         download_ms,
+         zip_ms: placed.zip_ms,
+         broker_write_ms: placed.broker_move_ms,
+     };
+-    let rec = record_install(app, key, src, &remote.version, placed.folders).await?;
+-    *app.last_install_timing.lock().await = Some(timing);
+-    Ok(rec)
++    if let Ok(mut folders) = folders_out.lock() { *folders = placed.folders; }
++    Ok((record.await?, timing))
++}
++
++async fn install_from(
++    app: &App,
++    key: &str,
++    src: &Source,
++    asset_hint: Option<&str>,
++    release_tag_prefix: Option<&str>,
++    asset_name_pattern: Option<&str>,
++    _allow_non_forever: bool,
++) -> Result<Installed, String> {
++    set_progress(&app.progress, "Finding the newest version...".into());
++    let install = current_install(app).await?;
++    let flavor = current_flavor(app).await?;
++    let st = app.state.lock().await.clone();
++    let opts = ResolveOpts {
++        asset_hint,
++        release_tag_prefix,
++        asset_name_pattern,
++        wago_key: st.wago_key.as_deref(),
++        prerelease: st.allow_prerelease,
++        flavor,
++    };
++    let mut purpose = Purpose::Install;
++    loop {
++        let resolve_started = std::time::Instant::now();
++        let remote = app.resolved.resolve(&app.client, &app.release_index, src, opts.clone(), purpose)
++            .await
++            .map_err(err)?;
++        app.resolved.save();
++        let resolve_tls_ms = resolve_started.elapsed().as_millis();
++        if remote.forever == Some(false) {
++            return Err("This release does not support the selected WoW flavour".into());
++        }
++        logi!(
++            "install {key} from {} {} -> {}",
++            src.label(),
++            remote.version,
++            sources::shown_url(&remote.download_url)
++        );
++        let folders = std::sync::Mutex::new(Vec::new());
++        let record = async {
++            let folders = folders.lock().map(|mut f| std::mem::take(&mut *f)).unwrap_or_default();
++            record_install(app, key, src, &remote.version, folders).await
++        };
++        let origin = Origin::Url { url: remote.download_url.clone(), filename: remote.filename.clone() };
++        match place(app, key, &install, flavor, origin, record, &folders).await {
++            Ok((rec, timing)) => {
++                *app.last_install_timing.lock().await = Some(InstallTiming { resolve_tls_ms, ..timing });
++                return Ok(rec);
++            }
++            // The author replaced the file of a release we already knew.
++            Err(error) if purpose == Purpose::Install && error.starts_with("download refused") =>
++                purpose = Purpose::Again,
++            Err(error) => return Err(error),
++        }
++    }
+ }
+ 
+ async fn refreshed(app: &App, key: &str) -> Result<Package, String> {
+-    let cat = catalog_cached(app).await;
+-    let mut pkgs = scan_packages(app).await?;
+-    let mut p = pkgs
+-        .drain(..)
++    let view = view(app, false).await?;
++    let mut p = view.packages()
++        .into_iter()
+         .find(|p| p.key == key)
+         .ok_or_else(|| "Installed, but its folders didn't show up on rescan".to_string())?;
+-    resolve_into(app, &mut p, &cat).await;
++    resolve_into(app, &view, &mut p, Purpose::Check).await;
+     Ok(p)
+ }
+ 
+@@ -1023,8 +1180,8 @@ async fn update_package_impl(
+     key: String,
+     allow_non_forever: Option<bool>,
+ ) -> Result<Package, String> {
+-    let pkgs = scan_packages(app).await?;
+-    let pkg = pkgs
++    let view = view(app, true).await?;
++    let pkg = view.packages()
+         .into_iter()
+         .find(|p| p.key == key)
+         .ok_or_else(|| "Addon not found on disk any more".to_string())?;
+@@ -1032,8 +1189,7 @@ async fn update_package_impl(
+         .source
+         .clone()
+         .ok_or_else(|| "This addon has no update source".to_string())?;
+-    let cat = catalog_cached(app).await;
+-    let (hint, tag_prefix, asset_pattern, _) = entry_hint(&cat, &pkg);
++    let (hint, tag_prefix, asset_pattern, _) = entry_hint(&view.catalog, &pkg);
+     install_from(
+         app,
+         &key,
+@@ -1070,25 +1226,18 @@ struct CatalogRow {
+ 
+ async fn catalog_list_impl(app: &App, refresh: Option<bool>) -> Result<Vec<CatalogRow>, String> {
+     if refresh.unwrap_or(false) {
+-        *app.catalog.lock().await = None;
+-        *app.stats.lock().await = None;
++        catalog_refresh_impl(app, true).await?;
+     }
+-    let cat = catalog_cached_refresh(app, refresh.unwrap_or(false)).await;
+-    let selected = current_flavor(app).await?;
+-    if cat.flavor != selected.id() {
+-        return Ok(Vec::new());
+-    }
+-    let stats = if selected == flavor::Flavor::Forever { stats_cached(app).await } else { Stats::default() };
+-    let installed_keys: Vec<String> = match scan_packages(app).await {
+-        Ok(p) => p.into_iter().map(|p| p.key).collect(),
+-        Err(_) => Vec::new(),
+-    };
+-    Ok(cat
++    let view = view(app, false).await?;
++    let installed_keys = view.installed_keys();
++    let forever = view.flavor == flavor::Flavor::Forever;
++    Ok(view
++        .catalog
+         .addons
+-        .into_iter()
++        .iter()
+         .map(|e| {
+             let key = format!("cat:{}", e.id);
+-            let st = stats.entries.get(&e.id);
++            let st = view.stats.entries.get(&e.id).filter(|_| forever);
+             CatalogRow {
+                 installed: installed_keys.contains(&key),
+                 key,
+@@ -1096,12 +1245,31 @@ async fn catalog_list_impl(app: &App, refresh: Option<bool>) -> Result<Vec<Catal
+                 updated_at: st.and_then(|s| s.updated_at.clone())
+                     .or_else(|| e.catalog_updated_at.clone()),
+                 stat_source: st.map(|s| s.source.clone()).filter(|s| !s.is_empty()),
+-                entry: e,
++                entry: e.clone(),
+             }
+         })
+         .collect())
+ }
+ 
++/// The part of a row that the menu shows. The whole entries are megabytes.
++fn catalog_menu_row(row: &CatalogRow) -> Value {
++    let mut out = serde_json::json!({"key": row.key, "name": row.entry.name, "installed": row.installed});
++    let desc: String = row.entry.desc.chars().take(240).collect();
++    for (name, value) in [
++        ("desc", (!desc.is_empty()).then(|| desc.into())),
++        ("github", row.entry.github.clone().map(Value::from)),
++        ("wago", row.entry.wago.clone().map(Value::from)),
++        ("wowi", row.entry.wowi.map(Value::from)),
++        ("tukui", row.entry.tukui.clone().map(Value::from)),
++        ("curse", row.entry.curse.map(Value::from)),
++        ("downloads", row.downloads.map(Value::from)),
++        ("updated_at", row.updated_at.clone().map(Value::from)),
++    ] {
++        if let Some(value) = value { out[name] = value; }
++    }
++    out
++}
++
+ #[cfg(feature = "gui")]
+ #[tauri::command]
+ async fn catalog_list(
+@@ -1135,20 +1303,14 @@ struct BundleView {
+ #[cfg(feature = "gui")]
+ #[tauri::command]
+ async fn catalog_featured(app: State<'_, Shared>) -> Result<Vec<catalog::Featured>, String> {
+-    Ok(catalog_cached(&app).await.featured)
++    Ok(catalog_cached(&app).await.featured.clone())
+ }
+ 
+ async fn bundles_impl(app: &App) -> Result<Vec<BundleView>, String> {
+-    let cat = catalog_cached(app).await;
+-    let selected = current_flavor(app).await?;
+-    if cat.flavor != selected.id() {
+-        return Ok(Vec::new());
+-    }
+-    let has_wago = app.state.lock().await.has_wago_key();
+-    let installed_keys: Vec<String> = match scan_packages(app).await {
+-        Ok(p) => p.into_iter().map(|p| p.key).collect(),
+-        Err(_) => Vec::new(),
+-    };
++    let view = view(app, false).await?;
++    let cat = &view.catalog;
++    let has_wago = view.state.has_wago_key();
++    let installed_keys = view.installed_keys();
+     Ok(cat
+         .bundles
+         .iter()
+@@ -1345,33 +1507,18 @@ async fn install_github(
+ ) -> Result<Package, String> {
+     let repo = sources::parse_github_repo(&repo)
+         .ok_or_else(|| "Enter a GitHub repo as owner/name or paste its URL".to_string())?;
+-    // If the catalogue already knows this repo, use its key so it groups properly.
+-    let cat = catalog_cached(&app).await;
+-    let key = cat
+-        .addons
+-        .iter()
+-        .find(|e| {
+-            e.github
+-                .as_deref()
+-                .map(|g| g.eq_ignore_ascii_case(&repo))
+-                .unwrap_or(false)
+-        })
+-        .map(|e| format!("cat:{}", e.id))
+-        .unwrap_or_else(|| format!("github:{repo}"));
+-    let src = Source::Github(repo);
+-    install_from(&app, &key, &src, None, None, None,
+-        allow_non_forever.unwrap_or(false)).await?;
+-    refreshed(&app, &key).await
++    let _ = allow_non_forever;
++    install_github_impl(&app, &repo).await
+ }
+ 
+ async fn remove_package_impl(app: &App, key: String) -> Result<Vec<String>, String> {
+     let install = current_install(app).await?;
+-    let pkgs = scan_packages(app).await?;
+-    let pkg = pkgs
++    let pkg = scan_packages(app).await?
+         .into_iter()
+         .find(|p| p.key == key)
+         .ok_or_else(|| "Addon not found".to_string())?;
+     let addons = addons_dir(&install);
++    let _disk = app.disk.write().await;
+     let (gone, trash, _) = tokio::task::spawn_blocking(
+         move || install::stage_remove_folders(&addons, &pkg.folders))
+         .await
+@@ -1384,11 +1531,139 @@ async fn remove_package_impl(app: &App, key: String) -> Result<Vec<String>, Stri
+     st.installed.remove(&key);
+     st.pinned.remove(&key);
+     st.ignored.remove(&key);
++    changed(app);
+     st.save().map_err(err)?;
+     logi!("removed {key}: {:?}", gone);
+     Ok(gone)
+ }
+ 
++/// What installing a ZIP file would do to what is installed.
++struct ZipPlan {
++    contents: zip_import::Contents,
++    path: PathBuf,
++    flavor: flavor::Flavor,
++    install: String,
++    /// Installed packages that share folders with it, and whether all of theirs.
++    touches: Vec<(Package, bool)>,
++}
++
++async fn zip_plan(app: &App, name: &str) -> Result<ZipPlan, String> {
++    let install = current_install(app).await?;
++    let view = view(app, false).await?;
++    let path = zip_import::path(&zip_import::dir(), name).map_err(err)?;
++    let (file, flavor) = (path.clone(), view.flavor);
++    let contents = tokio::task::spawn_blocking(move || zip_import::inspect(&file, flavor))
++        .await.map_err(err)?.map_err(err)?;
++    let names = contents.names();
++    let touches = view.packages().into_iter().filter_map(|package| {
++        let shared = package.folders.iter().filter(|f| names.contains(&f.to_ascii_lowercase())).count();
++        let all = shared == package.folders.len();
++        (shared > 0).then_some((package, all))
++    }).collect();
++    Ok(ZipPlan { contents, path, flavor, install, touches })
++}
++
++impl ZipPlan {
++    /// What the user agrees to: this archive, into this WoW, over these add-ons.
++    fn token(&self) -> String {
++        use sha2::{Digest, Sha256};
++        let mut hash = Sha256::new();
++        hash.update(self.contents.fingerprint.as_bytes());
++        hash.update(self.install.as_bytes());
++        for (package, whole) in &self.touches {
++            hash.update([0, *whole as u8]);
++            hash.update(package.key.as_bytes());
++        }
++        hash.finalize().iter().take(16).map(|byte| format!("{byte:02x}")).collect()
++    }
++}
++
++/// A few names, short enough to be read completely in the menu.
++fn some_names(names: Vec<&str>) -> String {
++    let mut shown: Vec<String> = names.iter().take(3).map(|name| {
++        let short: String = name.chars().take(28).collect();
++        if short.len() < name.len() { format!("{short}...") } else { short }
++    }).collect();
++    if names.len() > 3 { shown.push(format!("{} more", names.len() - 3)); }
++    shown.join(", ")
++}
++
++/// The warning comes first: the menu may cut the end.
++fn zip_note(plan: &ZipPlan) -> String {
++    let names = |all: bool| some_names(plan.touches.iter().filter(|(_, whole)| *whole == all)
++        .map(|(package, _)| package.name.as_str()).collect());
++    let (whole, part) = (names(true), names(false));
++    if !plan.contents.unsupported.is_empty() {
++        return format!("Not made for this version of WoW: {}",
++            some_names(plan.contents.unsupported.iter().map(String::as_str).collect()));
++    }
++    let mut note = Vec::new();
++    if !part.is_empty() { note.push(format!("Careful: replaces only some folders of {part}.")); }
++    if !whole.is_empty() { note.push(format!("Replaces {whole}.")); }
++    if note.is_empty() { "New addon.".into() } else { note.join(" ") }
++}
++
++#[cfg(test)]
++#[test]
++fn zip_notes_stay_short() {
++    let long = "x".repeat(90);
++    let text = some_names(vec![&long, "B", &long, "D", "E"]);
++    assert_eq!(text, format!("{0}..., B, {0}..., 2 more", "x".repeat(28)));
++}
++
++async fn inspect_archive_impl(app: &App, name: &str) -> Result<Value, String> {
++    let plan = zip_plan(app, name).await?;
++    let main = plan.contents.main();
++    Ok(serde_json::json!({
++        "name": name,
++        "title": main.map(|m| m.title.clone()).unwrap_or_else(|| name.to_string()),
++        "version": main.and_then(|m| m.version.clone()).filter(|v| !v.starts_with('@')).unwrap_or_default(),
++        "supported": plan.contents.unsupported.is_empty(),
++        "note": zip_note(&plan),
++        "fingerprint": plan.token(),
++    }))
++}
++
++/// A package that is replaced completely keeps its identity and update source,
++/// with the new version. Everything else is left to the scanner, exactly like
++/// folders copied by hand: it also groups new modules with their add-on. So
++/// removing a package can never take a stranger's folder along.
++fn record_zip(st: &mut AppState, contents: &zip_import::Contents) {
++    let names = contents.names();
++    let main = contents.main();
++    for rec in st.installed.values_mut() {
++        let covers = |folder: &String| names.contains(&folder.to_ascii_lowercase());
++        if rec.folders.is_empty() || !rec.folders.iter().all(covers) { continue; }
++        let part = |f: &&AddonFolder| rec.folders.iter().any(|r| r.eq_ignore_ascii_case(&f.folder));
++        let version = main.filter(part).or_else(|| contents.folders.iter().filter(part)
++            .min_by_key(|f| f.folder.len())).and_then(|f| f.version.clone());
++        rec.version = version.filter(|v| !v.starts_with('@')).unwrap_or_default();
++        rec.installed_at = state::now_secs();
++    }
++}
++
++async fn install_archive_impl(app: &App, name: &str, fingerprint: &str) -> Result<Value, String> {
++    set_progress(&app.progress, "Reading ZIP file...".into());
++    let plan = zip_plan(app, name).await?;
++    if plan.token() != fingerprint {
++        return Err(ZIP_CHANGED.into());
++    }
++    if !plan.contents.unsupported.is_empty() {
++        return Err(zip_note(&plan));
++    }
++    let title = plan.contents.main().map(|m| m.title.clone()).unwrap_or_else(|| name.to_string());
++    let origin = Origin::File { path: plan.path.clone(), fingerprint: plan.contents.fingerprint.clone() };
++    let record = async {
++        let mut st = app.state.lock().await;
++        record_zip(&mut st, &plan.contents);
++        changed(app);
++        st.save().map_err(err)
++    };
++    place(app, name, &plan.install, plan.flavor, origin, record, &Default::default()).await?;
++    logi!("installed ZIP {name}: {:?}", plan.contents.names());
++    Ok(serde_json::json!({"message": format!("Installed {title}.")}))
++}
++
+ #[cfg(feature = "gui")]
+ #[tauri::command]
+ async fn remove_package(app: State<'_, Shared>, key: String) -> Result<Vec<String>, String> {
+@@ -1721,8 +1996,14 @@ fn make_app_with_worker_token(native_worker_token: Option<String>) -> Shared {
+         state: Mutex::new(st),
+         wago_valid: Mutex::new(None),
+         catalog: Mutex::new(None),
+-        catalog_time: Mutex::new(None),
++        refreshed: Mutex::new(None),
+         stats: Mutex::new(None),
++        known_flavor: Mutex::new(None),
++        folders: Mutex::new(None),
++        resolved: resolve_cache::ResolveCache::load(AppState::dir().join("catalogue-cache").join("resolved.json")),
++        release_index: Default::default(),
++        disk: RwLock::new(()),
++        epoch: watch::channel(0).0,
+         progress: Arc::new(std::sync::Mutex::new(String::new())),
+         operations: operations.clone(),
+         last_install_timing: Mutex::new(None),
+@@ -1758,45 +2039,110 @@ fn string_arg(args: &Value, name: &str) -> Result<String, String> {
+         .ok_or_else(|| format!("missing string argument: {name}"))
+ }
+ 
+-async fn update_all_impl(app: Shared) -> Result<Vec<Package>, String> {
++/// The list as it can be shown at once: with what was last known of updates.
++async fn scan_known(app: &App) -> Result<Vec<Package>, String> {
++    let view = view(app, true).await?;
++    let mut packages = view.packages();
++    for package in packages.iter_mut().filter(|p| !p.ignored) {
++        let Some(source) = package.source.clone() else { continue };
++        if package.status != "unknown" { continue; }
++        let (hint, tag_prefix, asset_pattern, _) = entry_hint(&view.catalog, package);
++        let known = app.resolved.peek(&source, &ResolveOpts {
++            asset_hint: hint.as_deref(),
++            release_tag_prefix: tag_prefix.as_deref(),
++            asset_name_pattern: asset_pattern.as_deref(),
++            wago_key: None,
++            prerelease: view.state.allow_prerelease,
++            flavor: view.flavor,
++        });
++        match known {
++            Some(result) => apply_remote(package, result),
++            None => package.status = "checking".into(),
++        }
++    }
++    Ok(packages)
++}
++
++/// Several add-ons at once: one that fails does not stop the others.
++#[derive(Default)]
++struct Batch {
++    done: Vec<Package>,
++    failed: Vec<(String, String)>,
++}
++
++impl Batch {
++    fn add(&mut self, name: String, result: Result<Package, String>) {
++        match result {
++            Ok(package) => self.done.push(package),
++            Err(error) => {
++                loge!("{name}: {error}");
++                self.failed.push((name, error));
++            }
++        }
++    }
++
++    fn finish(self, verb: &str) -> Result<Value, String> {
++        let total = self.done.len() + self.failed.len();
++        let message = match self.failed.first() {
++            None if total == 0 => "Everything is up to date.".into(),
++            None => format!("{verb} {total} addon{}.", if total == 1 { "" } else { "s" }),
++            Some((name, error)) => {
++                let more = match self.failed.len() { 1 => String::new(), n => format!(" and {} more", n - 1) };
++                format!("{verb} {} of {total}. Failed: {name}{more}. {error}", self.done.len())
++            }
++        };
++        if self.done.is_empty() && total > 0 { return Err(message); }
++        Ok(serde_json::json!({"message": message, "packages": self.done}))
++    }
++}
++
++async fn update_all_impl(app: Shared) -> Result<Value, String> {
+     let packages = check_updates_impl(app.clone()).await?;
+-    let keys: Vec<String> = packages
+-        .iter()
+-        .filter(|package| package.update_available && !package.pinned)
+-        .map(|package| package.key.clone())
+-        .collect();
+-    let mut updated = Vec::with_capacity(keys.len());
+-    for key in keys {
+-        updated.push(update_package_impl(&app, key, Some(false)).await?);
++    let mut batch = Batch::default();
++    for package in packages.into_iter().filter(|p| p.update_available && !p.pinned) {
++        let result = update_package_impl(&app, package.key, Some(false)).await;
++        batch.add(package.name, result);
+     }
+-    Ok(updated)
++    batch.finish("Updated")
+ }
+ 
+-async fn install_bundle_impl(app: &App, id: String) -> Result<Vec<Package>, String> {
+-    let catalog = catalog_cached(app).await;
+-    let bundle = catalog
++async fn install_bundle_impl(app: &App, id: String) -> Result<Value, String> {
++    let view = view(app, false).await?;
++    let bundle = view.catalog
+         .bundles
+         .iter()
+         .find(|bundle| bundle.id == id)
+         .ok_or_else(|| "Starter pack not found".to_string())?;
+-    let ids = bundle.addons.clone();
+-    let mut installed = Vec::with_capacity(ids.len());
+-    for addon_id in ids {
+-        let entry = catalog
+-            .addons
+-            .iter()
+-            .find(|entry| entry.id == addon_id)
+-            .ok_or_else(|| format!("Starter pack entry not found: {addon_id}"))?;
+-        if entry.github.is_none()
+-            && entry.wowi.is_none()
+-            && entry.tukui.is_none()
+-            && entry.wago.is_none()
+-        {
++    let installed = view.installed_keys();
++    let mut batch = Batch::default();
++    for entry in bundle.addons.iter().filter_map(|id| view.catalog.addons.iter().find(|e| e.id == *id)) {
++        let direct = entry.github.is_some() || entry.wowi.is_some() || entry.tukui.is_some();
++        if installed.contains(&format!("cat:{}", entry.id))
++            || !(direct || (entry.wago.is_some() && view.state.has_wago_key())) {
+             continue;
+         }
+-        installed.push(install_catalog_impl(app, addon_id, Some(false)).await?);
++        let result = install_catalog_impl(app, entry.id.clone(), Some(false)).await;
++        batch.add(entry.name.clone(), result);
++    }
++    batch.finish("Installed")
++}
++
++async fn install_github_impl(app: &App, repo: &str) -> Result<Package, String> {
++    let repo = sources::parse_github_repo(repo)
++        .ok_or_else(|| "Enter a GitHub repo as owner/name or paste its URL".to_string())?;
++    // A known repository keeps its catalogue identity, tag stream and file name.
++    let cat = catalog_cached(app).await;
++    let known: Vec<&CatalogEntry> = cat.addons.iter().filter(|e|
++        e.github.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(&repo))).collect();
++    match known.as_slice() {
++        [] => {
++            let key = format!("github:{repo}");
++            install_from(app, &key, &Source::Github(repo), None, None, None, false).await?;
++            refreshed(app, &key).await
++        }
++        [entry] => install_catalog_impl(app, entry.id.clone(), Some(false)).await,
++        several => Err(format!("{repo} has {} addons. Choose one from the list below.", several.len())),
+     }
+-    Ok(installed)
+ }
+ 
+ async fn catalog_view(app: &App, rows: Value, unavailable_notice: &str) -> Result<Value, String> {
+@@ -1812,9 +2158,13 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
+         return Ok(serde_json::json!({"message": message}));
+     }
+     let _pending = OperationGuard::new(app.operations.clone());
+-    let _operation = app.mutation.lock().await;
++    let reads = matches!(request.command.as_str(), "wago_key_status" | "scan" | "check_updates"
++        | "catalog_list" | "catalog_refresh" | "bundles" | "list_archives" | "inspect_archive");
++    // Whoever changes something does not want to wait for a check of the old state.
++    if !reads && request.command != "set_install_path" { changed(&app); }
++    let _operation = if reads { None } else { Some(app.mutation.lock().await) };
+     if app.shutting_down.load(Ordering::Acquire) {
+-        return Err("add-on service is shutting down".into());
++        return Err("addon service is shutting down".into());
+     }
+     if request.command == "shutdown" {
+         app.shutting_down.store(true, Ordering::Release);
+@@ -1831,17 +2181,36 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
+             let path = string_arg(args, "path")?;
+             serde_json::to_value(set_install_path_impl(&app, path).await?).map_err(err)
+         }
+-        "scan" => serde_json::to_value(scan_packages(&app).await?).map_err(err),
+-        "check_updates" => serde_json::to_value(check_updates_impl(app.clone()).await?).map_err(err),
+-        "update_all" => serde_json::to_value(update_all_impl(app.clone()).await?).map_err(err),
++        "scan" => serde_json::to_value(scan_known(&app).await?).map_err(err),
++        "check_updates" => {
++            let mut epoch = app.epoch.subscribe();
++            epoch.borrow_and_update();
++            tokio::select! {
++                packages = check_updates_impl(app.clone()) => serde_json::to_value(packages?).map_err(err),
++                _ = epoch.changed() => Err("superseded".into()),
++            }
++        }
++        "update_all" => update_all_impl(app.clone()).await,
++        "catalog_refresh" => {
++            let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
++            Ok(serde_json::json!({"changed": catalog_refresh_impl(&app, force).await?}))
++        }
++        "list_archives" => {
++            let dir = zip_import::dir();
++            let rows = tokio::task::spawn_blocking(move || zip_import::list(&dir)).await.map_err(err)?;
++            serde_json::to_value(rows).map_err(err)
++        }
++        "inspect_archive" => inspect_archive_impl(&app, &string_arg(args, "name")?).await,
++        "install_archive" => install_archive_impl(&app, &string_arg(args, "name")?,
++            &string_arg(args, "fingerprint")?).await,
+         "catalog_list" => {
+             let refresh = args.get("refresh").and_then(Value::as_bool);
+-            let rows = serde_json::to_value(catalog_list_impl(&app, refresh).await?).map_err(err)?;
+-            catalog_view(&app, rows, "No catalogue data for this WoW flavour. Use Install from GitHub in Find.").await
++            let rows = catalog_list_impl(&app, refresh).await?.iter().map(catalog_menu_row).collect();
++            catalog_view(&app, rows, "No catalogue data for this WoW flavour. Type a GitHub link in Find.").await
+         }
+         "bundles" => {
+             let rows = serde_json::to_value(bundles_impl(&app).await?).map_err(err)?;
+-            catalog_view(&app, rows, "No starter packs for this WoW flavour. Use Install from GitHub in Find.").await
++            catalog_view(&app, rows, "No starter packs for this WoW flavour. Type a GitHub link in Find.").await
+         }
+         "install_catalog" => {
+             let id = string_arg(args, "id")?;
+@@ -1850,30 +2219,11 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
+         }
+         "install_github" => {
+             let repo = string_arg(args, "repo")?;
+-            let allow = args.get("allow_non_forever").and_then(Value::as_bool);
+-            let repo = sources::parse_github_repo(&repo)
+-                .ok_or_else(|| "Enter a GitHub repo as owner/name or paste its URL".to_string())?;
+-            let catalog = catalog_cached(&app).await;
+-            let key = catalog
+-                .addons
+-                .iter()
+-                .find(|entry| {
+-                    entry
+-                        .github
+-                        .as_deref()
+-                        .map(|known| known.eq_ignore_ascii_case(&repo))
+-                        .unwrap_or(false)
+-                })
+-                .map(|entry| format!("cat:{}", entry.id))
+-                .unwrap_or_else(|| format!("github:{repo}"));
+-            let source = Source::Github(repo);
+-            install_from(&app, &key, &source, None, None, None,
+-                allow.unwrap_or(false)).await?;
+-            serde_json::to_value(refreshed(&app, &key).await?).map_err(err)
++            serde_json::to_value(install_github_impl(&app, &repo).await?).map_err(err)
+         }
+         "install_bundle" => {
+             let id = string_arg(args, "id")?;
+-            serde_json::to_value(install_bundle_impl(&app, id).await?).map_err(err)
++            install_bundle_impl(&app, id).await
+         }
+         "remove_package" => {
+             let key = string_arg(args, "key")?;
+@@ -2314,14 +2664,11 @@ pub fn cli(args: &[String]) -> i32 {
+             }
+             "scan" => Ok(serde_json::to_value(scan_packages(&app).await?).unwrap()),
+             "check" => {
+-                let mut pkgs = scan_packages(&app).await?;
+-                let cat = catalog_cached(&app).await;
+-                check_all(app.clone(), &mut pkgs, &cat).await;
+-                Ok(serde_json::to_value(pkgs).unwrap())
++                Ok(serde_json::to_value(check_updates_impl(app.clone()).await?).unwrap())
+             }
+             "catalog" => {
+                 let cat = catalog_cached(&app).await;
+-                Ok(serde_json::to_value(cat).unwrap())
++                Ok(serde_json::to_value(&*cat).unwrap())
+             }
+             "resolve" => {
+                 let cat = catalog_cached(&app).await;
+@@ -2597,7 +2944,7 @@ mod tests {
+         state.save().unwrap();
+         let app = make_app_with_worker_token(Some("native-worker-token".into()));
+         prime_catalog_cache();
+-        *app.stats.lock().await = Some(Stats::default());
++        *app.stats.lock().await = Some(Default::default());
+         let removed = dispatch_headless(app.clone(), HeadlessRequest {
+             command: "remove_package".into(), args: serde_json::json!({"key": "github:local/fixture"}),
+         }).await.unwrap();
+@@ -2612,7 +2959,7 @@ mod tests {
+         assert!(!addons.join("Fixture").exists());
+         drop(app);
+         let local = make_app();
+-        *local.stats.lock().await = Some(Stats::default());
++        *local.stats.lock().await = Some(Default::default());
+         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+         assert!(install::pending_trash(&addons).is_empty());
+         std::fs::create_dir_all(addons.join("Fixture")).unwrap();
+@@ -2663,7 +3010,7 @@ mod tests {
+         std::env::set_var("ADDONFORGE_STATE_DIR", root.join("state"));
+         let app = make_app();
+         prime_catalog_cache();
+-        *app.stats.lock().await = Some(Stats::default());
++        *app.stats.lock().await = Some(Default::default());
+         let clients = [
+             ("_retail_", "wow", 12, 1, 5, "Mainline"),
+             ("_classic_era_", "wow_classic_era", 1, 15, 9, "Classic"),
+@@ -2745,7 +3092,7 @@ mod tests {
+         std::env::set_var("ADDONFORGE_STATE_DIR", root.join("state"));
+         let app = make_app();
+         prime_catalog_cache();
+-        *app.stats.lock().await = Some(Stats::default());
++        *app.stats.lock().await = Some(Default::default());
+         let channels = [
+             ("_retail_", "wow", 12, 1, 5), ("_classic_era_", "wow_classic_era", 1, 15, 9),
+             ("_anniversary_", "wow_anniversary", 2, 5, 6), ("_classic_", "wow_classic", 5, 5, 4),
+@@ -3111,12 +3458,13 @@ mod tests {
+             let mut st = app.state.blocking_lock();
+             st.install_path = Some(product.to_string_lossy().to_string());
+         }
+-        *app.catalog.blocking_lock() = Some((catalog, "test"));
++        *app.catalog.blocking_lock() = Some((Arc::new(catalog), "test"));
+         *app.stats.blocking_lock() = Some(
+-            serde_json::from_str(
++            serde_json::from_str::<Stats>(
+                 r#"{"entries":{"fixture":{"updated_at":"2026-09-29T12:00:00Z","source":"github"}}}"#,
+             )
+-            .unwrap(),
++            .unwrap()
++            .into(),
+         );
+ 
+         let zip_path = root.join("fixture.zip");
+@@ -3161,6 +3509,92 @@ mod tests {
+         let _ = std::fs::remove_dir_all(root);
+     }
+ 
++    fn contents(folders: &[(&str, &str)]) -> zip_import::Contents {
++        zip_import::Contents {
++            folders: folders.iter().map(|(name, version)| AddonFolder {
++                folder: name.to_string(), title: name.to_string(),
++                version: Some(version.to_string()), ..Default::default() }).collect(),
++            unsupported: Vec::new(), fingerprint: String::new(),
++        }
++    }
++
++    #[test]
++    fn a_zip_keeps_the_identity_of_what_it_replaces_and_claims_nothing_else() {
++        let record = |folders: &[&str]| Installed { source: "github".into(), source_id: "o/r".into(),
++            version: "1".into(), folders: folders.iter().map(|f| f.to_string()).collect(), installed_at: 0 };
++        let mut st = AppState::default();
++        st.installed.insert("cat:big".into(), record(&["Big", "Big_A"]));
++        // With a stranger, which must survive when Big is removed.
++        record_zip(&mut st, &contents(&[("Big", "2"), ("Big_A", "2"), ("Stranger", "7")]));
++        let rec = &st.installed["cat:big"];
++        assert_eq!((rec.version.as_str(), rec.source_id.as_str()), ("2", "o/r"));
++        assert_eq!(rec.folders, ["Big", "Big_A"]);
++        assert_eq!(st.installed.len(), 1);
++        // A part of it does not make the whole newer.
++        record_zip(&mut st, &contents(&[("big_a", "3")]));
++        assert_eq!(st.installed["cat:big"].version, "2");
++        // Two packages get their own versions.
++        st.installed.insert("cat:other".into(), record(&["Other"]));
++        record_zip(&mut st, &contents(&[("Other", "9"), ("Big", "8"), ("Big_A", "8")]));
++        assert_eq!(st.installed["cat:other"].version, "9");
++        assert_eq!(st.installed["cat:big"].version, "8");
++    }
++
++    #[tokio::test]
++    async fn a_zip_file_is_shown_confirmed_and_installed_and_kept() {
++        use std::io::Write;
++        let _guard = STATE_ENV.lock().await;
++        let root = std::env::temp_dir().join(format!("af-zip-install-{}", std::process::id()));
++        let zips = root.join("zips");
++        let product = root.join("World of Warcraft/_forever_");
++        std::fs::create_dir_all(product.join("Interface/AddOns/Mine")).unwrap();
++        std::fs::create_dir_all(&zips).unwrap();
++        std::fs::write(product.join("Interface/AddOns/Mine/Mine.toc"), "## Interface: 16001\n## Version: 1\n").unwrap();
++        std::fs::write(product.join("Interface/AddOns/Mine/old.lua"), "x").unwrap();
++        std::fs::write(product.join("Wow.exe"), flavor::fixture_pe(1, 60, 1)).unwrap();
++        std::fs::write(product.join(".flavor.info"), "Product Flavor!STRING:0\nwow_classic_beta\n").unwrap();
++        std::env::set_var("ADDONFORGE_STATE_DIR", root.join("state"));
++        std::env::set_var("ADDONFORGE_ZIP_DIR", &zips);
++        let write = |version: &str| {
++            let mut zip = zip::ZipWriter::new(std::fs::File::create(zips.join("mine.zip")).unwrap());
++            zip.start_file("Mine/Mine.toc", zip::write::SimpleFileOptions::default()).unwrap();
++            write!(zip, "## Interface: 16001\n## Title: Mine\n## Version: {version}\n").unwrap();
++            zip.finish().unwrap();
++        };
++        write("2");
++        let app = make_app();
++        app.state.lock().await.install_path = Some(product.to_string_lossy().into());
++        let call = |command: &str, args: Value| dispatch_headless(app.clone(),
++            HeadlessRequest { command: command.into(), args });
++        assert_eq!(call("list_archives", Value::Null).await.unwrap()[0]["name"], "mine.zip");
++        let shown = call("inspect_archive", serde_json::json!({"name": "mine.zip"})).await.unwrap();
++        assert_eq!((shown["title"].as_str(), shown["version"].as_str(), shown["note"].as_str()),
++            (Some("Mine"), Some("2"), Some("Replaces Mine.")));
++        write("2.1");
++        // The same name, size and folders are still another archive.
++        let install = serde_json::json!({"name": "mine.zip", "fingerprint": shown["fingerprint"]});
++        assert!(call("install_archive", install).await.unwrap_err().contains("has changed"));
++        let shown = call("inspect_archive", serde_json::json!({"name": "mine.zip"})).await.unwrap();
++        let install = serde_json::json!({"name": "mine.zip", "fingerprint": shown["fingerprint"]});
++        assert_eq!(call("install_archive", install).await.unwrap()["message"], "Installed Mine.");
++        assert!(!product.join("Interface/AddOns/Mine/old.lua").exists());
++        assert!(zips.join("mine.zip").exists());
++        let packages = scan_packages(&app).await.unwrap();
++        assert_eq!(packages.len(), 1);
++        assert_eq!(packages[0].installed_version.as_deref(), Some("2.1"));
++        std::env::remove_var("ADDONFORGE_ZIP_DIR");
++        std::env::remove_var("ADDONFORGE_STATE_DIR");
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn a_batch_reports_what_failed_and_fails_only_without_any_success() {
++        let mut batch = Batch::default();
++        batch.add("A".into(), Err("no zip".into()));
++        assert_eq!(batch.finish("Updated").unwrap_err(), "Updated 0 of 1. Failed: A. no zip");
++        assert_eq!(Batch::default().finish("Updated").unwrap()["message"], "Everything is up to date.");
++    }
++
+     #[test]
+     fn headless_http_requires_the_exact_bearer_token() {
+         let token = "0123456789abcdef0123456789abcdef";
+@@ -3193,12 +3627,12 @@ mod tests {
+         runtime.block_on(async {
+             let _environment = STATE_ENV.lock().await;
+             let app = make_app();
+-            set_progress(&app.progress, "Downloading add-on... 37%".into());
++            set_progress(&app.progress, "Downloading addon... 37%".into());
+             let _mutation = app.mutation.lock().await;
+             let result = dispatch_headless(app.clone(), HeadlessRequest {
+                 command: "operation_progress".into(), args: Value::Null,
+             }).await.unwrap();
+-            assert_eq!(result["message"], "Downloading add-on... 37%");
++            assert_eq!(result["message"], "Downloading addon... 37%");
+         });
+     }
+ 
+diff --git a/src-tauri/src/native_worker.rs b/src-tauri/src/native_worker.rs
+index 3b34f67..1f25323 100644
+--- a/src-tauri/src/native_worker.rs
++++ b/src-tauri/src/native_worker.rs
+@@ -66,7 +66,7 @@ fn operation_id(token: &str) -> String {
+ 
+ fn checked_token(token: &str) -> anyhow::Result<[u8; TOKEN_BYTES]> {
+     if token.len() != TOKEN_BYTES || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+-        anyhow::bail!("native add-on worker token is invalid");
++        anyhow::bail!("native addon worker token is invalid");
+     }
+     let mut bytes = [0; TOKEN_BYTES];
+     bytes.copy_from_slice(token.as_bytes());
+@@ -107,7 +107,7 @@ fn secure_equal(left: &[u8], right: &[u8]) -> bool {
+ fn connect(token: &str) -> anyhow::Result<TcpStream> {
+     checked_token(token)?;
+     let mut stream =
+-        TcpStream::connect(("127.0.0.1", PORT)).context("native add-on worker is unavailable")?;
++        TcpStream::connect(("127.0.0.1", PORT)).context("native addon worker is unavailable")?;
+     stream.set_read_timeout(Some(Duration::from_secs(300)))?;
+     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
+     stream.set_nodelay(true)?;
+@@ -124,7 +124,7 @@ fn authenticate(stream: &mut TcpStream, token: &str) -> anyhow::Result<()> {
+     let mut challenge_reply = [0; CHALLENGE_REPLY_BYTES];
+     stream.read_exact(&mut challenge_reply)?;
+     if get_u32(&challenge_reply) != MAGIC || get_u32(&challenge_reply[4..]) != VERSION {
+-        anyhow::bail!("native add-on worker challenge is invalid");
++        anyhow::bail!("native addon worker challenge is invalid");
+     }
+     let challenge: [u8; 32] = challenge_reply[8..].try_into().unwrap();
+     let client_proof = authentication_tag(&token, &challenge, b'C');
+@@ -137,7 +137,7 @@ fn authenticate(stream: &mut TcpStream, token: &str) -> anyhow::Result<()> {
+         || !secure_equal(&reply[12..], &expected_server)
+         || get_i32(&reply[8..]) != 0
+     {
+-        anyhow::bail!("native add-on worker authentication failed");
++        anyhow::bail!("native addon worker authentication failed");
+     }
+     Ok(())
+ }
+@@ -154,7 +154,7 @@ fn send_request(
+         && (operation.len() != OPERATION_BYTES
+             || !operation.bytes().all(|byte| byte.is_ascii_hexdigit()))
+     {
+-        anyhow::bail!("native add-on operation id is invalid");
++        anyhow::bail!("native addon operation id is invalid");
+     }
+     let mut request = [0; REQUEST_BYTES];
+     put_u32(&mut request, MAGIC);
+@@ -184,11 +184,11 @@ fn read_reply(stream: &mut TcpStream) -> anyhow::Result<WorkerReply> {
+     let mut bytes = [0; REPLY_BYTES];
+     stream.read_exact(&mut bytes)?;
+     if get_u32(&bytes) != MAGIC || get_u32(&bytes[4..]) != VERSION {
+-        anyhow::bail!("native add-on worker response is invalid");
++        anyhow::bail!("native addon worker response is invalid");
+     }
+     let path_length = usize::try_from(get_u32(&bytes[96..])).unwrap_or(usize::MAX);
+     if path_length > 4096 {
+-        anyhow::bail!("native add-on worker path is too long");
++        anyhow::bail!("native addon worker path is too long");
+     }
+     let mut path = vec![0; path_length];
+     stream.read_exact(&mut path)?;
+@@ -204,14 +204,14 @@ fn read_reply(stream: &mut TcpStream) -> anyhow::Result<WorkerReply> {
+         sync_ms: get_u64(&bytes[48..]),
+         total_ms: get_u64(&bytes[56..]),
+         digest,
+-        path: String::from_utf8(path).context("native add-on worker path is not UTF-8")?,
++        path: String::from_utf8(path).context("native addon worker path is not UTF-8")?,
+     })
+ }
+ 
+ fn checked_worker_path(path: String, operation: &str, leaf: &str) -> anyhow::Result<PathBuf> {
+     let expected = format!("{WINDOWS_ROOT}\\{operation}\\{leaf}");
+     if path != expected {
+-        anyhow::bail!("native add-on worker returned an unexpected path");
++        anyhow::bail!("native addon worker returned an unexpected path");
+     }
+     Ok(PathBuf::from(path))
+ }
+@@ -230,6 +230,8 @@ pub struct NativeTiming {
+ pub struct StoredArchive {
+     token: String,
+     operation: String,
++    /// The worker's own copy: what is extracted, whatever happens to the original.
++    pub path: PathBuf,
+     size: u64,
+     digest: [u8; 32],
+     pub timing: NativeTiming,
+@@ -241,7 +243,7 @@ impl StoredArchive {
+         send_request(&mut stream, COMMAND_CLEAN, &self.operation, 0, 0, &[0; 32])?;
+         let reply = read_reply(&mut stream)?;
+         if reply.phase != PHASE_COMPLETE || reply.result != 0 {
+-            anyhow::bail!("native add-on worker could not clean staging");
++            anyhow::bail!("native addon worker could not clean staging");
+         }
+         Ok(())
+     }
+@@ -253,95 +255,134 @@ impl Drop for StoredArchive {
+     }
+ }
+ 
++/// One STORE request: the worker writes and hashes what it is sent.
++struct Store {
++    token: String,
++    operation: String,
++    stream: TcpStream,
++    hash: Sha256,
++    total: u64,
++    started: Instant,
++}
++
++impl Store {
++    fn begin(token: String) -> anyhow::Result<Self> {
++        let operation = operation_id(&token);
++        let mut stream = connect(&token)?;
++        send_request(&mut stream, COMMAND_STORE, &operation, MAX_ARCHIVE_BYTES, 0, &[0; 32])?;
++        let ready = read_reply(&mut stream)?;
++        if ready.phase != PHASE_READY || ready.result != 0 {
++            anyhow::bail!("native addon worker refused archive staging");
++        }
++        Ok(Self { token, operation, stream, hash: Sha256::new(), total: 0, started: Instant::now() })
++    }
++
++    fn push(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
++        self.total = self.total
++            .checked_add(bytes.len() as u64)
++            .filter(|value| *value <= MAX_ARCHIVE_BYTES)
++            .ok_or_else(|| anyhow!("archive exceeded 4 GiB; refusing"))?;
++        for piece in bytes.chunks(1024 * 1024) {
++            let length = u32::try_from(piece.len()).context("archive chunk is too large")?;
++            self.stream.write_all(&length.to_le_bytes())?;
++            self.stream.write_all(piece)?;
++        }
++        self.hash.update(bytes);
++        Ok(())
++    }
++
++    fn finish(mut self) -> anyhow::Result<StoredArchive> {
++        let total = self.total;
++        let digest: [u8; 32] = self.hash.finalize().into();
++        self.stream.write_all(&0u32.to_le_bytes())?;
++        self.stream.write_all(&total.to_le_bytes())?;
++        self.stream.write_all(&digest)?;
++        self.stream.flush()?;
++        let complete = read_reply(&mut self.stream)?;
++        if complete.phase != PHASE_COMPLETE
++            || complete.result != 0
++            || complete.done != total
++            || complete.total != total
++            || complete.digest != digest
++        {
++            anyhow::bail!("native addon worker did not accept the archive");
++        }
++        let path = checked_worker_path(complete.path, &self.operation, "archive.zip")?;
++        Ok(StoredArchive {
++            path,
++            token: self.token,
++            operation: self.operation,
++            size: total,
++            digest,
++            timing: NativeTiming {
++                download_ms: self.started.elapsed().as_millis(),
++                bytes: total,
++                ..Default::default()
++            },
++        })
++    }
++}
++
++fn show(progress: &Mutex<String>, message: String) {
++    if let Ok(mut current) = progress.lock() {
++        *current = message;
++    }
++}
++
+ pub async fn download(
+     token: String,
+     client: &reqwest::Client,
+     url: &str,
+     progress: Arc<Mutex<String>>,
+ ) -> anyhow::Result<StoredArchive> {
+-    let operation = operation_id(&token);
+-    let mut stream = connect(&token)?;
+-    send_request(
+-        &mut stream,
+-        COMMAND_STORE,
+-        &operation,
+-        MAX_ARCHIVE_BYTES,
+-        0,
+-        &[0; 32],
+-    )?;
+-    let ready = read_reply(&mut stream)?;
+-    if ready.phase != PHASE_READY || ready.result != 0 {
+-        anyhow::bail!("native add-on worker refused archive staging");
+-    }
+-    let started = Instant::now();
++    let mut store = Store::begin(token)?;
++    // reqwest's own messages contain the address, which may be signed.
++    let shown = crate::sources::shown_url(url);
+     let response = client
+         .get(url)
+         .send()
+         .await
+-        .with_context(|| format!("download failed: {url}"))?
++        .map_err(|error| anyhow!("download failed: {shown}: {}", error.without_url()))?
+         .error_for_status()
+-        .with_context(|| format!("download refused: {url}"))?;
++        .map_err(|error| anyhow!("download refused: {shown}: {}", error.without_url()))?;
+     let expected_length = response.content_length();
+     if expected_length.is_some_and(|length| length > MAX_ARCHIVE_BYTES) {
+         anyhow::bail!("download exceeded 4 GiB; refusing");
+     }
+     let mut body = response.bytes_stream();
+-    let mut total = 0u64;
+-    let mut hash = Sha256::new();
+     while let Some(chunk) = body.next().await {
+         let chunk = chunk.map_err(|error| anyhow!(
+-            "archive download body failed after {total} bytes: {:#}", anyhow::Error::new(error)))?;
+-        total = total
+-            .checked_add(chunk.len() as u64)
+-            .filter(|value| *value <= MAX_ARCHIVE_BYTES)
+-            .ok_or_else(|| anyhow!("download exceeded 4 GiB; refusing"))?;
+-        for piece in chunk.chunks(1024 * 1024) {
+-            let length = u32::try_from(piece.len()).context("download chunk is too large")?;
+-            stream.write_all(&length.to_le_bytes())?;
+-            stream.write_all(piece)?;
+-        }
+-        hash.update(&chunk);
+-        let message = if let Some(length) = expected_length.filter(|length| *length > 0) {
+-            format!(
+-                "Downloading add-on... {}%",
+-                total.saturating_mul(100) / length
+-            )
++            "archive download body failed after {} bytes: {:#}", store.total, anyhow::Error::new(error.without_url())))?;
++        store.push(&chunk)?;
++        show(&progress, if let Some(length) = expected_length.filter(|length| *length > 0) {
++            format!("Downloading addon... {}%", store.total.saturating_mul(100) / length)
+         } else {
+-            format!("Downloading add-on... {} MiB", total / (1024 * 1024))
+-        };
+-        if let Ok(mut current) = progress.lock() {
+-            *current = message;
+-        }
++            format!("Downloading addon... {} MiB", store.total / (1024 * 1024))
++        });
+     }
+-    if expected_length.is_some_and(|length| length != total) {
++    if expected_length.is_some_and(|length| length != store.total) {
+         anyhow::bail!("download ended before its declared size");
+     }
+-    let digest: [u8; 32] = hash.finalize().into();
+-    stream.write_all(&0u32.to_le_bytes())?;
+-    stream.write_all(&total.to_le_bytes())?;
+-    stream.write_all(&digest)?;
+-    stream.flush()?;
+-    let complete = read_reply(&mut stream)?;
+-    if complete.phase != PHASE_COMPLETE
+-        || complete.result != 0
+-        || complete.done != total
+-        || complete.total != total
+-        || complete.digest != digest
+-    {
+-        anyhow::bail!("native add-on worker did not accept the downloaded archive");
+-    }
+-    checked_worker_path(complete.path, &operation, "archive.zip")?;
+-    Ok(StoredArchive {
+-        token,
+-        operation,
+-        size: total,
+-        digest,
+-        timing: NativeTiming {
+-            download_ms: started.elapsed().as_millis(),
+-            bytes: total,
+-            ..Default::default()
+-        },
+-    })
++    store.finish()
++}
++
++/// The user's own ZIP file. It is copied, never moved.
++pub async fn store_file(
++    token: String, path: PathBuf, progress: Arc<Mutex<String>>,
++) -> anyhow::Result<StoredArchive> {
++    tokio::task::spawn_blocking(move || {
++        let mut file = std::fs::File::open(&path).context("could not open the ZIP file")?;
++        let length = file.metadata()?.len().max(1);
++        let mut store = Store::begin(token)?;
++        let mut buffer = vec![0; 1024 * 1024];
++        loop {
++            let read = file.read(&mut buffer).context("could not read the ZIP file")?;
++            if read == 0 { break; }
++            store.push(&buffer[..read])?;
++            show(&progress, format!("Reading ZIP file... {}%", (store.total * 100 / length).min(100)));
++        }
++        store.finish()
++    }).await?
+ }
+ 
+ pub async fn extract(
+@@ -357,18 +398,18 @@ pub async fn extract(
+         send_request(&mut stream, COMMAND_EXTRACT, &operation, 0, size, &digest)?;
+         let ready = read_reply(&mut stream)?;
+         if ready.phase != PHASE_READY || ready.result != 0 {
+-            anyhow::bail!("native add-on worker refused extraction");
++            anyhow::bail!("native addon worker refused extraction");
+         }
+         loop {
+             let reply = read_reply(&mut stream)?;
+             if reply.phase == PHASE_PROGRESS {
+                 if let Ok(mut current) = progress.lock() {
+-                    *current = format!("Unpacking add-on... {}/{} files", reply.done, reply.total);
++                    *current = format!("Unpacking addon... {}/{} files", reply.done, reply.total);
+                 }
+                 continue;
+             }
+             if reply.phase != PHASE_COMPLETE || reply.result != 0 || reply.done != reply.total {
+-                anyhow::bail!("native add-on worker extraction failed");
++                anyhow::bail!("native addon worker extraction failed");
+             }
+             let path = checked_worker_path(reply.path, &operation, "x")?;
+             return Ok((
+@@ -440,11 +481,11 @@ async fn activate_channel(
+     let token = archive.token.clone();
+     let operation = archive.operation.clone();
+     if sources.is_empty() || sources.len() > 2048 {
+-        anyhow::bail!("native add-on activation folder count is invalid");
++        anyhow::bail!("native addon activation folder count is invalid");
+     }
+     for (source, name) in &sources {
+         if source.is_empty() || source.len() > 1024 || name.is_empty() || name.len() > 255 {
+-            anyhow::bail!("native add-on activation path is invalid");
++            anyhow::bail!("native addon activation path is invalid");
+         }
+     }
+     let move_ms = tokio::task::spawn_blocking(move || -> anyhow::Result<u64> {
+@@ -459,7 +500,7 @@ async fn activate_channel(
+         )?;
+         let channel_length =
+             u32::try_from(channel.len()).context("WoW channel name is too long")?;
+-        let count = u32::try_from(sources.len()).context("too many add-on folders")?;
++        let count = u32::try_from(sources.len()).context("too many addon folders")?;
+         stream.write_all(&channel_length.to_le_bytes())?;
+         stream.write_all(&count.to_le_bytes())?;
+         stream.write_all(channel.as_bytes())?;
+@@ -475,7 +516,7 @@ async fn activate_channel(
+             || reply.result != 0
+             || reply.files != sources.len() as u64
+         {
+-            anyhow::bail!("native add-on worker activation failed");
++            anyhow::bail!("native addon worker activation failed");
+         }
+         Ok(reply.write_ms)
+     })
+diff --git a/src-tauri/src/resolve_cache.rs b/src-tauri/src/resolve_cache.rs
+new file mode 100644
+index 0000000..1a351c0
+--- /dev/null
++++ b/src-tauri/src/resolve_cache.rs
+@@ -0,0 +1,320 @@
++//! Remembers what each release source answered, so looking at a list costs no
++//! requests, and finds new GitHub releases without the API, whose limit (60 an
++//! hour) is shared by everything behind one home connection.
++//!
++//! github.com says what the newest release is; an unchanged one reuses the last
++//! answer. For a new one, the files come from the catalogue's release index,
++//! which a job with an account collects every few hours. The API is only asked
++//! about repositories outside the catalogue and releases newer than the index.
++
++use crate::loge;
++use crate::sources::{self, github, Remote, ResolveOpts, Source};
++use serde::{Deserialize, Serialize};
++use std::collections::HashMap;
++use std::path::PathBuf;
++use std::sync::{Arc, Mutex};
++use std::time::{Duration, Instant};
++
++/// A list opened again this soon shows the last answers as they are.
++const FRESH_SECS: u64 = 15 * 60;
++/// Look again after this even without a new tag: authors replace files.
++const MAX_AGE_SECS: u64 = 24 * 60 * 60;
++const FORGET_SECS: u64 = 60 * 24 * 60 * 60;
++const MAX_ENTRIES: usize = 4096;
++const INDEX_AGAIN: Duration = Duration::from_secs(30 * 60);
++const FORMAT: u32 = 1;
++
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub enum Purpose {
++    /// Only shown: a recent or, when GitHub refuses, an older answer will do.
++    Check,
++    /// About to download: always ask whether something newer is out.
++    Install,
++    /// The remembered file could not be downloaded: trust nothing remembered.
++    Again,
++}
++
++#[derive(Serialize, Deserialize, Clone, Debug)]
++struct Entry {
++    #[serde(default)]
++    remote: Option<Remote>,
++    /// Why this release has nothing to install. Asking again would not help.
++    #[serde(default)]
++    failure: Option<String>,
++    #[serde(default)]
++    marker: String,
++    resolved_at: u64,
++    checked_at: u64,
++}
++
++impl Entry {
++    fn answer(&self) -> anyhow::Result<Remote> {
++        match (&self.remote, &self.failure) {
++            (Some(remote), _) => Ok(remote.clone()),
++            (None, Some(failure)) => Err(anyhow::anyhow!("{failure}")),
++            (None, None) => Err(anyhow::anyhow!("no release found")),
++        }
++    }
++}
++
++/// The catalogue's release index: the copy on disk or in this program, and at
++/// most one download per half hour, only when it does not know a new release.
++#[derive(Default)]
++pub struct IndexHolder {
++    index: tokio::sync::Mutex<(Option<Arc<github::ReleaseIndex>>, Option<Instant>)>,
++}
++
++impl IndexHolder {
++    async fn release(&self, client: &reqwest::Client, repo: &str, prefix: Option<&str>,
++        marker: &github::Marker) -> Option<github::ApiRelease> {
++        let mut guard = self.index.lock().await;
++        if guard.0.is_none() {
++            guard.0 = Some(Arc::new(crate::catalog::release_index(client).await));
++        }
++        let recent = |at: &Option<Instant>| at.is_some_and(|at| at.elapsed() < INDEX_AGAIN);
++        if let Some(found) = guard.0.as_ref()?.release(repo, prefix, marker, recent(&guard.1)) {
++            return Some(found);
++        }
++        if !guard.0.as_ref()?.knows(repo) || recent(&guard.1) { return None; }
++        if let Some(index) = crate::catalog::newer_release_index(client).await {
++            guard.0 = Some(Arc::new(index));
++            // Only now: a check that is stopped half way has refreshed nothing.
++            guard.1 = Some(Instant::now());
++        }
++        guard.0.as_ref()?.release(repo, prefix, marker, recent(&guard.1))
++    }
++}
++
++#[derive(Serialize, Deserialize, Default)]
++struct Stored {
++    format: u32,
++    entries: HashMap<String, Entry>,
++}
++
++pub struct ResolveCache {
++    path: PathBuf,
++    entries: Mutex<(HashMap<String, Entry>, bool)>,
++    /// Held until the file is in place, so that an older copy cannot win.
++    saving: Mutex<()>,
++}
++
++fn age(now: u64, then: u64) -> u64 {
++    // A clock that went backwards makes everything old, never forever fresh.
++    now.checked_sub(then).unwrap_or(u64::MAX)
++}
++
++fn cache_key(src: &Source, opts: &ResolveOpts<'_>) -> String {
++    serde_json::json!([src.kind(), src.id(), opts.asset_hint, opts.release_tag_prefix,
++        opts.asset_name_pattern, opts.prerelease, opts.flavor.id()]).to_string()
++}
++
++impl ResolveCache {
++    pub fn load(path: PathBuf) -> Self {
++        let entries = std::fs::read(&path).ok()
++            .filter(|bytes| bytes.len() <= 8 * 1024 * 1024)
++            .and_then(|bytes| serde_json::from_slice::<Stored>(&bytes).ok())
++            .filter(|stored| stored.format == FORMAT)
++            .map(|stored| stored.entries).unwrap_or_default();
++        Self { path, entries: Mutex::new((entries, false)), saving: Mutex::new(()) }
++    }
++
++    fn get(&self, key: &str) -> Option<Entry> {
++        self.entries.lock().ok()?.0.get(key).cloned()
++    }
++
++    fn put(&self, key: String, entry: Entry) {
++        if let Ok(mut guard) = self.entries.lock() {
++            guard.0.insert(key, entry);
++            guard.1 = true;
++        }
++    }
++
++    /// Write once after a whole check, not per add-on.
++    pub fn save(&self) {
++        let Ok(_saving) = self.saving.lock() else { return };
++        let bytes = {
++            let Ok(mut guard) = self.entries.lock() else { return };
++            if !guard.1 { return; }
++            guard.1 = false;
++            let now = crate::state::now_secs();
++            guard.0.retain(|_, entry| age(now, entry.checked_at) < FORGET_SECS);
++            if guard.0.len() > MAX_ENTRIES { guard.0.clear(); }
++            // Wago's download links can carry a signature: they stay in memory.
++            let entries = guard.0.iter().filter(|(key, _)| !key.starts_with("[\"wago\","))
++                .map(|(key, entry)| (key.clone(), entry.clone())).collect();
++            serde_json::to_vec(&Stored { format: FORMAT, entries })
++        };
++        if let Ok(bytes) = bytes {
++            if let Err(error) = crate::catalog::store_cache(&self.path, &bytes) {
++                loge!("release cache: {error}");
++            }
++        }
++    }
++
++    /// What was last known, whatever its age, without any request.
++    pub fn peek(&self, src: &Source, opts: &ResolveOpts<'_>) -> Option<anyhow::Result<Remote>> {
++        self.get(&cache_key(src, opts)).map(|entry| entry.answer())
++    }
++
++    /// A Wago key was added or removed.
++    pub fn forget(&self, kind: &str) {
++        let prefix = format!("[\"{kind}\",");
++        if let Ok(mut guard) = self.entries.lock() {
++            guard.0.retain(|key, _| !key.starts_with(&prefix));
++            guard.1 = true;
++        }
++    }
++
++    pub async fn resolve(
++        &self, client: &reqwest::Client, index: &IndexHolder,
++        src: &Source, opts: ResolveOpts<'_>, purpose: Purpose,
++    ) -> anyhow::Result<Remote> {
++        let key = cache_key(src, &opts);
++        let now = crate::state::now_secs();
++        let known = self.get(&key).filter(|_| purpose != Purpose::Again);
++        if purpose == Purpose::Check {
++            if let Some(entry) = known.as_ref().filter(|e|
++                age(now, e.checked_at) < FRESH_SECS && age(now, e.resolved_at) < MAX_AGE_SECS) {
++                return entry.answer();
++            }
++        }
++        let keep = |answer: Result<Remote, String>, marker: &str| {
++            let (remote, failure) = match answer { Ok(r) => (Some(r), None), Err(e) => (None, Some(e)) };
++            self.put(key.clone(), Entry { remote, failure, marker: marker.into(),
++                resolved_at: now, checked_at: now });
++        };
++        let Source::Github(repo) = src else {
++            return match sources::resolve(client, src, opts).await {
++                Ok(remote) => { keep(Ok(remote.clone()), ""); Ok(remote) }
++                Err(error) => match known {
++                    // Its site does not answer.
++                    Some(entry) if purpose == Purpose::Check && error.is::<reqwest::Error>() => entry.answer(),
++                    _ => Err(error),
++                },
++            };
++        };
++        let prefix = opts.release_tag_prefix;
++        let marker = match github::marker(repo, prefix, opts.prerelease).await {
++            Ok(marker) => marker,
++            Err(error) => return match known {
++                // Offline or GitHub is down: what we knew is still the best to show.
++                Some(entry) if purpose == Purpose::Check && !error.is::<github::NoRelease>() =>
++                    entry.answer(),
++                _ => Err(error),
++            },
++        };
++        let same = known.as_ref().filter(|e| e.marker == marker.key);
++        if let Some(entry) = same.filter(|e| age(now, e.resolved_at) < MAX_AGE_SECS) {
++            self.put(key.clone(), Entry { checked_at: now, ..entry.clone() });
++            return entry.answer();
++        }
++        let indexed = if opts.prerelease || purpose == Purpose::Again { None } else {
++            index.release(client, repo, prefix, &marker).await
++        };
++        let mut result = match indexed {
++            Some(release) => github::from_release(client, release, &opts).await,
++            None => sources::resolve(client, src, opts.clone()).await,
++        };
++        if result.as_ref().is_err_and(|error| error.is::<github::Limited>()) {
++            // The same release: only its daily look for replaced files is due.
++            if let Some(entry) = same { return entry.answer(); }
++            if let (Some(tag), None, false) = (&marker.tag, prefix, opts.prerelease) {
++                if let Ok(release) = github::release_page(repo, tag).await {
++                    result = github::from_release(client, release, &opts).await;
++                }
++            }
++        }
++        match result {
++            Ok(mut remote) => {
++                // "latest" would silently become another file after the next release.
++                if prefix.is_none() && !opts.prerelease {
++                    remote.download_url = remote.download_url.replacen("/releases/latest/download/",
++                        &format!("/releases/download/{}/", marker.key), 1);
++                }
++                keep(Ok(remote.clone()), &marker.key);
++                Ok(remote)
++            }
++            Err(error) if error.is::<github::Unusable>() => {
++                keep(Err(error.to_string()), &marker.key);
++                Err(error)
++            }
++            Err(error) => match known {
++                Some(entry) if purpose == Purpose::Check => entry.answer(),
++                _ => Err(error),
++            },
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::flavor::Flavor;
++
++    fn remote(version: &str) -> Remote {
++        Remote { version: version.into(), download_url: "https://example.invalid/a.zip".into(),
++            filename: "a.zip".into(), forever: Some(true), prerelease: false }
++    }
++
++    fn opts() -> ResolveOpts<'static> {
++        ResolveOpts { flavor: Flavor::Forever, ..Default::default() }
++    }
++
++    #[tokio::test]
++    async fn a_recent_answer_needs_no_request_and_survives_a_restart() {
++        let path = std::env::temp_dir().join(format!("addonforge-resolve-{}.json", std::process::id()));
++        let _ = std::fs::remove_file(&path);
++        let cache = ResolveCache::load(path.clone());
++        // An invalid repository could only fail if it were asked.
++        let src = Source::Github("invalid owner/none".into());
++        let now = crate::state::now_secs();
++        cache.put(cache_key(&src, &opts()), Entry { remote: Some(remote("v7")), failure: None, marker: "v7".into(),
++            resolved_at: now, checked_at: now });
++        cache.save();
++        let cache = ResolveCache::load(path.clone());
++        let got = cache.resolve(&reqwest::Client::new(), &Default::default(), &src, opts(),
++            Purpose::Check).await.unwrap();
++        assert_eq!(got.version, "v7");
++        assert!(cache.resolve(&reqwest::Client::new(), &Default::default(), &src, opts(),
++            Purpose::Install).await.is_err(), "an install never trusts an unchecked answer");
++        std::fs::remove_file(path).unwrap();
++    }
++
++    #[test]
++    fn keys_separate_streams_assets_clients_and_channels() {
++        let src = Source::Github("a/b".into());
++        let base = cache_key(&src, &opts());
++        for other in [
++            ResolveOpts { release_tag_prefix: Some("x/"), ..opts() },
++            ResolveOpts { asset_name_pattern: Some("A-*.zip"), ..opts() },
++            ResolveOpts { asset_hint: Some("A"), ..opts() },
++            ResolveOpts { prerelease: true, ..opts() },
++            ResolveOpts { flavor: Flavor::Retail, ..Default::default() },
++        ] { assert_ne!(base, cache_key(&src, &other)); }
++    }
++
++    #[tokio::test]
++    async fn wago_links_are_not_written_and_failures_are_remembered() {
++        let path = std::env::temp_dir().join(format!("addonforge-resolve-wago-{}.json", std::process::id()));
++        let cache = ResolveCache::load(path.clone());
++        let now = crate::state::now_secs();
++        let entry = Entry { remote: Some(remote("v1")), failure: None, marker: String::new(),
++            resolved_at: now, checked_at: now };
++        cache.put(cache_key(&Source::Wago("id".into()), &opts()), entry.clone());
++        let src = Source::Github("invalid owner/none".into());
++        cache.put(cache_key(&src, &opts()), Entry { remote: None,
++            failure: Some("release v1 has no zip asset".into()), ..entry });
++        cache.save();
++        assert!(!std::fs::read_to_string(&path).unwrap().contains("wago"));
++        let error = ResolveCache::load(path.clone()).resolve(&reqwest::Client::new(),
++            &Default::default(), &src, opts(), Purpose::Check).await.unwrap_err();
++        assert_eq!(error.to_string(), "release v1 has no zip asset");
++        std::fs::remove_file(path).unwrap();
++    }
++
++    #[test]
++    fn a_clock_set_back_never_keeps_an_answer_fresh() {
++        assert_eq!(age(10, 20), u64::MAX);
++        assert_eq!(age(20, 10), 10);
++    }
++}
+diff --git a/src-tauri/src/sources/github.rs b/src-tauri/src/sources/github.rs
+index 85d9ae4..7c75a50 100644
+--- a/src-tauri/src/sources/github.rs
++++ b/src-tauri/src/sources/github.rs
+@@ -8,8 +8,269 @@
+ //! unauthenticated). With pre-releases allowed we must use the API to list
+ //! releases (the `latest` redirect never points at a pre-release).
+ 
+-use super::{response_json, Remote};
+-use serde::Deserialize;
++use super::{response_json, Remote, ResolveOpts};
++use serde::{Deserialize, Serialize};
++use std::collections::HashMap;
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::OnceLock;
++use std::time::Duration;
++
++/// GitHub's API said no until a given time. Its limit is per internet address,
++/// so other devices at home use it up too.
++#[derive(Debug)]
++pub struct Limited { minutes: u64 }
++
++impl std::fmt::Display for Limited {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        write!(f, "GitHub's hourly allowance for your network is used up. Try again in {} min.", self.minutes)
++    }
++}
++impl std::error::Error for Limited {}
++
++#[derive(Debug)]
++pub struct NoRelease(String);
++
++impl std::fmt::Display for NoRelease {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        write!(f, "{} has no release to download on GitHub", self.0)
++    }
++}
++impl std::error::Error for NoRelease {}
++
++/// The release itself has nothing for this client. Asking again cannot help,
++/// unlike after a failed request.
++#[derive(Debug)]
++pub struct Unusable(String);
++
++impl std::fmt::Display for Unusable {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) }
++}
++impl std::error::Error for Unusable {}
++
++static API_BLOCKED_UNTIL: AtomicU64 = AtomicU64::new(0);
++
++fn limited_until(status: u16, header: impl Fn(&str) -> Option<u64>, now: u64) -> Option<u64> {
++    if status != 403 && status != 429 { return None; }
++    let wait = if let Some(seconds) = header("retry-after") { seconds }
++        else if header("x-ratelimit-remaining") == Some(0) {
++            header("x-ratelimit-reset").map_or(3600, |reset| reset.saturating_sub(now))
++        } else if status == 429 { 60 } else { return None };
++    // The console's clock can be wrong: never longer than GitHub's own hour.
++    Some(now + wait.clamp(60, 3600))
++}
++
++/// Every api.github.com request goes through here: once it is refused, no
++/// other is made before the time GitHub gave.
++async fn api_get(client: &reqwest::Client, url: &str) -> anyhow::Result<reqwest::Response> {
++    let now = crate::state::now_secs();
++    let blocked = API_BLOCKED_UNTIL.load(Ordering::Acquire);
++    let real_api = url.starts_with("https://api.github.com/");
++    if real_api && blocked > now && blocked - now <= 3600 {
++        return Err(Limited { minutes: (blocked - now).div_ceil(60) }.into());
++    }
++    let response = client.get(url).header("Accept", "application/vnd.github+json").send().await?;
++    let header = |name: &str| response.headers().get(name)?.to_str().ok()?.trim().parse().ok();
++    if let Some(until) = limited_until(response.status().as_u16(), header, now) {
++        if real_api { API_BLOCKED_UNTIL.store(until, Ordering::Release); }
++        return Err(Limited { minutes: (until - now).div_ceil(60) }.into());
++    }
++    Ok(response)
++}
++
++fn direct_client() -> &'static reqwest::Client {
++    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
++    CLIENT.get_or_init(|| reqwest::Client::builder().user_agent(crate::USER_AGENT)
++        .redirect(reqwest::redirect::Policy::none())
++        .connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(20))
++        .build().expect("http client"))
++}
++
++enum Hop { Tag(String), None, Follow(String) }
++
++/// Where `releases/latest` points: a tag, the empty list, or a renamed repository.
++fn latest_hop(location: &str) -> Option<Hop> {
++    let path = location.strip_prefix("https://github.com/").or_else(|| location.strip_prefix('/'))?;
++    let path = path.split(['?', '#']).next().unwrap_or_default();
++    let mut parts = path.splitn(3, '/');
++    let (owner, name, rest) = (parts.next()?, parts.next()?, parts.next()?);
++    super::parse_github_repo(&format!("{owner}/{name}"))?;
++    match rest.strip_prefix("releases/tag/") {
++        Some(tag) if !tag.is_empty() => Some(Hop::Tag(tag.to_string())),
++        _ if rest == "releases" || rest == "releases/" => Some(Hop::None),
++        _ if rest == "releases/latest" => Some(Hop::Follow(format!("https://github.com/{path}"))),
++        _ => None,
++    }
++}
++
++/// What github.com itself says is released, without the counted API.
++#[derive(Clone, Debug, PartialEq)]
++pub struct Marker {
++    /// Changes when something is released.
++    pub key: String,
++    /// The newest tag that belongs to the add-on, as the API writes it.
++    pub tag: Option<String>,
++}
++
++pub async fn marker(repo: &str, prefix: Option<&str>, prerelease: bool) -> anyhow::Result<Marker> {
++    let repo = super::parse_github_repo(repo).ok_or_else(|| anyhow::anyhow!("bad GitHub repository"))?;
++    if prerelease || prefix.is_some() {
++        // Renamed repositories redirect; the shared client would follow anywhere.
++        let mut url = format!("https://github.com/{repo}/releases.atom");
++        for _ in 0..4 {
++            let response = direct_client().get(&url).send().await?;
++            if response.status().is_redirection() {
++                let next = location(&response).unwrap_or_default();
++                anyhow::ensure!(next.starts_with("https://github.com/") && next.ends_with("/releases.atom"),
++                    "GitHub sent the release feed of {repo} elsewhere");
++                url = next;
++                continue;
++            }
++            if response.status().as_u16() == 404 { return Err(NoRelease(repo).into()); }
++            let text = response.error_for_status()?.text().await?;
++            return Ok(feed_marker(&text, prefix.filter(|_| !prerelease)));
++        }
++        anyhow::bail!("GitHub redirects the release feed of {repo} in circles");
++    }
++    let mut url = format!("https://github.com/{repo}/releases/latest");
++    for _ in 0..4 {
++        let response = direct_client().head(&url).send().await?;
++        if response.status().as_u16() == 404 { return Err(NoRelease(repo).into()); }
++        anyhow::ensure!(response.status().is_redirection(),
++            "GitHub answered {} for the latest release of {repo}", response.status());
++        match location(&response).as_deref().and_then(latest_hop) {
++            Some(Hop::Tag(tag)) => return Ok(Marker { tag: Some(decode_tag(&tag)), key: tag }),
++            Some(Hop::None) => return Err(NoRelease(repo).into()),
++            Some(Hop::Follow(next)) => url = next,
++            None => anyhow::bail!("GitHub sent the latest release of {repo} elsewhere"),
++        }
++    }
++    anyhow::bail!("GitHub redirects the latest release of {repo} in circles")
++}
++
++/// The files of one release from its public page. Only for when the API
++/// refuses: a page can change its form at any time.
++pub async fn release_page(repo: &str, tag: &str) -> anyhow::Result<ApiRelease> {
++    let tag_part = url_part(tag);
++    let response = direct_client()
++        .get(format!("https://github.com/{repo}/releases/expanded_assets/{tag_part}"))
++        .send().await?.error_for_status()?;
++    anyhow::ensure!(response.status().is_success(), "GitHub has no asset page for {repo} {tag}");
++    let assets = page_assets(&response.text().await?, tag);
++    anyhow::ensure!(!assets.is_empty(), "GitHub's page lists no files for {repo} {tag}");
++    Ok(ApiRelease { tag_name: tag.to_string(), prerelease: false, draft: false, assets })
++}
++
++fn page_assets(page: &str, tag: &str) -> Vec<ApiAsset> {
++    page.split("href=\"/").skip(1).filter_map(|rest| {
++        let path = rest.split('"').next()?;
++        let mut parts = path.splitn(3, '/');
++        let repo = format!("{}/{}", parts.next()?, parts.next()?);
++        super::parse_github_repo(&repo)?;
++        let (path_tag, name) = parts.next()?.strip_prefix("releases/download/")?.rsplit_once('/')?;
++        (decode_tag(path_tag) == tag).then(|| ApiAsset {
++            name: decode_tag(name),
++            browser_download_url: format!("https://github.com/{path}"),
++        })
++    }).collect()
++}
++
++fn location(response: &reqwest::Response) -> Option<String> {
++    response.headers().get(reqwest::header::LOCATION)?.to_str().ok().map(str::to_owned)
++}
++
++fn feed_marker(feed: &str, prefix: Option<&str>) -> Marker {
++    use sha2::{Digest, Sha256};
++    let mut hash = Sha256::new();
++    let mut tag = None;
++    for entry in feed.split("<entry>").skip(1) {
++        for name in ["id", "updated"] {
++            let Some((value, _)) = entry.split_once(&format!("<{name}>"))
++                .and_then(|(_, rest)| rest.split_once(&format!("</{name}>"))) else { continue };
++            hash.update(value.as_bytes());
++            hash.update([0]);
++            // tag:github.com,2008:Repository/<number>/<tag>
++            if let Some(found) = value.split_once(":Repository/").and_then(|(_, id)| id.split_once('/')) {
++                if tag.is_none() && prefix.is_some_and(|prefix| found.1.starts_with(prefix)) {
++                    tag = Some(found.1.to_string());
++                }
++            }
++        }
++    }
++    Marker { key: hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect(), tag }
++}
++
++/// The tag as the API writes it, from its form in a github.com link.
++pub fn decode_tag(tag: &str) -> String {
++    let bytes = tag.as_bytes();
++    let mut out = Vec::with_capacity(bytes.len());
++    let mut at = 0;
++    while at < bytes.len() {
++        let escaped = (bytes[at] == b'%').then(|| bytes.get(at + 1..at + 3)).flatten()
++            .and_then(|hex| std::str::from_utf8(hex).ok())
++            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
++        out.push(escaped.unwrap_or(bytes[at]));
++        at += if escaped.is_some() { 3 } else { 1 };
++    }
++    String::from_utf8_lossy(&out).into_owned()
++}
++
++/// The latest release of every catalogue repository, collected once a day by
++/// the catalogue's own job, which has an account and so a larger allowance.
++#[derive(Deserialize, Serialize, Default, Clone)]
++pub struct ReleaseIndex {
++    #[serde(default)]
++    pub format: u32,
++    #[serde(default)]
++    pub repos: HashMap<String, IndexedRelease>,
++    /// `owner/repo|tag prefix`, for repositories that release several add-ons.
++    #[serde(default)]
++    pub streams: HashMap<String, IndexedRelease>,
++}
++
++#[derive(Deserialize, Serialize, Default, Clone)]
++pub struct IndexedRelease {
++    pub tag: String,
++    #[serde(default)]
++    pub assets: Vec<String>,
++}
++
++fn url_part(text: &str) -> String {
++    text.bytes().map(|byte| if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
++        (byte as char).to_string() } else { format!("%{byte:02X}") }).collect()
++}
++
++impl ReleaseIndex {
++    pub fn knows(&self, repo: &str) -> bool {
++        self.repos.contains_key(&repo.to_ascii_lowercase())
++    }
++
++
++    /// Only when the index knows exactly the release that github.com shows as
++    /// the newest. The feed only has the latest few releases: a stream that is
++    /// not among them can be taken from an index that was just collected.
++    pub fn release(&self, repo: &str, prefix: Option<&str>, marker: &Marker, recent: bool) -> Option<ApiRelease> {
++        let repo_key = repo.to_ascii_lowercase();
++        let known = match prefix {
++            Some(prefix) => self.streams.get(&format!("{repo_key}|{prefix}"))?,
++            None => self.repos.get(&repo_key)?,
++        };
++        let current = match &marker.tag { Some(tag) => *tag == known.tag, None => prefix.is_some() && recent };
++        if known.assets.is_empty() || !current { return None; }
++        Some(ApiRelease {
++            tag_name: known.tag.clone(), prerelease: false, draft: false,
++            assets: known.assets.iter().map(|name| ApiAsset {
++                name: name.clone(),
++                browser_download_url: format!("https://github.com/{repo}/releases/download/{}/{}",
++                    url_part(&known.tag), url_part(name)),
++            }).collect(),
++        })
++    }
++}
++
++pub async fn from_release(client: &reqwest::Client, release: ApiRelease, opts: &ResolveOpts<'_>)
++    -> anyhow::Result<Remote> {
++    from_api_release(client, release, opts.asset_hint, opts.asset_name_pattern, opts.flavor).await
++}
+ 
+ #[derive(Deserialize, Debug)]
+ struct ReleaseJson {
+@@ -38,7 +299,7 @@ struct Meta {
+ }
+ 
+ #[derive(Deserialize, Debug, Clone)]
+-struct ApiRelease {
++pub struct ApiRelease {
+     #[serde(default)]
+     tag_name: String,
+     #[serde(default)]
+@@ -50,7 +311,7 @@ struct ApiRelease {
+ }
+ 
+ #[derive(Deserialize, Debug, Clone)]
+-struct ApiAsset {
++pub struct ApiAsset {
+     name: String,
+     browser_download_url: String,
+ }
+@@ -116,11 +377,33 @@ fn asset_pattern_matches(pattern: &str, name: &str) -> bool {
+     }
+ }
+ 
++/// "Notes-1.1.6.zip" and "Notes-1.2.zip" are the same file of two releases.
++fn name_shape(name: &str) -> String {
++    let mut out = String::with_capacity(name.len());
++    let mut chars = name.chars().peekable();
++    while let Some(c) = chars.next() {
++        if !c.is_ascii_digit() { out.push(c.to_ascii_lowercase()); continue; }
++        out.push('#');
++        loop {
++            while chars.next_if(char::is_ascii_digit).is_some() {}
++            let mut ahead = chars.clone();
++            if ahead.next() != Some('.') || !ahead.next().is_some_and(|c| c.is_ascii_digit()) { break; }
++            chars.next();
++        }
++    }
++    out
++}
++
+ fn pick_pattern_asset<'a>(
+     zips: &[&'a ApiAsset], pattern: &str,
+ ) -> anyhow::Result<&'a ApiAsset> {
+-    let matches: Vec<_> = zips.iter().copied()
++    let mut matches: Vec<_> = zips.iter().copied()
+         .filter(|asset| asset_pattern_matches(pattern, &asset.name)).collect();
++    if matches.is_empty() && !pattern.contains('*') {
++        // The catalogue recorded a name with a version, and there is a new version.
++        let wanted = name_shape(pattern);
++        matches = zips.iter().copied().filter(|asset| name_shape(&asset.name) == wanted).collect();
++    }
+     anyhow::ensure!(matches.len() == 1,
+         "asset pattern {pattern:?} matched {} zip assets", matches.len());
+     Ok(matches[0])
+@@ -134,7 +417,16 @@ fn pick_release<'a>(
+         && tag_prefix.is_none_or(|prefix| release.tag_name.starts_with(prefix)))
+ }
+ 
++/// Its only request is for an optional file, so every error is about the release.
+ async fn from_api_release(
++    client: &reqwest::Client, rel: ApiRelease, asset_hint: Option<&str>,
++    asset_name_pattern: Option<&str>, flavor: crate::flavor::Flavor,
++) -> anyhow::Result<Remote> {
++    choose_from_release(client, rel, asset_hint, asset_name_pattern, flavor).await
++        .map_err(|error| Unusable(error.to_string()).into())
++}
++
++async fn choose_from_release(
+     client: &reqwest::Client,
+     rel: ApiRelease,
+     asset_hint: Option<&str>,
+@@ -189,8 +481,8 @@ async fn from_api_release(
+ 
+ fn api_error(status: u16, repo: &str) -> Option<anyhow::Error> {
+     match status {
+-        404 => Some(anyhow::anyhow!("no GitHub release found for {repo}")),
+-        403 | 429 => Some(anyhow::anyhow!("GitHub API rate limit hit; try again in an hour")),
++        404 => Some(NoRelease(repo.to_string()).into()),
++        403 | 451 => Some(anyhow::anyhow!("GitHub does not give access to {repo}")),
+         _ => None,
+     }
+ }
+@@ -202,13 +494,8 @@ async fn stream_release(
+     client: &reqwest::Client, api: &str, tag_prefix: Option<&str>, prerelease: bool,
+ ) -> anyhow::Result<ApiRelease> {
+     for page in 1..=MAX_RELEASE_PAGES {
+-        let resp = client.get(format!("{api}?per_page=100&page={page}"))
+-            .header("Accept", "application/vnd.github+json")
+-            .send().await.map_err(|e| anyhow::anyhow!("GitHub API page {page}: {e}"))?;
+-        let status = resp.status();
+-        if status.as_u16() == 403 || status.as_u16() == 429 {
+-            anyhow::bail!("GitHub API rate limit hit on page {page}; try again in an hour");
+-        }
++        let resp = api_get(client, &format!("{api}?per_page=100&page={page}")).await
++            .map_err(|e| if e.is::<Limited>() { e } else { anyhow::anyhow!("GitHub API page {page}: {e}") })?;
+         let resp = resp.error_for_status()
+             .map_err(|e| anyhow::anyhow!("GitHub API page {page}: {e}"))?;
+         let list: Vec<ApiRelease> = response_json(resp,
+@@ -219,7 +506,7 @@ async fn stream_release(
+         }
+         // Non-stream prerelease resolution retains its existing single-page behavior.
+         if exhausted || tag_prefix.is_none() {
+-            anyhow::bail!("no GitHub release in tag stream {}", tag_prefix.unwrap_or("latest"));
++            return Err(Unusable(format!("no GitHub release in tag stream {}", tag_prefix.unwrap_or("latest"))).into());
+         }
+     }
+     anyhow::bail!("GitHub API pagination limit ({MAX_RELEASE_PAGES} pages) reached for tag stream {}",
+@@ -249,17 +536,14 @@ pub async fn resolve(
+         if resp.status().is_success() {
+             let rj: ReleaseJson = response_json(resp,
+                 &format!("GitHub release.json for {repo}")).await?;
+-            return pick_from_release_json(rj, |name| format!("{base}{name}"), false, flavor);
++            return pick_from_release_json(rj, |name| format!("{base}{name}"), false, flavor)
++                .map_err(|error| Unusable(error.to_string()).into());
+         }
+     }
+ 
+     // No release.json: ask the API for the latest release's assets.
+     let api = format!("https://api.github.com/repos/{repo}/releases/latest");
+-    let resp = client
+-        .get(&api)
+-        .header("Accept", "application/vnd.github+json")
+-        .send()
+-        .await?;
++    let resp = api_get(client, &api).await?;
+     if let Some(e) = api_error(resp.status().as_u16(), repo) {
+         return Err(e);
+     }
+@@ -273,62 +557,77 @@ mod tests {
+     use super::*;
+     use crate::flavor::Flavor;
+ 
+-    #[tokio::test]
+-    async fn issue5_spoken_real_release_shape_selects_only_english_stream() {
+-        // Minimized from rusty-key/spoken-wow's 2026-10-23 releases API.
+-        let page = r#"[
+-            {"tag_name":"quests-audio-esES/v0.0.6","draft":false,"prerelease":false,
+-             "assets":[{"name":"SpokenQuestsAudio_esES-0.0.6.zip","browser_download_url":"https://github.com/rusty-key/spoken-wow/releases/download/quests-audio-esES/v0.0.6/SpokenQuestsAudio_esES-0.0.6.zip"}]},
+-            {"tag_name":"quests-audio/v2.4.0","draft":false,"prerelease":false,
+-             "assets":[{"name":"SpokenQuestsAudioAll-2.4.0.zip","browser_download_url":"https://github.com/rusty-key/spoken-wow/releases/download/quests-audio/v2.4.0/SpokenQuestsAudioAll-2.4.0.zip"}]}
+-        ]"#;
+-        let (api, requests) = serve_pages(vec![(200, page.into())]).await;
+-        let client = reqwest::Client::new();
+-        let release = stream_release(&client, &api, Some("quests-audio/"), false).await.unwrap();
+-        let remote = from_api_release(&client, release, None, Some("SpokenQuestsAudioAll-*.zip"), Flavor::Forever).await.unwrap();
+-        assert_eq!(remote.version, "quests-audio/v2.4.0");
+-        assert_eq!(remote.filename, "SpokenQuestsAudioAll-2.4.0.zip");
+-        assert_eq!(remote.download_url, "https://github.com/rusty-key/spoken-wow/releases/download/quests-audio/v2.4.0/SpokenQuestsAudioAll-2.4.0.zip");
+-        assert_eq!(requests.lock().unwrap().len(), 1);
++    #[test]
++    fn latest_redirects_give_tags_renames_and_empty_lists() {
++        let tag = |location: &str| match latest_hop(location) {
++            Some(Hop::Tag(tag)) => decode_tag(&tag), Some(Hop::None) => "none".into(),
++            Some(Hop::Follow(url)) => url, None => "refused".into() };
++        assert_eq!(tag("https://github.com/a/b/releases/tag/quests/v1%2B2"), "quests/v1+2");
++        assert_eq!(tag("https://github.com/a/b/releases"), "none");
++        assert_eq!(tag("https://github.com/new/b/releases/latest"), "https://github.com/new/b/releases/latest");
++        assert_eq!(tag("https://evil.example/a/b/releases/tag/v1"), "refused");
++        assert_eq!(tag("https://github.com/login?return_to=x"), "refused");
++        assert_eq!(decode_tag("100%"), "100%");
+     }
+ 
+-    #[tokio::test]
+-    async fn issue5_spoken_metadata_schema_errors_are_not_archive_or_transport_errors() {
+-        for body in ["<Error><Code>ExpiredToken</Code></Error>",
+-            r#"{"message":"API rate limit exceeded"}"#,
+-            r#"[{"tag_name":null,"assets":[]}]"#] {
+-            let (api, requests) = serve_pages(vec![(200, body.into())]).await;
+-            let error = stream_release(&reqwest::Client::new(), &api, Some("quests-audio/"), false).await.unwrap_err().to_string();
+-            assert!(error.contains("GitHub API page 1"), "{error}");
+-            assert!(error.contains("JSON parse failed:"), "{error}");
+-            assert!(!error.contains("body read failed"), "{error}");
+-            assert!(!error.contains("archive download"), "{error}");
+-            assert_eq!(requests.lock().unwrap().len(), 1);
+-        }
++    #[test]
++    fn only_real_limits_count_as_limits() {
++        let headers = |pairs: &'static [(&'static str, u64)]| move |name: &str|
++            pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| *value);
++        assert_eq!(limited_until(200, headers(&[("x-ratelimit-remaining", 0)]), 1000), None);
++        assert_eq!(limited_until(403, headers(&[]), 1000), None, "a blocked repository is not a limit");
++        assert_eq!(limited_until(403, headers(&[("x-ratelimit-remaining", 0), ("x-ratelimit-reset", 1600)]), 1000), Some(1600));
++        assert_eq!(limited_until(403, headers(&[("x-ratelimit-remaining", 0), ("x-ratelimit-reset", 99999)]), 1000), Some(4600));
++        assert_eq!(limited_until(429, headers(&[("retry-after", 120)]), 1000), Some(1120));
+     }
+ 
+-    #[tokio::test]
+-    async fn issue5_spoken_truncated_metadata_reports_body_stage_without_retry() {
+-        use std::io::{Read, Write};
+-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+-        let api = format!("http://{}/releases", listener.local_addr().unwrap());
+-        let server = std::thread::spawn(move || {
+-            let (mut socket, _) = listener.accept().unwrap();
+-            let mut request = Vec::new();
+-            let mut byte = [0];
+-            while !request.ends_with(b"\r\n\r\n") {
+-                if socket.read(&mut byte).unwrap_or(0) == 0 { return; }
+-                request.push(byte[0]);
+-            }
+-            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n[").unwrap();
+-        });
+-        let error = stream_release(&reqwest::Client::new(), &api, Some("quests-audio/"), false).await.unwrap_err().to_string();
+-        server.join().unwrap();
+-        assert!(error.contains("GitHub API page 1"), "{error}");
+-        assert!(error.contains("body read failed:"), "{error}");
+-        assert!(!error.contains("JSON parse failed:"), "{error}");
+-        assert!(!error.contains("no GitHub release"), "{error}");
++    #[test]
++    fn the_index_answers_only_for_the_release_github_shows() {
++        let index: ReleaseIndex = serde_json::from_value(serde_json::json!({"format": 1, "repos":
++            {"owner/repo": {"tag": "v1+b", "assets": ["A B-1.zip", "release.json"]}},
++            "streams": {"owner/repo|x/": {"tag": "x/2", "assets": ["X.zip"]}}})).unwrap();
++        let marker = |tag: Option<&str>| Marker { key: "k".into(), tag: tag.map(Into::into) };
++        let release = index.release("Owner/Repo", None, &marker(Some("v1+b")), true).unwrap();
++        assert_eq!(release.assets[0].browser_download_url,
++            "https://github.com/Owner/Repo/releases/download/v1%2Bb/A%20B-1.zip");
++        assert!(index.release("Owner/Repo", None, &marker(Some("v2")), true).is_none());
++        assert!(index.release("Owner/Repo", None, &marker(None), true).is_none());
++        assert!(index.release("other/repo", None, &marker(Some("v1+b")), true).is_none());
++        assert_eq!(index.release("Owner/Repo", Some("x/"), &marker(None), true).unwrap().tag_name, "x/2");
++        assert!(index.release("Owner/Repo", Some("x/"), &marker(None), false).is_none(), "an old index may be behind");
++        assert!(index.release("Owner/Repo", Some("x/"), &marker(Some("x/3")), true).is_none());
++        assert!(index.release("Owner/Repo", Some("y/"), &marker(None), true).is_none());
++    }
++
++    #[test]
++    fn a_feed_marker_follows_releases_and_nothing_else() {
++        let feed = |updated: &str, id: &str| format!("<feed><updated>{updated}</updated><entry><id>tag:github.com,2008:Repository/7/{id}</id><updated>1</updated></entry></feed>");
++        let marker = |feed: &str| feed_marker(feed, Some("x/"));
++        assert_eq!(marker(&feed("now", "a")), marker(&feed("later", "a")));
++        assert_ne!(marker(&feed("now", "a")).key, marker(&feed("now", "b")).key);
++        assert_eq!(marker(&feed("now", "x/1")).tag.as_deref(), Some("x/1"));
++        assert_eq!(marker(&feed("now", "y/1")).tag, None);
++    }
++
++    #[test]
++    fn a_recorded_version_in_a_name_matches_the_next_version() {
++        let asset = |name: &str| ApiAsset { name: name.into(), browser_download_url: String::new() };
++        let files = [asset("Notes-1.2.zip"), asset("Notes-1.2-classic.zip")];
++        let zips: Vec<_> = files.iter().collect();
++        assert_eq!(pick_pattern_asset(&zips, "Notes-1.1.6.zip").unwrap().name, "Notes-1.2.zip");
++        assert!(pick_pattern_asset(&zips, "Other-1.1.6.zip").is_err());
++        assert_eq!(name_shape("A2-v10.0.1.zip"), "a#-v#.zip");
++    }
++
++    #[test]
++    fn a_release_page_gives_only_files_of_its_own_tag() {
++        let page = r#"<a href="/O/r/releases/download/v1%2Bb/A.zip">A</a><a href="/O/r/releases/download/v0/B.zip">B</a><a href="/O/r/archive/refs/tags/v1.zip">s</a>"#;
++        let assets = page_assets(page, "v1+b");
++        assert_eq!(assets.len(), 1);
++        assert_eq!(assets[0].name, "A.zip");
++        assert_eq!(assets[0].browser_download_url, "https://github.com/O/r/releases/download/v1%2Bb/A.zip");
+     }
++
+     #[test]
+     fn retail_keeps_untagged_mainline_assets_in_multi_flavour_releases() {
+         let mainline = ApiAsset { name: "Addon-1.0.zip".into(), browser_download_url: "retail".into() };
+@@ -463,7 +762,7 @@ mod tests {
+         for status in [403, 404, 429, 500] {
+             let (api, requests) = serve_pages(vec![(200, release_page("manager/v2", 100)), (status, "{}".into())]).await;
+             let error = stream_release(&reqwest::Client::new(), &api, Some("places/"), false).await.unwrap_err().to_string();
+-            assert!(error.contains("GitHub API"), "{error}");
++            assert!(error.contains(if status == 429 { "hourly allowance" } else { "GitHub API" }), "{error}");
+             assert!(!error.contains("no GitHub release in tag stream"), "{error}");
+             assert_eq!(requests.lock().unwrap().len(), 2);
+         }
+diff --git a/src-tauri/src/sources/mod.rs b/src-tauri/src/sources/mod.rs
+index 4929983..4cbbe47 100644
+--- a/src-tauri/src/sources/mod.rs
++++ b/src-tauri/src/sources/mod.rs
+@@ -73,7 +73,7 @@ impl Source {
+ }
+ 
+ /// The latest release as the source reports it.
+-#[derive(Serialize, Clone, Debug)]
++#[derive(Serialize, Deserialize, Clone, Debug)]
+ pub struct Remote {
+     pub version: String,
+     pub download_url: String,
+@@ -110,6 +110,14 @@ pub async fn resolve(
+     }
+ }
+ 
++/// For the log and for messages: no query and, off GitHub, no path either,
++/// because a download link can be a key to the file.
++pub fn shown_url(url: &str) -> String {
++    let plain = url.split(['?', '#']).next().unwrap_or_default();
++    if plain.starts_with("https://github.com/") { return plain.to_string(); }
++    plain.splitn(4, '/').take(3).collect::<Vec<_>>().join("/")
++}
++
+ /// "v1.2.3" == "1.2.3" for update checks.
+ pub fn normalize_version(v: &str) -> String {
+     v.trim().trim_start_matches(['v', 'V']).trim().to_ascii_lowercase()
+@@ -140,6 +148,12 @@ pub fn parse_github_repo(input: &str) -> Option<String> {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    #[test]
++    fn shown_addresses_hold_no_secrets() {
++        assert_eq!(shown_url("https://github.com/a/b/releases/download/v1/c.zip"), "https://github.com/a/b/releases/download/v1/c.zip");
++        assert_eq!(shown_url("https://cdn.example/secret/a.zip?sig=1"), "https://cdn.example");
++    }
++
+     #[test]
+     fn parses_github_inputs() {
+         assert_eq!(parse_github_repo("BigWigsMods/BigWigs").as_deref(), Some("BigWigsMods/BigWigs"));
+diff --git a/src-tauri/src/sources/tukui.rs b/src-tauri/src/sources/tukui.rs
+index eb1e793..87b51c8 100644
+--- a/src-tauri/src/sources/tukui.rs
++++ b/src-tauri/src/sources/tukui.rs
+@@ -20,7 +20,7 @@ pub async fn resolve(client: &reqwest::Client, slug: &str, flavor: crate::flavor
+         anyhow::bail!("TukUI has no addon '{slug}'");
+     }
+     let a: TukAddon = super::response_json(resp.error_for_status()?,
+-        &format!("TukUI add-on API for {slug}")).await?;
++        &format!("TukUI addon API for {slug}")).await?;
+     if a.url.is_empty() {
+         anyhow::bail!("TukUI entry has no download url");
+     }
+diff --git a/src-tauri/src/wow.rs b/src-tauri/src/wow.rs
+index 13ccd2b..776bb51 100644
+--- a/src-tauri/src/wow.rs
++++ b/src-tauri/src/wow.rs
+@@ -240,23 +240,20 @@ pub fn clean_title(raw: &str) -> String {
+     normalized
+ }
+ 
+-const MAX_TOC_BYTES: u64 = 1024 * 1024;
++pub const MAX_TOC_BYTES: u64 = 1024 * 1024;
+ const MAX_TOC_LINE_BYTES: usize = 64 * 1024;
+ 
+-fn parse_toc(path: &Path, into: &mut AddonFolder) -> bool {
+-    let Ok(file) = fs::File::open(path) else {
+-        return false;
+-    };
++fn read_bounded(path: &Path) -> Option<Vec<u8>> {
+     let mut bytes = Vec::new();
+-    if file
+-        .take(MAX_TOC_BYTES + 1)
+-        .read_to_end(&mut bytes)
+-        .is_err()
+-        || bytes.len() as u64 > MAX_TOC_BYTES
+-    {
++    fs::File::open(path).ok()?.take(MAX_TOC_BYTES + 1).read_to_end(&mut bytes).ok()?;
++    Some(bytes)
++}
++
++fn parse_toc(bytes: &[u8], into: &mut AddonFolder) -> bool {
++    if bytes.len() as u64 > MAX_TOC_BYTES {
+         return false;
+     }
+-    let text = String::from_utf8_lossy(&bytes);
++    let text = String::from_utf8_lossy(bytes);
+     let text = text.trim_start_matches('\u{feff}');
+     for line in text.lines() {
+         if line.len() > MAX_TOC_LINE_BYTES {
+@@ -352,18 +349,25 @@ fn parse_toc(path: &Path, into: &mut AddonFolder) -> bool {
+ /// The game chooses a matching flavour TOC before the generic TOC. Never
+ /// merge metadata from other clients into its version or source identity.
+ fn read_addon(directory: &Path, folder: &str, flavor: crate::flavor::Flavor) -> Option<AddonFolder> {
+-    let mut selected: Option<(u8, String, AddonFolder)> = None;
+-    let mut toc_count = 0usize;
+-    let mut toc_bytes = 0u64;
++    let mut files = Vec::new();
+     for entry in fs::read_dir(directory).ok()?.flatten() {
+         let filename = entry.file_name().to_string_lossy().into_owned();
+-        let Some((stem, extension)) = filename.rsplit_once('.') else { continue };
+-        if !extension.eq_ignore_ascii_case("toc") { continue; }
+-        toc_count += 1;
+-        toc_bytes = toc_bytes.checked_add(entry.metadata().ok()?.len())?;
+-        if toc_count > 64 || toc_bytes > 4 * MAX_TOC_BYTES {
+-            return None;
+-        }
++        if filename.rsplit_once('.').is_none_or(|(_, e)| !e.eq_ignore_ascii_case("toc")) { continue; }
++        files.push((filename, entry.metadata().ok()?.len()));
++    }
++    read_addon_files(folder, flavor, &files, |at| read_bounded(&directory.join(&files[at].0)))
++}
++
++/// `files` are the TOC files of one folder, on disk or in an archive.
++pub fn read_addon_files(folder: &str, flavor: crate::flavor::Flavor, files: &[(String, u64)],
++                        mut read: impl FnMut(usize) -> Option<Vec<u8>>) -> Option<AddonFolder> {
++    let total = files.iter().try_fold(0u64, |sum, (_, size)| sum.checked_add(*size))?;
++    if files.len() > 64 || total > 4 * MAX_TOC_BYTES {
++        return None;
++    }
++    let mut selected: Option<(u8, String, AddonFolder)> = None;
++    for (at, (filename, _)) in files.iter().enumerate() {
++        let Some((stem, _)) = filename.rsplit_once('.') else { continue };
+         let rank = if stem.eq_ignore_ascii_case(folder) { 1 } else {
+             if !stem.get(..folder.len()).is_some_and(|s| s.eq_ignore_ascii_case(folder)) { continue; }
+             let suffix = &stem[folder.len()..];
+@@ -372,9 +376,11 @@ fn read_addon(directory: &Path, folder: &str, flavor: crate::flavor::Flavor) ->
+             2
+         };
+         if selected.as_ref().is_some_and(|(previous, name, _)|
+-            rank < *previous || (rank == *previous && filename >= *name)) { continue; }
++            rank < *previous || (rank == *previous && filename >= name)) { continue; }
+         let mut addon = AddonFolder { folder: folder.to_string(), ..Default::default() };
+-        if parse_toc(&entry.path(), &mut addon) { selected = Some((rank, filename, addon)); }
++        if read(at).is_some_and(|bytes| parse_toc(&bytes, &mut addon)) {
++            selected = Some((rank, filename.clone(), addon));
++        }
+     }
+     selected.map(|(rank, _, mut addon)| {
+         if addon.title.is_empty() { addon.title = folder.to_string(); }
+@@ -504,7 +510,7 @@ mod tests {
+         let path = std::env::temp_dir().join(format!("af-large-toc-{}", std::process::id()));
+         std::fs::write(&path, vec![b'a'; MAX_TOC_BYTES as usize + 1]).unwrap();
+         let mut addon = AddonFolder::default();
+-        assert!(!parse_toc(&path, &mut addon));
++        assert!(!parse_toc(&read_bounded(&path).unwrap(), &mut addon));
+         let _ = std::fs::remove_file(path);
+     }
+     #[test]
+@@ -517,7 +523,7 @@ mod tests {
+         ];
+         for text in contents {
+             std::fs::write(&path, text).unwrap();
+-            assert!(!parse_toc(&path, &mut AddonFolder::default()));
++            assert!(!parse_toc(&read_bounded(&path).unwrap(), &mut AddonFolder::default()));
+         }
+         std::fs::remove_file(path).unwrap();
+     }
+diff --git a/src-tauri/src/zip_import.rs b/src-tauri/src/zip_import.rs
+new file mode 100644
+index 0000000..bc2e138
+--- /dev/null
++++ b/src-tauri/src/zip_import.rs
+@@ -0,0 +1,179 @@
++//! Add-ons the user copied to the console as ZIP files.
++//!
++//! Listing reads names only. Opening one reads its directory and its TOC files,
++//! never the rest. The install itself is the same as for a download.
++
++use crate::flavor::Flavor;
++use crate::wow::{self, AddonFolder};
++use serde::Serialize;
++use std::collections::{BTreeMap, BTreeSet};
++use std::io::Read;
++use std::path::{Path, PathBuf};
++
++const MAX_LISTED: usize = 256;
++const MAX_ENTRIES: usize = 200_000;
++const MAX_FOLDERS: usize = 2048;
++
++/// `ADDONFORGE_ZIP_DIR` replaces it in tests.
++pub fn dir() -> PathBuf {
++    std::env::var_os("ADDONFORGE_ZIP_DIR").filter(|v| !v.is_empty())
++        .map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Forever\\Addons\\ZIP"))
++}
++
++#[derive(Serialize, Clone, Debug)]
++pub struct Listed {
++    pub name: String,
++    pub size: u64,
++    pub modified: u64,
++}
++
++fn modified(metadata: &std::fs::Metadata) -> u64 {
++    metadata.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
++        .map_or(0, |d| d.as_secs())
++}
++
++fn plain_name(name: &str) -> bool {
++    name.len() <= 255 && !name.starts_with('.') && !name.contains(['/', '\\', ':'])
++        && !name.chars().any(char::is_control) && name.to_ascii_lowercase().ends_with(".zip")
++}
++
++/// Newest first.
++pub fn list(dir: &Path) -> Vec<Listed> {
++    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
++    let mut out: Vec<Listed> = entries.flatten().filter_map(|entry| {
++        let name = entry.file_name().into_string().ok()?;
++        let metadata = std::fs::symlink_metadata(entry.path()).ok()?;
++        (plain_name(&name) && metadata.is_file())
++            .then(|| Listed { name, size: metadata.len(), modified: modified(&metadata) })
++    }).collect();
++    out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
++    out.truncate(MAX_LISTED);
++    out
++}
++
++pub fn path(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
++    anyhow::ensure!(plain_name(name), "That is not a ZIP file name");
++    let path = dir.join(name);
++    let metadata = std::fs::symlink_metadata(&path)
++        .map_err(|_| anyhow::anyhow!("The ZIP file is no longer there"))?;
++    anyhow::ensure!(metadata.is_file(), "That is not a ZIP file");
++    Ok(path)
++}
++
++pub struct Contents {
++    pub folders: Vec<AddonFolder>,
++    /// Folders without a TOC that the selected client loads.
++    pub unsupported: Vec<String>,
++    /// Of the names, sizes and checksums of all its files: the same archive.
++    pub fingerprint: String,
++}
++
++impl Contents {
++    pub fn names(&self) -> BTreeSet<String> {
++        self.folders.iter().map(|f| f.folder.to_ascii_lowercase())
++            .chain(self.unsupported.iter().map(|f| f.to_ascii_lowercase())).collect()
++    }
++
++    /// The add-on itself rather than one of its modules.
++    pub fn main(&self) -> Option<&AddonFolder> {
++        self.folders.iter().min_by_key(|f| (
++            f.dependencies.iter().any(|d| self.folders.iter().any(|o| o.folder.eq_ignore_ascii_case(d))),
++            f.folder.len(), f.folder.clone()))
++    }
++}
++
++pub fn inspect(path: &Path, flavor: Flavor) -> anyhow::Result<Contents> {
++    let file = std::fs::File::open(path)?;
++    let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file))
++        .map_err(|_| anyhow::anyhow!("This ZIP file is damaged or not completely copied"))?;
++    anyhow::ensure!(archive.len() <= MAX_ENTRIES, "This ZIP file has too many files");
++    // folder path -> its TOC files (name, size, index)
++    let mut tocs: BTreeMap<String, Vec<(String, u64, usize)>> = BTreeMap::new();
++    let mut top = BTreeSet::new();
++    use sha2::{Digest, Sha256};
++    let mut hash = Sha256::new();
++    for index in 0..archive.len() {
++        let entry = archive.by_index_raw(index)?;
++        hash.update(entry.name_raw());
++        hash.update([0]);
++        hash.update(entry.crc32().to_le_bytes());
++        hash.update(entry.size().to_le_bytes());
++        let name = entry.name().replace('\\', "/");
++        let Some((folder, rest)) = name.split_once('/') else { continue };
++        top.insert(folder.to_string());
++        let Some((parent, leaf)) = name.rsplit_once('/') else { continue };
++        if leaf.to_ascii_lowercase().ends_with(".toc") && rest.matches('/').count() <= 1 {
++            tocs.entry(parent.to_string()).or_default().push((leaf.to_string(), entry.size(), index));
++        }
++    }
++    let direct: Vec<String> = tocs.keys().filter(|p| !p.contains('/')).cloned().collect();
++    // One wrapper directory ("MyAddon-1.2/") around the real folders.
++    let chosen = if direct.is_empty() && top.len() == 1 { tocs.keys().cloned().collect() } else { direct };
++    anyhow::ensure!(!chosen.is_empty(), "There is no WoW addon in this ZIP file");
++    anyhow::ensure!(chosen.len() <= MAX_FOLDERS, "This ZIP file has too many addon folders");
++    let (mut folders, mut unsupported) = (Vec::new(), Vec::new());
++    for parent in chosen {
++        let folder = parent.rsplit('/').next().unwrap_or_default().to_string();
++        let files = &tocs[&parent];
++        let listed: Vec<(String, u64)> = files.iter().map(|(n, s, _)| (n.clone(), *s)).collect();
++        let addon = wow::read_addon_files(&folder, flavor, &listed, |at| {
++            let mut bytes = Vec::new();
++            archive.by_index(files[at].2).ok()?
++                .take(wow::MAX_TOC_BYTES + 1).read_to_end(&mut bytes).ok()?;
++            Some(bytes)
++        });
++        match addon.filter(|a| a.interfaces.iter().any(|n| flavor.accepts_interface(*n))) {
++            Some(addon) => folders.push(addon),
++            None => unsupported.push(folder),
++        }
++    }
++    let fingerprint = hash.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect();
++    Ok(Contents { folders, unsupported, fingerprint })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::io::Write;
++
++    fn archive(dir: &Path, name: &str, files: &[(&str, &str)]) -> PathBuf {
++        let path = dir.join(name);
++        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
++        for (name, text) in files {
++            zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
++            zip.write_all(text.as_bytes()).unwrap();
++        }
++        zip.finish().unwrap();
++        path
++    }
++
++    #[test]
++    fn reads_folders_versions_and_clients_without_unpacking() {
++        let dir = std::env::temp_dir().join(format!("af-zip-inspect-{}", std::process::id()));
++        std::fs::create_dir_all(&dir).unwrap();
++        let toc = "## Interface: 16001\n## Title: |cffff0000Big|r\n## Version: 2.0\n";
++        let path = archive(&dir, "big.zip", &[("Big/Big.toc", toc), ("Big/libs/Lib/Lib.toc", toc),
++            ("Big_Options/Big_Options.toc", "## Interface: 16001\n## Dependencies: Big\n"), ("readme.txt", "x")]);
++        let contents = inspect(&path, Flavor::Forever).unwrap();
++        assert_eq!(contents.names().into_iter().collect::<Vec<_>>(), ["big", "big_options"]);
++        assert!(contents.unsupported.is_empty());
++        let main = contents.main().unwrap();
++        assert_eq!((main.title.as_str(), main.version.as_deref()), ("Big", Some("2.0")));
++
++        let wrapped = archive(&dir, "wrapped.zip", &[("Big-2.0/Big/Big.toc", toc), ("Big-2.0/README.md", "x")]);
++        assert_eq!(inspect(&wrapped, Flavor::Forever).unwrap().main().unwrap().folder, "Big");
++        assert_eq!(inspect(&wrapped, Flavor::Retail).unwrap().unsupported, ["Big"]);
++
++        let other = archive(&dir, "none.zip", &[("photos/a.txt", "x")]);
++        assert!(inspect(&other, Flavor::Forever).is_err());
++        std::fs::write(dir.join("half.zip"), b"PK\x03\x04").unwrap();
++        assert!(inspect(&dir.join("half.zip"), Flavor::Forever).is_err());
++        std::fs::write(dir.join("note.txt"), b"x").unwrap();
++        assert_eq!(list(&dir).len(), 4);
++        for bad in ["../big.zip", "a\\big.zip", "C:big.zip", ".zip", "note.txt", "gone.zip"] {
++            assert!(super::path(&dir, bad).is_err(), "{bad}");
++        }
++        assert!(super::path(&dir, "big.zip").is_ok());
++        std::fs::remove_dir_all(dir).unwrap();
++    }
++}

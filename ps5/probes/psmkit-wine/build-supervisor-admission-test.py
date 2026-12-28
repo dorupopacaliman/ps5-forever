@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the real supervisor admission gate and Add-ons yield callback on the host."""
+"""Build the real supervisor admission gate and Addons yield callback on the host."""
 import argparse
 from pathlib import Path
 import shlex
@@ -18,7 +18,8 @@ def main():
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    functions = '\n\n'.join(module.definition(here / '../../title/main.c', name) for name in (
+    functions = module.definition(here / '../../title/main.c', 'publish_addon_text') + '\n\n'
+    functions += '\n\n'.join(module.definition(here / '../../title/main.c', name) for name in (
         'title_desktop_addons_snapshot', 'title_desktop_addons_error',
         'title_desktop_addons_pause')) + '\n\n'
     functions += module.definition(here / 'native-entry.c', 'forever_title_addons_yield') + '\n\n'

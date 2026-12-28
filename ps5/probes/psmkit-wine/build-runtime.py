@@ -658,8 +658,8 @@ if not selected['headless']:
         f'#include {json.dumps(str(title / "hub.c"))}\n')
     desktop_sources = [
         desktop_wrapper, hub_wrapper, title / 'compositor.c', title / 'forever-menu.c',
-        title / 'addonforge-client.c', title / 'display.c', title / 'input.c',
-        title / 'pointer.c', title / 'ime.c',
+        title / 'addonforge-client.c', title / 'addonforge-session.c', title / 'display.c',
+        title / 'input.c', title / 'pointer.c', title / 'ime.c',
     ]
 gpu_sources = []
 if selected.get('gpu', False):
