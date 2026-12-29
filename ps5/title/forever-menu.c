@@ -86,11 +86,48 @@ int forever_menu_is_open(const struct forever_menu_state *menu)
     return menu->page != FOREVER_MENU_CLOSED;
 }
 
+#define VIEW_SEARCH 0xfffeu
+#define VIEW_GITHUB 0xffffu
+#define VIEW_SECTION 0xfffcu /* and 0xfffd: the headings of the ZIP files */
+
+static int section_at(const struct forever_menu_state *menu, size_t index)
+{
+    return index < menu->addon_count && (menu->addon_view[index] & ~1u) == VIEW_SECTION;
+}
+
+/* A heading cannot be chosen: on to the next row, at the end the Wago key. */
+static void skip_section(struct forever_menu_state *menu, int direction)
+{
+    size_t count = menu->addon_count + 1;
+    while (section_at(menu, menu->addon_selected))
+        menu->addon_selected = (menu->addon_selected + (direction > 0 ? 1 : count - 1)) % count;
+}
+
+static int nothing_listed(const struct forever_menu_state *menu)
+{
+    for (size_t i = 0; i < menu->addon_count; i++)
+        if (!section_at(menu, i)) return 0;
+    return 1;
+}
+
+/* After a list has changed. */
+static void settle_selection(struct forever_menu_state *menu)
+{
+    skip_section(menu, 1);
+    if (menu->addon_selected < menu->addon_count || nothing_listed(menu)) return;
+    menu->addon_selected = menu->addon_count - 1;
+    skip_section(menu, -1);
+}
+
 static void addon_selection_visible(struct forever_menu_state *menu)
 {
+    if (menu->addon_selected >= menu->addon_count) return;
     if (menu->addon_selected < menu->addon_scroll) menu->addon_scroll = menu->addon_selected;
     if (menu->addon_selected >= menu->addon_scroll + ADDON_VISIBLE_ROWS)
         menu->addon_scroll = menu->addon_selected - ADDON_VISIBLE_ROWS + 1;
+    /* With its heading. */
+    if (menu->addon_scroll && menu->addon_scroll == menu->addon_selected &&
+        section_at(menu, menu->addon_scroll - 1)) menu->addon_scroll--;
 }
 
 void forever_menu_move(struct forever_menu_state *menu, int direction)
@@ -111,7 +148,8 @@ void forever_menu_move(struct forever_menu_state *menu, int direction)
     {
         size_t count = menu->addon_count + 1; /* last selection is the fixed Wago row */
         menu->addon_selected = (menu->addon_selected + (direction > 0 ? 1 : count - 1)) % count;
-        if (menu->addon_selected < menu->addon_count) addon_selection_visible(menu);
+        skip_section(menu, direction);
+        addon_selection_visible(menu);
         menu->status[0] = 0;
         return;
     }
@@ -124,9 +162,6 @@ void forever_menu_move(struct forever_menu_state *menu, int direction)
         }
     menu->selected = selectable[0];
 }
-
-#define VIEW_SEARCH 0xfffeu
-#define VIEW_GITHUB 0xffffu
 
 static struct forever_addon_row *tab_rows(struct forever_menu_state *menu, enum forever_addon_tab tab,
                                           size_t *capacity)
@@ -151,6 +186,7 @@ const struct forever_addon_row *forever_menu_addon_row(const struct forever_menu
     if (index >= menu->addon_count) return NULL;
     if (menu->addon_view[index] == VIEW_SEARCH) return &menu->addon_search_row;
     if (menu->addon_view[index] == VIEW_GITHUB) return &menu->addon_github_row;
+    if (section_at(menu, index)) return &menu->addon_sections[menu->addon_view[index] - VIEW_SECTION];
     return &tab_rows((struct forever_menu_state *)menu, menu->addon_tab, NULL)[menu->addon_view[index]];
 }
 
@@ -319,16 +355,41 @@ static void view_find(struct forever_menu_state *menu)
     }
 }
 
+/* What is on the PS5 and what is on a USB drive, each below its heading. */
+static void view_zips(struct forever_menu_state *menu)
+{
+    size_t total = menu->addon_lists[FOREVER_ADDON_ZIPS].count;
+    if (!menu->addon_lists[FOREVER_ADDON_ZIPS].loaded) return;
+    for (int usb = 0; usb < 2; usb++)
+    {
+        struct forever_addon_row *heading = &menu->addon_sections[usb];
+        size_t before = menu->addon_count + 1;
+        memset(heading, 0, sizeof(*heading));
+        snprintf(heading->key, sizeof(heading->key), "menu:%s", usb ? "usb" : "ps5");
+        snprintf(heading->name, sizeof(heading->name), "%s", usb ? "USB drive" : "PS5 folder");
+        menu->addon_view[menu->addon_count++] = (unsigned short)(VIEW_SECTION + usb);
+        for (size_t i = 0; i < total; i++)
+            if (!menu->addon_zip_rows[i].usb != !usb) continue;
+            else if (menu->addon_zip_rows[i].check_failed)
+                snprintf(heading->status, sizeof(heading->status), "Could not be read");
+            else menu->addon_view[menu->addon_count++] = (unsigned short)i;
+        if (heading->status[0]) continue;
+        if (menu->addon_count == before && !menu->addon_lists[FOREVER_ADDON_ZIPS].notice[0])
+            snprintf(heading->status, sizeof(heading->status), "No ZIP files");
+    }
+}
+
 /* The rows of the open tab. The selection stays on its row, wherever that is
  * now, unless `first` asks for the first result. */
 static void rebuild_view(struct forever_menu_state *menu, int first)
 {
     char key[FOREVER_ADDON_KEY_BYTES] = {0};
     const struct forever_addon_row *selected = first ? NULL : selected_addon(menu);
-    int on_wago = !first && menu->addon_count && menu->addon_selected == menu->addon_count;
+    int on_wago = !first && !nothing_listed(menu) && menu->addon_selected == menu->addon_count;
     if (selected) snprintf(key, sizeof(key), "%s", selected->key);
     menu->addon_count = 0;
     if (menu->addon_tab == FOREVER_ADDON_FIND) view_find(menu);
+    else if (menu->addon_tab == FOREVER_ADDON_ZIPS) view_zips(menu);
     else
         for (size_t i = 0; i < menu->addon_lists[list_of(menu->addon_tab)].count; i++)
         {
@@ -347,6 +408,7 @@ static void rebuild_view(struct forever_menu_state *menu, int first)
     if (menu->addon_scroll + ADDON_VISIBLE_ROWS > menu->addon_count)
         menu->addon_scroll = menu->addon_count > ADDON_VISIBLE_ROWS ?
             menu->addon_count - ADDON_VISIBLE_ROWS : 0;
+    settle_selection(menu);
     addon_selection_visible(menu);
 }
 
@@ -631,7 +693,9 @@ struct forever_menu_result forever_menu_addon_button(
         }
         return none();
     case FOREVER_ADDON_R3:
-        if (row && menu->addon_tab != FOREVER_ADDON_FIND)
+        if (row && row->usb)
+            copy_status(menu, "The launcher does not delete files on a USB drive.");
+        else if (row && menu->addon_tab != FOREVER_ADDON_FIND)
         {
             ask(menu, menu->addon_tab == FOREVER_ADDON_ZIPS ? FOREVER_MENU_COMMAND_ADDONS_DELETE_ZIP :
                       FOREVER_MENU_COMMAND_ADDONS_REMOVE, row);
@@ -703,8 +767,8 @@ void forever_menu_addon_snapshot(
         /* The selection is found again by its key: read it before the copy. */
         static struct forever_addon_row kept;
         const struct forever_addon_row *selected = selected_addon(menu);
-        size_t position = menu->addon_selected;
-        int on_wago = menu->addon_count && position == menu->addon_count;
+        size_t position = nothing_listed(menu) ? 0 : menu->addon_selected;
+        int on_wago = !nothing_listed(menu) && position == menu->addon_count;
         if (selected) kept = *selected;
         memcpy(rows, snapshot->rows, menu->addon_lists[tab].count * sizeof(rows[0]));
         if (tab == FOREVER_ADDON_FIND) sort_catalog(menu);
@@ -713,7 +777,11 @@ void forever_menu_addon_snapshot(
             position < menu->addon_count ? position : menu->addon_count ? menu->addon_count - 1 : 0;
         for (size_t i = 0; selected && i < menu->addon_count; i++)
             if (!strcmp(forever_menu_addon_row(menu, i)->key, kept.key)) { menu->addon_selected = i; break; }
-        if (!on_wago) addon_selection_visible(menu);
+        if (!on_wago)
+        {
+            settle_selection(menu);
+            addon_selection_visible(menu);
+        }
     }
     else
     {
@@ -1030,7 +1098,7 @@ struct forever_menu_result forever_menu_click_line(struct forever_menu_state *me
         {
             size_t selected = menu->addon_scroll +
                 (size_t)(line - FOREVER_MENU_LINE_ADDON_FIRST);
-            if (selected >= menu->addon_count) return none();
+            if (selected >= menu->addon_count || section_at(menu, selected)) return none();
             menu->addon_selected = selected;
             menu->status[0] = 0;
             return forever_menu_select(menu);
@@ -1173,9 +1241,12 @@ static void render_empty(const struct forever_menu_state *menu, struct text_writ
         else if (menu->addon_query[0] && menu->addon_count == 1)
             append(writer, "No addons match \"%s\"", query_tail(menu->addon_query, 48));
     }
-    else if (menu->addon_count) return;
     else if (menu->addon_tab == FOREVER_ADDON_ZIPS)
-        append(writer, "There are no ZIP files yet. Press Square after copying.");
+    {
+        if (notice[0]) append(writer, "%s", notice);
+        else if (nothing_listed(menu)) append(writer, "Press Square after copying or connecting the drive.");
+    }
+    else if (menu->addon_count) return;
     else if (menu->addon_tab == FOREVER_ADDON_UPDATES)
     {
         int checking;
@@ -1212,6 +1283,8 @@ static void render_addons(const struct forever_menu_state *menu, char *text, siz
         const struct forever_addon_row *row = forever_menu_addon_row(menu, index);
         if (find_special(row, "menu:search"))
             render_search(menu, &writer, index == menu->addon_selected);
+        else if (section_at(menu, index))
+            append(&writer, "= %s\t%s\n", row->name, row->status);
         else if (row)
         {
             char downloads[48];
@@ -1254,8 +1327,8 @@ static void render_addons(const struct forever_menu_state *menu, char *text, siz
     if (menu->addon_tab == FOREVER_ADDON_ZIPS)
     {
         if (!selected) append(&writer, " ---------------------------------------------\n");
-        append(&writer, " Copy addon ZIP files by FTP to\n"
-                        " /data/forever/prefix/drive_c/Forever/Addons/ZIP\n");
+        append(&writer, " Copy ZIPs by FTP to\t/data/forever/prefix/drive_c/Forever/Addons/ZIP\n"
+                        " Or to a USB drive\tMain folder, not a subfolder\n");
     }
     append(&writer, " \n ");
     if (menu->status[0]) append(&writer, "%s", menu->status);
@@ -1334,6 +1407,9 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
         int removing = menu->addon_confirmation == FOREVER_MENU_COMMAND_ADDONS_REMOVE;
         int zip = menu->addon_confirmation == FOREVER_MENU_COMMAND_ADDONS_INSTALL_ZIP;
         int file = menu->addon_confirmation == FOREVER_MENU_COMMAND_ADDONS_DELETE_ZIP;
+        const char *name = zip ? strchr(menu->addon_confirm.key, '|') + 1 : "";
+        /* "usb0:" cannot begin the name of a file in the PS5 folder. */
+        int usb = !strncmp(name, "usb", 3) && name[3] && name[4] == ':';
         char stays[96] = "Your settings for it stay.";
         if (menu->addon_confirm.modules == 1)
             snprintf(stays, sizeof(stays), "Its module is removed too. Your settings stay.");
@@ -1355,8 +1431,8 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
                  zip ? menu->addon_zip.version : "",
                  zip ? menu->addon_zip.note : file ? "Only the ZIP file is deleted. An installed addon stays." : stays,
                  /* Always as many lines, which are clicked by their number. */
-                 zip ? "File: " : file ? "This cannot be undone." : "Changes load the next time WoW starts, or type",
-                 zip ? strchr(menu->addon_confirm.key, '|') + 1 : "",
+                 usb ? "File on the USB drive: " : zip ? "File: " : file ? "This cannot be undone." : "Changes load the next time WoW starts, or type",
+                 usb ? name + 5 : name,
                  zip ? "Loads the next time WoW starts, or after /reload." : file ? "" : "/reload in WoW.",
                  mark(!menu->confirmation_selected),
                  mark(menu->confirmation_selected),

@@ -7,7 +7,7 @@
 #define FOREVER_MENU_STATUS_BYTES 256
 #define FOREVER_ADDON_ROWS 4096
 #define FOREVER_ADDON_INSTALLED_ROWS 1024
-#define FOREVER_ADDON_ZIP_ROWS 256
+#define FOREVER_ADDON_ZIP_ROWS 512 /* the PS5 folder and the USB drives */
 #define FOREVER_ADDON_VIEW_ROWS (FOREVER_ADDON_ROWS + 2)
 #define FOREVER_ADDON_KEY_BYTES 320 /* a ZIP's fingerprint and file name */
 #define FOREVER_ADDON_NAME_BYTES 96
@@ -156,6 +156,7 @@ struct forever_addon_row
     int checking; /* its update check has not answered yet */
     unsigned modules; /* installed parts that are removed with it; in Find all there are */
     int part;         /* Find: a module, shown under the addon that its key begins with */
+    int usb;          /* ZIP files: on a USB drive */
     char removal[20]; /* stands for the folders that Remove takes */
 };
 
@@ -250,6 +251,7 @@ struct forever_menu_state
     struct forever_addon_row addon_installed_rows[FOREVER_ADDON_INSTALLED_ROWS];
     struct forever_addon_row addon_catalog_rows[FOREVER_ADDON_ROWS];
     struct forever_addon_row addon_zip_rows[FOREVER_ADDON_ZIP_ROWS];
+    struct forever_addon_row addon_sections[2]; /* the headings of the ZIP files */
     struct forever_addon_row addon_search_row, addon_github_row;
     unsigned short addon_order[FOREVER_ADDON_ROWS]; /* the catalogue as sorted */
     unsigned short addon_view[FOREVER_ADDON_VIEW_ROWS]; /* the rows of this tab */

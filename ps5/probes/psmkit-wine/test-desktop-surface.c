@@ -649,6 +649,14 @@ static void test_menu_overlay(void)
         snprintf(snapshot.rows[0].updated, sizeof(snapshot.rows[0].updated), "2026-10-17");
         snapshot.rows[0].installable = 1;
         snapshot.rows[0].update_available = tab == FOREVER_ADDON_UPDATES;
+        if (tab == FOREVER_ADDON_ZIPS)
+        {
+            /* Longer than the room that there is, below the other heading. */
+            snapshot.count = 2;
+            snapshot.rows[1] = snapshot.rows[0];
+            snapshot.rows[1].usb = 1;
+            snprintf(snapshot.rows[1].key, sizeof(snapshot.rows[1].key), "usb0:fixture.zip");
+        }
         menu.addon_tab = snapshot.tab;
         forever_menu_addon_snapshot(&menu, &snapshot);
         if (tab == FOREVER_ADDON_FIND) menu.addon_selected = 1;

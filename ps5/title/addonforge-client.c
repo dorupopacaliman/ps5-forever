@@ -552,6 +552,9 @@ static int parse_row(enum forever_addon_tab tab, const char *begin, const char *
             snprintf(row->description, sizeof(row->description),
                      "Shows what is inside before anything is installed.");
         json_string(begin, end, "removal", row->removal, sizeof(row->removal));
+        row->usb = json_bool(begin, end, "usb");
+        if (row->usb) json_string(begin, end, "file", row->name, sizeof(row->name));
+        row->check_failed = json_bool(begin, end, "failed");
         row->installable = 1;
         return row->key[0] != 0;
     }

@@ -1735,4 +1735,115 @@ bool secure_widened_root(int root)
     std::size_t count = 0;
     return fchmod(root, 0711) == 0 && secure_owned_tree(root, 0, count);
 }
+
+namespace
+{
+constexpr std::size_t kMaxUsbArchives = 256;
+
+// ASCII controls and path characters aside, a name has to be valid UTF-8.
+bool usb_archive_name(const std::string &name)
+{
+    if (name.size() < 5 || name.size() > AW_USB_NAME_BYTES || name.front() == '.')
+        return false;
+    static constexpr char suffix[] = ".zip";
+    for (std::size_t index = 0; index < 4; ++index)
+    {
+        const char value = name[name.size() - 4 + index];
+        if ((value >= 'A' && value <= 'Z' ? value + ('a' - 'A') : value) != suffix[index])
+            return false;
+    }
+    for (std::size_t at = 0; at < name.size();)
+    {
+        const auto first = static_cast<unsigned char>(name[at]);
+        if (first < 0x20 || first == 0x7f || first == '/' || first == '\\' || first == ':')
+            return false;
+        const std::size_t length = first < 0x80 ? 1 : first >= 0xc2 && first < 0xe0 ? 2
+                                 : first >= 0xe0 && first < 0xf0 ? 3
+                                 : first >= 0xf0 && first < 0xf5 ? 4 : 0;
+        if (!length || at + length > name.size())
+            return false;
+        for (std::size_t index = 1; index < length; ++index)
+            if ((static_cast<unsigned char>(name[at + index]) & 0xc0) != 0x80)
+                return false;
+        const auto second = length > 1 ? static_cast<unsigned char>(name[at + 1]) : 0;
+        if ((first == 0xe0 && second < 0xa0) || (first == 0xed && second >= 0xa0) ||
+            (first == 0xf0 && second < 0x90) || (first == 0xf4 && second >= 0x90))
+            return false;
+        at += length;
+    }
+    return true;
+}
+
+int open_usb_root(const std::string &root, unsigned drive)
+{
+    if (drive >= AW_USB_DRIVES)
+        return -EINVAL;
+    errno = 0;
+    const int directory = open_directory_path(root + "/usb" + std::to_string(drive));
+    return directory >= 0 ? directory : errno ? -errno : -EINVAL;
+}
+
+void describe(const struct stat &info, UsbArchive &archive)
+{
+    archive.size = info.st_size > 0 ? static_cast<std::uint64_t>(info.st_size) : 0;
+    archive.modified = info.st_mtime > 0 ? static_cast<std::uint64_t>(info.st_mtime) : 0;
+}
+} // namespace
+
+int list_usb(const std::string &root, unsigned drive, const std::function<bool()> &cancelled,
+             std::vector<UsbArchive> &archives)
+{
+    const int opened = open_usb_root(root, drive);
+    if (opened == -ENOENT || opened == -ENXIO)
+        return 0;
+    if (opened < 0)
+        return opened;
+    std::unique_ptr<DIR, CloseDirectory> directory(fdopendir(opened));
+    if (!directory)
+    {
+        const int error = errno;
+        close(opened);
+        return -error;
+    }
+    while (archives.size() < kMaxUsbArchives)
+    {
+        if (cancelled())
+            return -ECANCELED;
+        errno = 0;
+        const auto *entry = readdir(directory.get());
+        if (!entry)
+            return -errno;
+        UsbArchive archive{drive, entry->d_name, 0, 0};
+        struct stat info{};
+        if (!usb_archive_name(archive.name) ||
+            fstatat(dirfd(directory.get()), archive.name.c_str(), &info, AT_SYMLINK_NOFOLLOW) != 0 ||
+            !S_ISREG(info.st_mode))
+            continue;
+        describe(info, archive);
+        archives.push_back(std::move(archive));
+    }
+    return 0;
+}
+
+int open_usb(const std::string &root, unsigned drive, const std::string &name, UsbArchive &archive)
+{
+    if (!usb_archive_name(name))
+        return -EINVAL;
+    const int opened = open_usb_root(root, drive);
+    if (opened < 0)
+        return opened;
+    Descriptor directory(opened);
+    Descriptor file(openat(directory.get(), name.c_str(),
+                           O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    struct stat info{};
+    if (file.get() < 0 || fstat(file.get(), &info) != 0)
+        return -errno;
+    if (!S_ISREG(info.st_mode))
+        return -EINVAL;
+    archive = {drive, name, 0, 0};
+    describe(info, archive);
+    if (archive.size > kMaxArchiveBytes)
+        return -EFBIG;
+    return file.release();
+}
 } // namespace forever::addon_worker

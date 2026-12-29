@@ -87,7 +87,7 @@ struct menu_layout_line
 {
     size_t begin, length;
     struct display_rect rect;
-    int separator, blank, selected;
+    int separator, blank, selected, section;
     unsigned rows;
 };
 static char menu_text[FOREVER_MENU_TEXT_BYTES];
@@ -339,6 +339,7 @@ static void layout_menu(void)
             .separator = menu_line_separator(at, length),
             .blank = menu_line_blank(at, length),
             .selected = length && at[0] == '>',
+            .section = length && at[0] == '=', /* the heading of a part of a list */
             .rows = 1,
         };
         if (!menu_line_count) content_height += MENU_TITLE_HEIGHT;
@@ -1187,7 +1188,11 @@ static void draw_menu(const struct display_rect *damage, uint32_t *image)
         const char *text = menu_text + line->begin;
         size_t length = line->length, value_length = 0;
         const char *value = NULL;
-        while (length && (*text == ' ' || *text == '>')) { text++; length--; }
+        while (length && (*text == ' ' || *text == '>' || (line->section && *text == '=')))
+        {
+            text++;
+            length--;
+        }
         const char *tab = memchr(text, '\t', length);
         if (tab)
         {
@@ -1197,7 +1202,8 @@ static void draw_menu(const struct display_rect *damage, uint32_t *image)
         }
         int bold = i == 0;
         uint32_t color = menu_line_contains(line, "Coming soon") ||
-                         menu_line_contains(line, "CurseForge only") ? MENU_MUTED : MENU_TEXT;
+                         menu_line_contains(line, "CurseForge only") || line->section ?
+            MENU_MUTED : MENU_TEXT;
         if (bold)
         {
             int baseline = line->rect.top +
@@ -1221,8 +1227,16 @@ static void draw_menu(const struct display_rect *damage, uint32_t *image)
             uint32_t value_color = menu_line_contains(line, "Coming soon") ||
                                    menu_line_contains(line, "CurseForge only") ?
                 MENU_MUTED : MENU_ACCENT;
+            if (line->section) value_color = MENU_MUTED;
             draw_menu_text(value, value_length, 0, bounds.left, baseline,
                            value_color, &menu_rect, damage, image);
+            /* The divider runs from the heading to its value. */
+            int y = (bounds.top + bounds.bottom) / 2;
+            if (line->section && y >= damage->top && y < damage->bottom)
+                for (int x = line->rect.left + 24 + menu_text_width(text, length, 0) + 16;
+                     x < bounds.left - (value_length ? 16 : 0); x++)
+                    if (x >= damage->left && x < damage->right)
+                        image[(size_t)y * DISPLAY_WIDTH + x] = MENU_BORDER;
         }
     }
     int footer_top = menu_rect.bottom - MENU_PANEL_PADDING - MENU_FOOTER_HEIGHT;

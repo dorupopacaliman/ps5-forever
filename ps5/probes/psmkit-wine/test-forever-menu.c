@@ -1494,6 +1494,69 @@ static void test_state_machine(void)
     /* Where the files go is written there too when there are some. */
     forever_menu_render(&menu, text, sizeof(text));
     assert(strstr(text, "/data/forever/prefix/drive_c/Forever/Addons/ZIP") && strstr(text, "My addon.zip\tInstalled"));
+    /* The PS5's files and those on a USB drive are listed apart. */
+    assert(strstr(text, "= PS5 folder\t\n> My addon.zip\tInstalled\n= USB drive\tNo ZIP files\n"));
+    assert(strstr(text, " Or to a USB drive\t"));
+    {
+        static struct forever_addon_snapshot both;
+        static struct forever_menu_state copy;
+        copy = menu;
+        both.tab = FOREVER_ADDON_ZIPS;
+        add_row(&both, "My addon.zip", "My addon.zip", "");
+        for (int i = 0; i < 3; i++)
+        {
+            char key[32], name[32];
+            snprintf(key, sizeof(key), "usb0:%d.zip", i);
+            snprintf(name, sizeof(name), "%d.zip", i);
+            add_row(&both, key, name, "")->usb = 1;
+        }
+        forever_menu_addon_snapshot(&copy, &both);
+        assert(copy.addon_count == 6 && copy.addon_selected == 1);
+        /* A heading is neither chosen nor clicked. */
+        forever_menu_move(&copy, 1);
+        assert(!strcmp(forever_menu_addon_row(&copy, copy.addon_selected)->key, "usb0:0.zip"));
+        assert(forever_menu_click_line(&copy, FOREVER_MENU_LINE_ADDON_FIRST).command == FOREVER_MENU_COMMAND_NONE);
+        assert(copy.addon_selected == 3);
+        forever_menu_move(&copy, 1);
+        forever_menu_move(&copy, 1);
+        assert(copy.addon_selected == 5 && copy.addon_scroll == 1);
+        forever_menu_move(&copy, 1);
+        assert(copy.addon_selected == copy.addon_count); /* the Wago key */
+        forever_menu_move(&copy, 1);
+        assert(copy.addon_selected == 1 && !copy.addon_scroll); /* with its heading */
+        forever_menu_move(&copy, -1);
+        assert(copy.addon_selected == copy.addon_count);
+        forever_menu_move(&copy, -1);
+        /* Nothing on the user's drive is ever deleted. */
+        assert(forever_menu_addon_button(&copy, FOREVER_ADDON_R3).command == FOREVER_MENU_COMMAND_NONE);
+        assert(copy.page == FOREVER_MENU_ADDON_PAGE && strstr(copy.status, "does not delete"));
+        result = forever_menu_select(&copy);
+        assert(result.command == FOREVER_MENU_COMMAND_ADDONS_INSPECT_ZIP && !strcmp(result.key, "usb0:2.zip"));
+        struct forever_addon_zip zip = {.supported = 1, .key = "f|usb0:2.zip", .title = "Two", .note = "New addon."};
+        forever_menu_addon_zip(&copy, &zip);
+        forever_menu_render(&copy, text, sizeof(text));
+        assert(strstr(text, " File on the USB drive: 2.zip\n"));
+        forever_menu_back(&copy);
+        /* Without the drive the selection goes back to a file that is there. */
+        both.count = 1;
+        forever_menu_addon_snapshot(&copy, &both);
+        assert(copy.addon_count == 3 && copy.addon_selected == 1 && !copy.addon_scroll);
+        both.count = 0;
+        forever_menu_addon_snapshot(&copy, &both);
+        assert(copy.addon_selected == copy.addon_count);
+        forever_menu_render(&copy, text, sizeof(text));
+        assert(strstr(text, "= PS5 folder\tNo ZIP files\n= USB drive\tNo ZIP files\n"));
+        add_row(&both, "usb:", "USB drive", "")->usb = 1;
+        both.rows[0].check_failed = 1;
+        forever_menu_addon_snapshot(&copy, &both);
+        assert(copy.addon_count == 2);
+        forever_menu_render(&copy, text, sizeof(text));
+        assert(strstr(text, "= USB drive\tCould not be read\n"));
+        both.rows[0] = snapshot.rows[0];
+        both.count = 4;
+        forever_menu_addon_snapshot(&copy, &both);
+        assert(copy.addon_selected == 1);
+    }
     /* R3 deletes the file, after a question of its own. */
     assert(forever_menu_addon_button(&menu, FOREVER_ADDON_R3).command == FOREVER_MENU_COMMAND_NONE);
     forever_menu_render(&menu, text, sizeof(text));

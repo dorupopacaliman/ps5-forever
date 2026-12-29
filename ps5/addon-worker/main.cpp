@@ -39,8 +39,12 @@ constexpr std::size_t kReplyBytes = AW_REPLY_BYTES;
 std::array<char, kTokenBytes> token{};
 std::string root_path = kNativeRoot;
 std::string wow_root_path = kNativeWowRoot;
+std::string usb_root_path = AW_USB_ROOT;
 std::atomic<bool> stopping{false};
 std::atomic<unsigned> active_connections{0};
+std::atomic<unsigned> usb_connections{0}; // of those; a drive may not answer
+constexpr unsigned kMaxUsbConnections = 4;
+constexpr std::uint64_t kUsbStopMs = 2000;
 pthread_mutex_t job_lock = PTHREAD_MUTEX_INITIALIZER;
 constexpr unsigned kMaxConnections = 16;
 constexpr std::uint64_t kHandshakeMs = 5000;
@@ -626,6 +630,100 @@ bool handle_activate(int client, const Request &request)
     return cleanup.keep;
 }
 
+struct UsbLease
+{
+    bool granted = usb_connections.fetch_add(1) < kMaxUsbConnections;
+    ~UsbLease() { usb_connections.fetch_sub(1); }
+};
+
+bool handle_usb_list(int client)
+{
+    const auto cancelled = [client] { return cancellation_pending(client) || lease_revoked_now(); };
+    int result = 0;
+    for (unsigned drive = 0; drive < AW_USB_DRIVES; ++drive)
+    {
+        std::vector<UsbArchive> archives;
+        const int listed = list_usb(usb_root_path, drive, cancelled, archives);
+        if (listed == -ECANCELED)
+            return false;
+        if (listed < 0 || !archives.empty())
+            log_line("usb%u: result=%d archives=%zu", drive, listed, archives.size());
+        if (listed < 0)
+            result = listed;
+        for (const auto &archive : archives)
+        {
+            ExtractTimes where{};
+            where.files = archive.drive;
+            if (!send_reply(client, Phase::progress, 0, archive.size, archive.modified, &where,
+                            nullptr, archive.name))
+                return false;
+        }
+    }
+    return send_reply(client, Phase::complete, result);
+}
+
+bool handle_usb_read(int client, const Request &request)
+{
+    if (request.limit >= AW_USB_DRIVES || !request.expected_size ||
+        request.expected_size > AW_USB_NAME_BYTES)
+        return send_reply(client, Phase::complete, -EINVAL);
+    std::string name(static_cast<std::size_t>(request.expected_size), 0);
+    if (!transfer(client, name.data(), name.size(), false))
+        return false;
+    UsbArchive archive{};
+    const int file = open_usb(usb_root_path, static_cast<unsigned>(request.limit), name, archive);
+    if (file < 0)
+    {
+        log_line("usb%u: open result=%d", static_cast<unsigned>(request.limit), file);
+        return send_reply(client, Phase::complete, file);
+    }
+    struct Close
+    {
+        int descriptor;
+        ~Close() { close(descriptor); }
+    } closing{file};
+    auto buffer = std::unique_ptr<std::array<unsigned char, kChunkBytes>>(
+        new (std::nothrow) std::array<unsigned char, kChunkBytes>);
+    if (!buffer)
+        return send_reply(client, Phase::complete, -ENOMEM);
+    if (!send_reply(client, Phase::ready, 0, archive.size, archive.modified))
+        return false;
+    // The core also waits for the disk between two reads.
+    const auto deadline = monotonic_ms() + kOperationMs;
+    for (;;)
+    {
+        std::array<unsigned char, 12> frame{};
+        if (!transfer(client, frame.data(), frame.size(), false, deadline))
+            return false;
+        const auto offset = get_u64(frame.data());
+        const auto length = get_u32(frame.data() + 8);
+        if (!length)
+            return true;
+        int result = length > buffer->size() || offset > kMaxArchiveBytes ? -EINVAL : 0;
+        std::size_t done = 0;
+        while (!result && done < length)
+        {
+            const auto count = pread(file, buffer->data() + done, length - done,
+                                     static_cast<off_t>(offset + done));
+            if (count < 0 && errno == EINTR)
+                continue;
+            if (count < 0)
+                result = -errno;
+            if (count <= 0)
+                break;
+            done += static_cast<std::size_t>(count);
+        }
+        if (result)
+            log_line("usb%u: read result=%d", archive.drive, result);
+        unsigned char header[4];
+        put_u32(header, static_cast<std::uint32_t>(result ? result : static_cast<int>(done)));
+        const auto until = std::min(deadline, monotonic_ms() + kFrameMs);
+        if (!transfer(client, header, sizeof(header), true, until) || result ||
+            !transfer(client, buffer->data(), done, true, until))
+            return false;
+    }
+}
+
 void *serve_client(void *opaque)
 {
     std::unique_ptr<ConnectionLease> lease(static_cast<ConnectionLease *>(opaque));
@@ -669,6 +767,13 @@ void *serve_client(void *opaque)
     {
         ok = send_reply(client, Phase::complete, 0);
         stopping = true;
+    }
+    else if (request.command == Command::usb_list || request.command == Command::usb_read)
+    {
+        UsbLease usb;
+        ok = !usb.granted ? send_reply(client, Phase::complete, -EBUSY) :
+             request.command == Command::usb_list ? handle_usb_list(client) :
+             handle_usb_read(client, request);
     }
     else
     {
@@ -729,6 +834,9 @@ int main()
     if (const char *configured = std::getenv("FOREVER_ADDON_WORKER_WOW_ROOT");
         configured && configured[0] == '/')
         wow_root_path = configured;
+    if (const char *configured = std::getenv("FOREVER_ADDON_WORKER_USB_ROOT");
+        configured && configured[0] == '/')
+        usb_root_path = configured;
 #endif
     if (!read_startup_token() || !make_root())
     {
@@ -824,8 +932,14 @@ int main()
     }
     // Let owned STORE/EXTRACT handlers observe stop and clean their sessions.
     // Other partial frames also stop reading; sends retain their bounded budget.
-    while (active_connections.load() != 0)
+    // A USB reader owns nothing, and the drive may have stopped answering.
+    const auto usb_deadline = monotonic_ms() + kUsbStopMs;
+    for (;;)
     {
+        const auto usb = usb_connections.load();
+        const auto active = active_connections.load();
+        if (!active || (active <= usb && monotonic_ms() >= usb_deadline))
+            break;
         timespec pause{0, 10000000};
         nanosleep(&pause, nullptr);
     }

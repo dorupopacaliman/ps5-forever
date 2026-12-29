@@ -142,10 +142,11 @@ Forever. Addons that are only on CurseForge can't be installed from Find; use a
 ZIP file.
 
 **ZIP files:** copy addon ZIPs by FTP to
-`/data/forever/prefix/drive_c/Forever/Addons/ZIP`, open the **ZIP files** tab and
+`/data/forever/prefix/drive_c/Forever/Addons/ZIP`, or put them on a USB drive (FAT32
+or exFAT), not inside a folder. Open the **ZIP files** tab, which lists both, and
 press Cross. You see the addon, its version and what it replaces before anything
 is installed. A ZIP whose addon is installed says **Installed**; **R3** deletes the
-ZIP file, not the addon. Files that don't belong in an addon and addons for another WoW
+ZIP file, not the addon. Files on a USB drive are only read, never changed. Files that don't belong in an addon and addons for another WoW
 version are refused. The ZIP stays where it is. An addon with a known source
 gets updates like any other; otherwise copy a newer ZIP.
 

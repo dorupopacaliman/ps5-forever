@@ -42,6 +42,8 @@ enum class Command : std::uint32_t
     clean_all = AW_COMMAND_CLEAN_ALL,
     quit = AW_COMMAND_QUIT,
     activate = AW_COMMAND_ACTIVATE,
+    usb_list = AW_COMMAND_USB_LIST,
+    usb_read = AW_COMMAND_USB_READ,
 };
 
 enum class Phase : std::uint32_t
@@ -124,6 +126,20 @@ bool clean_all_sessions(const std::string &root, const std::string &wow_root,
 // its owned files and folders private; false when any entry is not a plain
 // file or folder this worker owns.
 bool secure_widened_root(int root);
+struct UsbArchive
+{
+    unsigned drive;
+    std::string name;
+    std::uint64_t size;
+    std::uint64_t modified;
+};
+
+// The ZIP files in the top folder of a USB drive, which is only ever read.
+// Returns 0 or -errno; a drive that is not there is no error.
+int list_usb(const std::string &root, unsigned drive, const std::function<bool()> &cancelled,
+             std::vector<UsbArchive> &archives);
+// Returns a descriptor or -errno.
+int open_usb(const std::string &root, unsigned drive, const std::string &name, UsbArchive &archive);
 std::string digest_hex(const Digest &digest);
 bool parse_digest_hex(const std::string &text, Digest &digest);
 }

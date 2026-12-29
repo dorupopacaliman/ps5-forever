@@ -671,7 +671,7 @@ index 880e4f0..8e068de 100644
          server.join().unwrap();
          let message = error.to_string();
 diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
-index a52d6e6..7c49235 100644
+index a52d6e6..7ad0700 100644
 --- a/src-tauri/src/lib.rs
 +++ b/src-tauri/src/lib.rs
 @@ -6,24 +6,27 @@ mod flavor;
@@ -1047,8 +1047,7 @@ index a52d6e6..7c49235 100644
          prerelease: st.allow_prerelease,
 -        flavor,
 +        flavor: view.flavor,
-     };
--    match sources::resolve(&app.client, &src, opts).await {
++    };
 +    let result = app.resolved.resolve(&app.client, &app.release_index, &src, opts, purpose).await;
 +    if let Err(error) = &result { loge!("check {}: {error}", pkg.key); }
 +    apply_remote(pkg, result, tag_prefix.is_some() || asset_pattern.is_some());
@@ -1116,7 +1115,8 @@ index a52d6e6..7c49235 100644
 +fn another_addon(pkg: &Package, r: &sources::Remote) -> bool {
 +    let plain = |text: &str| -> String {
 +        text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
-+    };
+     };
+-    match sources::resolve(&app.client, &src, opts).await {
 +    let part = plain(sources::split_tag(&r.version).0);
 +    if part.is_empty() || matches!(part.as_str(), "release" | "releases" | "version" | "ver" | "addon"
 +        | "addons" | "build" | "stable" | "beta" | "alpha" | "live" | "wow" | "forever" | "retail"
@@ -1414,7 +1414,7 @@ index a52d6e6..7c49235 100644
 +enum Origin {
 +    Url { url: String, filename: String },
 +    /// The user's own ZIP file and the fingerprint that was confirmed.
-+    File { path: PathBuf, fingerprint: String },
++    File { source: zip_import::Source, fingerprint: String },
 +}
 +
 +fn existing_spelling(addons: &Path, name: &str) -> Option<String> {
@@ -1432,7 +1432,7 @@ index a52d6e6..7c49235 100644
 +) -> Result<(T, InstallTiming), String> {
 +    let addons = addons_dir(install);
 +    // `digest`: of the copy that is unpacked. Only the native worker can read its own.
-+    let confirmed = |file: PathBuf, digest: Option<[u8; 32]>| {
++    let confirmed = |file: zip_import::Source, digest: Option<[u8; 32]>| {
 +        let wanted = match &origin { Origin::File { fingerprint, .. } => Some(fingerprint.clone()), _ => None };
 +        async move {
 +            let Some(wanted) = wanted else { return Ok(()) };
@@ -1480,10 +1480,10 @@ index a52d6e6..7c49235 100644
 +        let mut staged = match &origin {
 +            Origin::Url { url, .. } => native_worker::download(
 +                token, &app.download_client, url, app.progress.clone()).await,
-+            Origin::File { path, .. } => native_worker::store_file(
-+                token, path.clone(), app.progress.clone()).await,
++            Origin::File { source, .. } => native_worker::store_file(
++                token, source.clone(), app.progress.clone()).await,
 +        }.map_err(failed("native archive"))?;
-+        if let Origin::File { path, .. } = &origin { confirmed(path.clone(), Some(staged.digest)).await?; }
++        if let Origin::File { source, .. } = &origin { confirmed(source.clone(), Some(staged.digest)).await?; }
          let download_ms = staged.timing.download_ms;
          let extracted = native_worker::extract(&mut staged, app.progress.clone())
              .await
@@ -1527,7 +1527,7 @@ index a52d6e6..7c49235 100644
          let mut placed = plan.result;
          placed.broker_move_ms = move_ms as u128;
          logi!(
-@@ -956,75 +1276,207 @@ async fn install_from(
+@@ -956,75 +1276,208 @@ async fn install_from(
              staged.timing.sync_ms,
              placed.broker_move_ms,
          );
@@ -1574,11 +1574,12 @@ index a52d6e6..7c49235 100644
 +            .await
 +            .map_err(failed("download"))?,
 +            // Placing deletes its archive, so it gets a copy.
-+            Origin::File { path, .. } => {
++            Origin::File { source, .. } => {
 +                std::fs::create_dir_all(&tmp).map_err(err)?;
 +                let copy = tmp.join(format!("local-{}.zip", state::now_secs()));
-+                std::fs::copy(path, &copy).map_err(err)?;
-+                confirmed(copy.clone(), None).await?;
++                let mut file = source.open(None).map_err(err)?.file;
++                std::io::copy(&mut file, &mut std::fs::File::create(&copy).map_err(err)?).map_err(err)?;
++                confirmed(zip_import::Source::Local(copy.clone()), None).await?;
 +                copy
 +            }
 +        };
@@ -1776,7 +1777,7 @@ index a52d6e6..7c49235 100644
          .into_iter()
          .find(|p| p.key == key)
          .ok_or_else(|| "Addon not found on disk any more".to_string())?;
-@@ -1032,8 +1484,10 @@ async fn update_package_impl(
+@@ -1032,8 +1485,10 @@ async fn update_package_impl(
          .source
          .clone()
          .ok_or_else(|| "This addon has no update source".to_string())?;
@@ -1789,7 +1790,7 @@ index a52d6e6..7c49235 100644
      install_from(
          app,
          &key,
-@@ -1041,7 +1495,7 @@ async fn update_package_impl(
+@@ -1041,7 +1496,7 @@ async fn update_package_impl(
          hint.as_deref(),
          tag_prefix.as_deref(),
          asset_pattern.as_deref(),
@@ -1798,19 +1799,19 @@ index a52d6e6..7c49235 100644
      )
      .await?;
      refreshed(app, &key).await
-@@ -1070,25 +1524,18 @@ struct CatalogRow {
+@@ -1070,25 +1525,18 @@ struct CatalogRow {
  
  async fn catalog_list_impl(app: &App, refresh: Option<bool>) -> Result<Vec<CatalogRow>, String> {
      if refresh.unwrap_or(false) {
 -        *app.catalog.lock().await = None;
 -        *app.stats.lock().await = None;
--    }
++        catalog_refresh_impl(app, true).await?;
+     }
 -    let cat = catalog_cached_refresh(app, refresh.unwrap_or(false)).await;
 -    let selected = current_flavor(app).await?;
 -    if cat.flavor != selected.id() {
 -        return Ok(Vec::new());
-+        catalog_refresh_impl(app, true).await?;
-     }
+-    }
 -    let stats = if selected == flavor::Flavor::Forever { stats_cached(app).await } else { Stats::default() };
 -    let installed_keys: Vec<String> = match scan_packages(app).await {
 -        Ok(p) => p.into_iter().map(|p| p.key).collect(),
@@ -1832,7 +1833,7 @@ index a52d6e6..7c49235 100644
              CatalogRow {
                  installed: installed_keys.contains(&key),
                  key,
-@@ -1096,12 +1543,33 @@ async fn catalog_list_impl(app: &App, refresh: Option<bool>) -> Result<Vec<Catal
+@@ -1096,12 +1544,33 @@ async fn catalog_list_impl(app: &App, refresh: Option<bool>) -> Result<Vec<Catal
                  updated_at: st.and_then(|s| s.updated_at.clone())
                      .or_else(|| e.catalog_updated_at.clone()),
                  stat_source: st.map(|s| s.source.clone()).filter(|s| !s.is_empty()),
@@ -1867,7 +1868,7 @@ index a52d6e6..7c49235 100644
  #[cfg(feature = "gui")]
  #[tauri::command]
  async fn catalog_list(
-@@ -1135,20 +1603,14 @@ struct BundleView {
+@@ -1135,20 +1604,14 @@ struct BundleView {
  #[cfg(feature = "gui")]
  #[tauri::command]
  async fn catalog_featured(app: State<'_, Shared>) -> Result<Vec<catalog::Featured>, String> {
@@ -1893,7 +1894,7 @@ index a52d6e6..7c49235 100644
      Ok(cat
          .bundles
          .iter()
-@@ -1270,7 +1732,7 @@ async fn addon_details(app: State<'_, Shared>, id: String) -> Result<icons::Deta
+@@ -1270,7 +1733,7 @@ async fn addon_details(app: State<'_, Shared>, id: String) -> Result<icons::Deta
  async fn install_catalog_impl(
      app: &App,
      id: String,
@@ -1902,7 +1903,7 @@ index a52d6e6..7c49235 100644
  ) -> Result<Package, String> {
      let cat = catalog_cached(app).await;
      if cat.flavor != current_flavor(app).await?.id() {
-@@ -1282,6 +1744,10 @@ async fn install_catalog_impl(
+@@ -1282,6 +1745,10 @@ async fn install_catalog_impl(
          .find(|e| e.id == id)
          .cloned()
          .ok_or_else(|| "Not in the catalogue".to_string())?;
@@ -1913,7 +1914,7 @@ index a52d6e6..7c49235 100644
      let st = app.state.lock().await.clone();
      let has_wago = st.has_wago_key();
      let src = pick_source(Some(&e), &AddonFolder::default(), has_wago, None)
-@@ -1297,12 +1763,48 @@ async fn install_catalog_impl(
+@@ -1297,12 +1764,48 @@ async fn install_catalog_impl(
          e.asset_hint.as_deref(),
          e.release_tag_prefix.as_deref(),
          e.asset_name_pattern.as_deref(),
@@ -1963,7 +1964,7 @@ index a52d6e6..7c49235 100644
  #[cfg(feature = "gui")]
  #[tauri::command]
  async fn install_catalog(
-@@ -1320,7 +1822,7 @@ async fn install_source(
+@@ -1320,7 +1823,7 @@ async fn install_source(
      app: State<'_, Shared>,
      source: Source,
      key: Option<String>,
@@ -1972,7 +1973,7 @@ index a52d6e6..7c49235 100644
  ) -> Result<Package, String> {
      let key = key.unwrap_or_else(|| format!("{}:{}", source.kind(), source.id()));
      install_from(
-@@ -1330,7 +1832,7 @@ async fn install_source(
+@@ -1330,7 +1833,7 @@ async fn install_source(
          None,
          None,
          None,
@@ -1981,7 +1982,7 @@ index a52d6e6..7c49235 100644
      )
      .await?;
      refreshed(&app, &key).await
-@@ -1345,33 +1847,23 @@ async fn install_github(
+@@ -1345,33 +1848,23 @@ async fn install_github(
  ) -> Result<Package, String> {
      let repo = sources::parse_github_repo(&repo)
          .ok_or_else(|| "Enter a GitHub repo as owner/name or paste its URL".to_string())?;
@@ -2025,7 +2026,7 @@ index a52d6e6..7c49235 100644
      let (gone, trash, _) = tokio::task::spawn_blocking(
          move || install::stage_remove_folders(&addons, &pkg.folders))
          .await
-@@ -1382,17 +1874,164 @@ async fn remove_package_impl(app: &App, key: String) -> Result<Vec<String>, Stri
+@@ -1382,17 +1875,164 @@ async fn remove_package_impl(app: &App, key: String) -> Result<Vec<String>, Stri
      }
      let mut st = app.state.lock().await;
      st.installed.remove(&key);
@@ -2041,7 +2042,7 @@ index a52d6e6..7c49235 100644
 +/// What installing a ZIP file would do to what is installed.
 +struct ZipPlan {
 +    contents: zip_import::Contents,
-+    path: PathBuf,
++    source: zip_import::Source,
 +    flavor: flavor::Flavor,
 +    install: String,
 +    /// Installed packages that share folders with it, and whether all of theirs.
@@ -2051,9 +2052,9 @@ index a52d6e6..7c49235 100644
 +async fn zip_plan(app: &App, name: &str) -> Result<ZipPlan, String> {
 +    let install = current_install(app).await?;
 +    let view = view(app, false).await?;
-+    let path = zip_import::path(&zip_import::dir(), name).map_err(err)?;
-+    let (file, flavor) = (path.clone(), view.flavor);
-+    let contents = tokio::task::spawn_blocking(move || zip_import::inspect(&file, flavor))
++    let source = zip_import::Source::find(app.native_worker_token.as_deref(), name).map_err(err)?;
++    let (file, shown, flavor) = (source.clone(), name.to_string(), view.flavor);
++    let contents = tokio::task::spawn_blocking(move || zip_import::inspect(&file, &shown, flavor))
 +        .await.map_err(err)?.map_err(|error| {
 +            loge!("inspect ZIP {name}: {error:#}");
 +            error.to_string()
@@ -2069,7 +2070,7 @@ index a52d6e6..7c49235 100644
 +        let all = shared == package.folders.len();
 +        (shared > 0).then_some((package, all))
 +    }).collect();
-+    Ok(ZipPlan { contents, path, flavor, install, touches })
++    Ok(ZipPlan { contents, source, flavor, install, touches })
 +}
 +
 +impl ZipPlan {
@@ -2171,7 +2172,7 @@ index a52d6e6..7c49235 100644
 +        return Err(zip_note(&plan));
 +    }
 +    let title = plan.contents.main().map(|m| m.title.clone()).unwrap_or_else(|| name.to_string());
-+    let origin = Origin::File { path: plan.path.clone(), fingerprint: plan.contents.fingerprint.clone() };
++    let origin = Origin::File { source: plan.source.clone(), fingerprint: plan.contents.fingerprint.clone() };
 +    let record = async {
 +        let mut st = app.state.lock().await;
 +        record_zip(&mut st, &plan.contents);
@@ -2191,7 +2192,7 @@ index a52d6e6..7c49235 100644
  }
  
  #[cfg(feature = "gui")]
-@@ -1721,8 +2360,14 @@ fn make_app_with_worker_token(native_worker_token: Option<String>) -> Shared {
+@@ -1721,8 +2361,14 @@ fn make_app_with_worker_token(native_worker_token: Option<String>) -> Shared {
          state: Mutex::new(st),
          wago_valid: Mutex::new(None),
          catalog: Mutex::new(None),
@@ -2207,7 +2208,7 @@ index a52d6e6..7c49235 100644
          progress: Arc::new(std::sync::Mutex::new(String::new())),
          operations: operations.clone(),
          last_install_timing: Mutex::new(None),
-@@ -1758,45 +2403,126 @@ fn string_arg(args: &Value, name: &str) -> Result<String, String> {
+@@ -1758,45 +2404,126 @@ fn string_arg(args: &Value, name: &str) -> Result<String, String> {
          .ok_or_else(|| format!("missing string argument: {name}"))
  }
  
@@ -2295,12 +2296,12 @@ index a52d6e6..7c49235 100644
 +    for package in packages.into_iter().filter(|p| p.update_available && !p.pinned) {
 +        let result = update_package_impl(&app, package.key, Some(false)).await;
 +        batch.add(package.name, result);
-     }
--    Ok(updated)
++    }
 +    if unchecked && batch.done.is_empty() && batch.failed.is_empty() {
 +        return Ok(serde_json::json!({
 +            "message": "No updates found, but some addons could not be checked.", "packages": []}));
-+    }
+     }
+-    Ok(updated)
 +    batch.finish("Updated")
  }
  
@@ -2362,7 +2363,7 @@ index a52d6e6..7c49235 100644
  }
  
  async fn catalog_view(app: &App, rows: Value, unavailable_notice: &str) -> Result<Value, String> {
-@@ -1812,9 +2538,13 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
+@@ -1812,9 +2539,13 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
          return Ok(serde_json::json!({"message": message}));
      }
      let _pending = OperationGuard::new(app.operations.clone());
@@ -2378,7 +2379,7 @@ index a52d6e6..7c49235 100644
      }
      if request.command == "shutdown" {
          app.shutting_down.store(true, Ordering::Release);
-@@ -1831,53 +2561,72 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
+@@ -1831,53 +2562,77 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
              let path = string_arg(args, "path")?;
              serde_json::to_value(set_install_path_impl(&app, path).await?).map_err(err)
          }
@@ -2403,11 +2404,16 @@ index a52d6e6..7c49235 100644
 +            let dir = zip_import::dir();
 +            // Without a WoW the files are still listed.
 +            let view = view(&app, false).await.ok();
++            let worker = app.native_worker_token.clone();
 +            let rows = tokio::task::spawn_blocking(move || {
 +                let mut rows = zip_import::list(&dir);
++                let mut usb = worker.map(|worker| zip_import::list_usb(&worker)).unwrap_or_default();
 +                if let Some(view) = view {
-+                    zip_import::compare(&dir, &mut rows, view.flavor, &view.folders, std::time::Duration::from_secs(2));
++                    for part in [&mut rows, &mut usb] {
++                        zip_import::compare(part, view.flavor, &view.folders, std::time::Duration::from_secs(2));
++                    }
 +                }
++                rows.append(&mut usb);
 +                rows
 +            }).await.map_err(err)?;
 +            serde_json::to_value(rows).map_err(err)
@@ -2481,7 +2487,7 @@ index a52d6e6..7c49235 100644
          }
          "update_package" => {
              let key = string_arg(args, "key")?;
-@@ -2187,7 +2936,7 @@ async fn selftest_inner(app: Shared, product_dir: String) -> Result<(), String>
+@@ -2187,7 +2942,7 @@ async fn selftest_inner(app: Shared, product_dir: String) -> Result<(), String>
      ));
  
      let started = std::time::Instant::now();
@@ -2490,7 +2496,7 @@ index a52d6e6..7c49235 100644
      selftest_line(format!(
          "remove folders={} broker_write_ms={}",
          removed.len(),
-@@ -2214,7 +2963,7 @@ async fn selftest(product_dir: String) -> Result<(), String> {
+@@ -2214,7 +2969,7 @@ async fn selftest(product_dir: String) -> Result<(), String> {
      selftest_line(format!("start product={product_dir}"));
      let result = selftest_inner(app.clone(), product_dir).await;
      if result.is_err() && app.state.lock().await.installed.contains_key(TEST_KEY) {
@@ -2499,7 +2505,7 @@ index a52d6e6..7c49235 100644
              Ok(removed) => selftest_line(format!("cleanup removed folders={}", removed.len())),
              Err(error) => selftest_line(format!("cleanup failed error={error}")),
          }
-@@ -2314,14 +3063,11 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -2314,14 +3069,11 @@ pub fn cli(args: &[String]) -> i32 {
              }
              "scan" => Ok(serde_json::to_value(scan_packages(&app).await?).unwrap()),
              "check" => {
@@ -2516,7 +2522,7 @@ index a52d6e6..7c49235 100644
              }
              "resolve" => {
                  let cat = catalog_cached(&app).await;
-@@ -2386,9 +3132,8 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -2386,9 +3138,8 @@ pub fn cli(args: &[String]) -> i32 {
                  let src = pkg.source.clone().ok_or("package has no source")?;
                  let cat = catalog_cached(&app).await;
                  let (hint, tag_prefix, asset_pattern, _) = entry_hint(&cat, &pkg);
@@ -2528,7 +2534,7 @@ index a52d6e6..7c49235 100644
                  Ok(serde_json::to_value(rec).unwrap())
              }
              "install" => {
-@@ -2397,18 +3142,16 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -2397,18 +3148,16 @@ pub fn cli(args: &[String]) -> i32 {
                  let e = cat.addons.iter().find(|e| &e.id == id).cloned().ok_or("not in catalogue")?;
                  let has_wago = app.state.lock().await.has_wago_key();
                  let src = pick_source(Some(&e), &AddonFolder::default(), has_wago, None).ok_or("no source")?;
@@ -2551,7 +2557,7 @@ index a52d6e6..7c49235 100644
                  Ok(serde_json::to_value(rec).unwrap())
              }
              "remove" => {
-@@ -2457,8 +3200,8 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -2457,8 +3206,8 @@ pub fn cli(args: &[String]) -> i32 {
              "selfupdate" => {
                  let url = args.get(1).cloned().or_else(|| std::env::var("ADDONFORGE_UPDATE_URL").ok());
                  let r = selfupdate::check(&app.client, url.as_deref()).await;
@@ -2561,7 +2567,7 @@ index a52d6e6..7c49235 100644
                  if !r.available && !force {
                      return Err("already up to date (use --force to test)".into());
                  }
-@@ -2597,7 +3340,7 @@ mod tests {
+@@ -2597,7 +3346,7 @@ mod tests {
          state.save().unwrap();
          let app = make_app_with_worker_token(Some("native-worker-token".into()));
          prime_catalog_cache();
@@ -2570,7 +2576,7 @@ index a52d6e6..7c49235 100644
          let removed = dispatch_headless(app.clone(), HeadlessRequest {
              command: "remove_package".into(), args: serde_json::json!({"key": "github:local/fixture"}),
          }).await.unwrap();
-@@ -2612,7 +3355,7 @@ mod tests {
+@@ -2612,7 +3361,7 @@ mod tests {
          assert!(!addons.join("Fixture").exists());
          drop(app);
          let local = make_app();
@@ -2579,7 +2585,7 @@ index a52d6e6..7c49235 100644
          tokio::time::sleep(std::time::Duration::from_millis(150)).await;
          assert!(install::pending_trash(&addons).is_empty());
          std::fs::create_dir_all(addons.join("Fixture")).unwrap();
-@@ -2663,7 +3406,7 @@ mod tests {
+@@ -2663,7 +3412,7 @@ mod tests {
          std::env::set_var("ADDONFORGE_STATE_DIR", root.join("state"));
          let app = make_app();
          prime_catalog_cache();
@@ -2588,7 +2594,7 @@ index a52d6e6..7c49235 100644
          let clients = [
              ("_retail_", "wow", 12, 1, 5, "Mainline"),
              ("_classic_era_", "wow_classic_era", 1, 15, 9, "Classic"),
-@@ -2745,7 +3488,7 @@ mod tests {
+@@ -2745,7 +3494,7 @@ mod tests {
          std::env::set_var("ADDONFORGE_STATE_DIR", root.join("state"));
          let app = make_app();
          prime_catalog_cache();
@@ -2597,7 +2603,7 @@ index a52d6e6..7c49235 100644
          let channels = [
              ("_retail_", "wow", 12, 1, 5), ("_classic_era_", "wow_classic_era", 1, 15, 9),
              ("_anniversary_", "wow_anniversary", 2, 5, 6), ("_classic_", "wow_classic", 5, 5, 4),
-@@ -2788,7 +3531,11 @@ mod tests {
+@@ -2788,7 +3537,11 @@ mod tests {
          let retail = root.join("World of Warcraft/_retail_");
          set_install_path_impl(&app, retail.to_string_lossy().into()).await.unwrap();
          assert_eq!(scan_packages(&app).await.unwrap()[0].installed_version.as_deref(), Some("2"));
@@ -2610,7 +2616,7 @@ index a52d6e6..7c49235 100644
          assert!(!retail.join("Interface/AddOns/Fixture").exists());
          for (folder, _, _, _, _) in &channels[1..] {
              assert!(root.join("World of Warcraft").join(folder).join("Interface/AddOns/Fixture/Fixture.toc").is_file());
-@@ -2801,7 +3548,7 @@ mod tests {
+@@ -2801,7 +3554,7 @@ mod tests {
          // Even a persisted unsupported selection cannot reach source resolution.
          app.state.lock().await.select_install(unknown.to_string_lossy().into());
          assert_eq!(install_from(&app, "github:x/y", &Source::Github("x/y".into()),
@@ -2619,7 +2625,7 @@ index a52d6e6..7c49235 100644
          assert!(!unknown.join("Interface").exists());
          std::fs::remove_dir_all(root).unwrap();
          std::env::remove_var("ADDONFORGE_STATE_DIR");
-@@ -3032,6 +3779,108 @@ mod tests {
+@@ -3032,6 +3785,108 @@ mod tests {
          assert_eq!(packages.iter().find(|p| p.catalog_id.as_deref() == Some(&recorder.id)).unwrap().folders, ["Polestar_Recorder"]);
      }
  
@@ -2728,7 +2734,7 @@ index a52d6e6..7c49235 100644
      #[test]
      fn missing_dependencies_are_reported_and_matched_to_catalogue() {
          let st = AppState::default();
-@@ -3050,6 +3899,14 @@ mod tests {
+@@ -3050,6 +3905,14 @@ mod tests {
          assert_eq!(deps, vec!["Titan", "!BugGrabber"]);
          assert_eq!(tr.missing_deps[0].catalog_id.as_deref(), Some("titan"));
          assert!(tr.missing_deps[1].catalog_id.is_none());
@@ -2743,7 +2749,7 @@ index a52d6e6..7c49235 100644
      }
  
      #[test]
-@@ -3111,12 +3968,13 @@ mod tests {
+@@ -3111,12 +3974,13 @@ mod tests {
              let mut st = app.state.blocking_lock();
              st.install_path = Some(product.to_string_lossy().to_string());
          }
@@ -2760,7 +2766,7 @@ index a52d6e6..7c49235 100644
          );
  
          let zip_path = root.join("fixture.zip");
-@@ -3150,7 +4008,7 @@ mod tests {
+@@ -3150,7 +4014,7 @@ mod tests {
              assert!(!addons.join(install::TMP_DIR).exists(),
                      "successful install must remove temp tree");
  
@@ -2769,7 +2775,7 @@ index a52d6e6..7c49235 100644
                  .await
                  .unwrap();
              assert_eq!(removed, vec!["Fixture"]);
-@@ -3161,6 +4019,94 @@ mod tests {
+@@ -3161,6 +4025,94 @@ mod tests {
          let _ = std::fs::remove_dir_all(root);
      }
  
@@ -2864,7 +2870,7 @@ index a52d6e6..7c49235 100644
      #[test]
      fn headless_http_requires_the_exact_bearer_token() {
          let token = "0123456789abcdef0123456789abcdef";
-@@ -3193,12 +4139,12 @@ mod tests {
+@@ -3193,12 +4145,12 @@ mod tests {
          runtime.block_on(async {
              let _environment = STATE_ENV.lock().await;
              let app = make_app();
@@ -2880,10 +2886,22 @@ index a52d6e6..7c49235 100644
      }
  
 diff --git a/src-tauri/src/native_worker.rs b/src-tauri/src/native_worker.rs
-index 3b34f67..a7fc0df 100644
+index 3b34f67..a9fb4b0 100644
 --- a/src-tauri/src/native_worker.rs
 +++ b/src-tauri/src/native_worker.rs
-@@ -66,7 +66,7 @@ fn operation_id(token: &str) -> String {
+@@ -24,6 +24,11 @@ const COMMAND_STORE: u32 = 2;
+ const COMMAND_EXTRACT: u32 = 3;
+ const COMMAND_CLEAN: u32 = 4;
+ const COMMAND_ACTIVATE: u32 = 7;
++const COMMAND_USB_LIST: u32 = 8;
++const COMMAND_USB_READ: u32 = 9;
++const USB_DRIVES: u64 = 8;
++const USB_WAIT: Duration = Duration::from_secs(10);
++const USB_WINDOW: usize = 64 * 1024;
+ const PHASE_READY: u32 = 1;
+ const PHASE_PROGRESS: u32 = 2;
+ const PHASE_COMPLETE: u32 = 3;
+@@ -66,7 +71,7 @@ fn operation_id(token: &str) -> String {
  
  fn checked_token(token: &str) -> anyhow::Result<[u8; TOKEN_BYTES]> {
      if token.len() != TOKEN_BYTES || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -2892,16 +2910,24 @@ index 3b34f67..a7fc0df 100644
      }
      let mut bytes = [0; TOKEN_BYTES];
      bytes.copy_from_slice(token.as_bytes());
-@@ -107,7 +107,7 @@ fn secure_equal(left: &[u8], right: &[u8]) -> bool {
+@@ -105,10 +110,14 @@ fn secure_equal(left: &[u8], right: &[u8]) -> bool {
+ }
+ 
  fn connect(token: &str) -> anyhow::Result<TcpStream> {
++    connect_waiting(token, Duration::from_secs(300))
++}
++
++fn connect_waiting(token: &str, wait: Duration) -> anyhow::Result<TcpStream> {
      checked_token(token)?;
      let mut stream =
 -        TcpStream::connect(("127.0.0.1", PORT)).context("native add-on worker is unavailable")?;
+-    stream.set_read_timeout(Some(Duration::from_secs(300)))?;
 +        TcpStream::connect(("127.0.0.1", PORT)).context("native addon worker is unavailable")?;
-     stream.set_read_timeout(Some(Duration::from_secs(300)))?;
++    stream.set_read_timeout(Some(wait))?;
      stream.set_write_timeout(Some(Duration::from_secs(30)))?;
      stream.set_nodelay(true)?;
-@@ -124,7 +124,7 @@ fn authenticate(stream: &mut TcpStream, token: &str) -> anyhow::Result<()> {
+     authenticate(&mut stream, token)?;
+@@ -124,7 +133,7 @@ fn authenticate(stream: &mut TcpStream, token: &str) -> anyhow::Result<()> {
      let mut challenge_reply = [0; CHALLENGE_REPLY_BYTES];
      stream.read_exact(&mut challenge_reply)?;
      if get_u32(&challenge_reply) != MAGIC || get_u32(&challenge_reply[4..]) != VERSION {
@@ -2910,7 +2936,7 @@ index 3b34f67..a7fc0df 100644
      }
      let challenge: [u8; 32] = challenge_reply[8..].try_into().unwrap();
      let client_proof = authentication_tag(&token, &challenge, b'C');
-@@ -137,7 +137,7 @@ fn authenticate(stream: &mut TcpStream, token: &str) -> anyhow::Result<()> {
+@@ -137,7 +146,7 @@ fn authenticate(stream: &mut TcpStream, token: &str) -> anyhow::Result<()> {
          || !secure_equal(&reply[12..], &expected_server)
          || get_i32(&reply[8..]) != 0
      {
@@ -2919,7 +2945,7 @@ index 3b34f67..a7fc0df 100644
      }
      Ok(())
  }
-@@ -154,7 +154,7 @@ fn send_request(
+@@ -154,7 +163,7 @@ fn send_request(
          && (operation.len() != OPERATION_BYTES
              || !operation.bytes().all(|byte| byte.is_ascii_hexdigit()))
      {
@@ -2928,7 +2954,7 @@ index 3b34f67..a7fc0df 100644
      }
      let mut request = [0; REQUEST_BYTES];
      put_u32(&mut request, MAGIC);
-@@ -184,11 +184,11 @@ fn read_reply(stream: &mut TcpStream) -> anyhow::Result<WorkerReply> {
+@@ -184,11 +193,11 @@ fn read_reply(stream: &mut TcpStream) -> anyhow::Result<WorkerReply> {
      let mut bytes = [0; REPLY_BYTES];
      stream.read_exact(&mut bytes)?;
      if get_u32(&bytes) != MAGIC || get_u32(&bytes[4..]) != VERSION {
@@ -2942,7 +2968,7 @@ index 3b34f67..a7fc0df 100644
      }
      let mut path = vec![0; path_length];
      stream.read_exact(&mut path)?;
-@@ -204,14 +204,14 @@ fn read_reply(stream: &mut TcpStream) -> anyhow::Result<WorkerReply> {
+@@ -204,14 +213,14 @@ fn read_reply(stream: &mut TcpStream) -> anyhow::Result<WorkerReply> {
          sync_ms: get_u64(&bytes[48..]),
          total_ms: get_u64(&bytes[56..]),
          digest,
@@ -2959,7 +2985,7 @@ index 3b34f67..a7fc0df 100644
      }
      Ok(PathBuf::from(path))
  }
-@@ -231,7 +231,9 @@ pub struct StoredArchive {
+@@ -231,7 +240,9 @@ pub struct StoredArchive {
      token: String,
      operation: String,
      size: u64,
@@ -2970,7 +2996,7 @@ index 3b34f67..a7fc0df 100644
      pub timing: NativeTiming,
  }
  
-@@ -241,7 +243,7 @@ impl StoredArchive {
+@@ -241,7 +252,7 @@ impl StoredArchive {
          send_request(&mut stream, COMMAND_CLEAN, &self.operation, 0, 0, &[0; 32])?;
          let reply = read_reply(&mut stream)?;
          if reply.phase != PHASE_COMPLETE || reply.result != 0 {
@@ -2979,7 +3005,7 @@ index 3b34f67..a7fc0df 100644
          }
          Ok(())
      }
-@@ -253,95 +255,133 @@ impl Drop for StoredArchive {
+@@ -253,95 +264,256 @@ impl Drop for StoredArchive {
      }
  }
  
@@ -3144,7 +3170,88 @@ index 3b34f67..a7fc0df 100644
 -        || complete.digest != digest
 -    {
 -        anyhow::bail!("native add-on worker did not accept the downloaded archive");
--    }
++    store.finish()
++}
++
++pub struct UsbEntry {
++    pub drive: u32,
++    pub name: String,
++    pub size: u64,
++    pub modified: u64,
++}
++
++/// The ZIP files in the top folder of the USB drives. Only the worker can see
++/// those. An error means that a drive could not be read.
++pub fn usb_list(token: &str) -> anyhow::Result<(Vec<UsbEntry>, Option<i32>)> {
++    let until = Instant::now() + USB_WAIT;
++    let mut stream = connect_waiting(token, USB_WAIT)?;
++    send_request(&mut stream, COMMAND_USB_LIST, "", 0, 0, &[0; 32])?;
++    let mut out = Vec::new();
++    loop {
++        let left = until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())
++            .ok_or_else(|| anyhow!("the USB drive did not answer"))?;
++        stream.set_read_timeout(Some(left))?;
++        let reply = read_reply(&mut stream)?;
++        if reply.phase == PHASE_COMPLETE {
++            return Ok((out, (reply.result != 0).then_some(reply.result)));
++        }
++        if reply.phase != PHASE_PROGRESS || reply.files >= USB_DRIVES || out.len() >= 2048 {
++            anyhow::bail!("native addon worker sent an invalid USB list");
++        }
++        out.push(UsbEntry { drive: reply.files as u32, name: reply.path, size: reply.done, modified: reply.total });
++    }
++}
++
++/// One file on a USB drive, read through the worker.
++pub struct UsbFile {
++    stream: TcpStream,
++    pub size: u64,
++    pub modified: u64,
++    at: u64,
++    /// The two last places: a ZIP's directory, and what it points to.
++    windows: [(u64, Vec<u8>); 2],
++    newest: usize,
++    until: Option<Instant>,
++}
++
++impl UsbFile {
++    /// `until`: gives up then, for what nobody waits for.
++    pub fn open(token: &str, drive: u32, name: &str, until: Option<Instant>) -> anyhow::Result<Self> {
++        let mut stream = connect_waiting(token, USB_WAIT)?;
++        send_request(&mut stream, COMMAND_USB_READ, "", drive.into(), name.len() as u64, &[0; 32])?;
++        stream.write_all(name.as_bytes())?;
++        let ready = read_reply(&mut stream)?;
++        if ready.phase != PHASE_READY || ready.result != 0 {
++            anyhow::bail!("{}", match ready.result {
++                -2 | -6 => "The USB drive or the ZIP file is no longer there",
++                -27 => "This ZIP file is larger than 4 GB",
++                _ => "The ZIP file on the USB drive could not be opened",
++            });
++        }
++        // A drive that has gone to sleep takes its time.
++        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
++        Ok(Self { stream, size: ready.done, modified: ready.total, at: 0,
++            windows: Default::default(), newest: 0, until })
++    }
++
++    /// Exactly `out`, which is inside the file.
++    fn fetch(&mut self, at: u64, out: &mut [u8]) -> std::io::Result<()> {
++        if self.until.is_some_and(|until| Instant::now() >= until) {
++            return Err(std::io::Error::other("took too long"));
++        }
++        let failed = |_| std::io::Error::other("The USB drive could not be read");
++        let mut frame = [0; 12];
++        put_u64(&mut frame, at);
++        put_u32(&mut frame[8..], out.len() as u32);
++        self.stream.write_all(&frame).map_err(failed)?;
++        let mut header = [0; 4];
++        self.stream.read_exact(&mut header).map_err(failed)?;
++        // Less than its size: the file has changed.
++        if usize::try_from(get_i32(&header)).ok() != Some(out.len()) {
++            return Err(std::io::Error::other("The USB drive could not be read"));
++        }
++        self.stream.read_exact(out).map_err(failed)
+     }
 -    checked_worker_path(complete.path, &operation, "archive.zip")?;
 -    Ok(StoredArchive {
 -        token,
@@ -3157,16 +3264,57 @@ index 3b34f67..a7fc0df 100644
 -            ..Default::default()
 -        },
 -    })
-+    store.finish()
++}
++
++impl Read for UsbFile {
++    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
++        let left = usize::try_from(self.size.saturating_sub(self.at)).unwrap_or(usize::MAX);
++        if out.is_empty() || left == 0 { return Ok(0); }
++        if out.len() >= USB_WINDOW {
++            let length = out.len().min(left).min(1024 * 1024);
++            self.fetch(self.at, &mut out[..length])?;
++            self.at += length as u64;
++            return Ok(length);
++        }
++        let holds = |(from, bytes): &(u64, Vec<u8>)| *from <= self.at && self.at < *from + bytes.len() as u64;
++        self.newest = match self.windows.iter().position(holds) {
++            Some(index) => index,
++            None => {
++                let mut bytes = vec![0; left.min(USB_WINDOW)];
++                self.fetch(self.at, &mut bytes)?;
++                let index = 1 - self.newest;
++                self.windows[index] = (self.at, bytes);
++                index
++            }
++        };
++        let (from, bytes) = &self.windows[self.newest];
++        let rest = &bytes[(self.at - from) as usize..];
++        let length = rest.len().min(out.len());
++        out[..length].copy_from_slice(&rest[..length]);
++        self.at += length as u64;
++        Ok(length)
++    }
++}
++
++impl std::io::Seek for UsbFile {
++    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
++        let at = match to {
++            std::io::SeekFrom::Start(at) => Some(at),
++            std::io::SeekFrom::End(by) => self.size.checked_add_signed(by),
++            std::io::SeekFrom::Current(by) => self.at.checked_add_signed(by),
++        };
++        self.at = at.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
++        Ok(self.at)
++    }
 +}
 +
 +/// The user's own ZIP file. It is copied, never moved.
 +pub async fn store_file(
-+    token: String, path: PathBuf, progress: Arc<Mutex<String>>,
++    token: String, source: crate::zip_import::Source, progress: Arc<Mutex<String>>,
 +) -> anyhow::Result<StoredArchive> {
 +    tokio::task::spawn_blocking(move || {
-+        let mut file = std::fs::File::open(&path).context("could not open the ZIP file")?;
-+        let length = file.metadata()?.len().max(1);
++        let crate::zip_import::Opened { mut file, size, .. } = source.open(None)?;
++        let length = size.max(1);
 +        let mut store = Store::begin(token)?;
 +        let mut buffer = vec![0; 1024 * 1024];
 +        loop {
@@ -3180,7 +3328,7 @@ index 3b34f67..a7fc0df 100644
  }
  
  pub async fn extract(
-@@ -357,18 +397,18 @@ pub async fn extract(
+@@ -357,18 +529,18 @@ pub async fn extract(
          send_request(&mut stream, COMMAND_EXTRACT, &operation, 0, size, &digest)?;
          let ready = read_reply(&mut stream)?;
          if ready.phase != PHASE_READY || ready.result != 0 {
@@ -3202,7 +3350,7 @@ index 3b34f67..a7fc0df 100644
              }
              let path = checked_worker_path(reply.path, &operation, "x")?;
              return Ok((
-@@ -440,11 +480,11 @@ async fn activate_channel(
+@@ -440,11 +612,11 @@ async fn activate_channel(
      let token = archive.token.clone();
      let operation = archive.operation.clone();
      if sources.is_empty() || sources.len() > 2048 {
@@ -3216,7 +3364,7 @@ index 3b34f67..a7fc0df 100644
          }
      }
      let move_ms = tokio::task::spawn_blocking(move || -> anyhow::Result<u64> {
-@@ -459,7 +499,7 @@ async fn activate_channel(
+@@ -459,7 +631,7 @@ async fn activate_channel(
          )?;
          let channel_length =
              u32::try_from(channel.len()).context("WoW channel name is too long")?;
@@ -3225,7 +3373,7 @@ index 3b34f67..a7fc0df 100644
          stream.write_all(&channel_length.to_le_bytes())?;
          stream.write_all(&count.to_le_bytes())?;
          stream.write_all(channel.as_bytes())?;
-@@ -475,7 +515,7 @@ async fn activate_channel(
+@@ -475,7 +647,7 @@ async fn activate_channel(
              || reply.result != 0
              || reply.files != sources.len() as u64
          {
@@ -3234,6 +3382,80 @@ index 3b34f67..a7fc0df 100644
          }
          Ok(reply.write_ms)
      })
+@@ -543,6 +715,73 @@ mod tests {
+         }
+     }
+ 
++    // As below; FOREVER_ADDON_WORKER_USB_ROOT is the disposable parent of "usb0".
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn usb_files_are_listed_and_read_if_requested() {
++        use crate::zip_import::{self, Source};
++        use std::io::{Seek, SeekFrom};
++        let (Ok(token), Some(root)) = (std::env::var("ADDONFORGE_NATIVE_WORKER_E2E_TOKEN"),
++            std::env::var_os("FOREVER_ADDON_WORKER_USB_ROOT").map(PathBuf::from)) else { return };
++        let _ = std::fs::remove_dir_all(root.join("usb0"));
++        assert!(zip_import::list_usb(&token).is_empty(), "no drive is no error");
++        for drive in ["usb0", "usb1"] { std::fs::create_dir_all(root.join(drive).join("folder")).unwrap(); }
++        let file = root.join("usb0/B\u{e4}g.zip");
++        let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
++        let plain = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
++        zip.start_file("Big/Big.toc", plain).unwrap();
++        zip.write_all(b"## Interface: 16001\n## Version: 2\n").unwrap();
++        for index in 0..5000 {
++            zip.start_file(format!("Big/{index}.lua"), plain).unwrap();
++            zip.write_all(&[index as u8; 4000]).unwrap();
++        }
++        zip.finish().unwrap();
++        for skipped in ["usb0/note.txt", "usb0/.hidden.zip", "usb0/folder/inside.zip"] {
++            std::fs::write(root.join(skipped), b"x").unwrap();
++        }
++        std::os::unix::fs::symlink(&file, root.join("usb0/link.zip")).unwrap();
++        let mut rows = zip_import::list_usb(&token);
++        assert_eq!(rows.iter().map(|r| (r.name.as_str(), r.file.as_str())).collect::<Vec<_>>(),
++            [("usb0:B\u{e4}g.zip", "B\u{e4}g.zip")]);
++        let source = Source::find(Some(&token), &rows[0].name).unwrap();
++        let started = Instant::now();
++        let contents = zip_import::inspect(&source, &rows[0].name, crate::flavor::Flavor::Forever).unwrap();
++        println!("inspect of {} MB with 5001 files: {:?}", rows[0].size / 1_000_000, started.elapsed());
++        zip_import::compare(&mut rows, crate::flavor::Flavor::Forever, &contents.folders, Duration::ZERO);
++        assert_eq!(rows[0].state, "Installed", "known from opening it");
++
++        let bytes = std::fs::read(&file).unwrap();
++        let mut usb = UsbFile::open(&token, 0, "B\u{e4}g.zip", None).unwrap();
++        for (at, length) in [(0, 10), (bytes.len() - 5, 100), (65530, 20), (1000, 3_000_000), (bytes.len() + 9, 4)] {
++            usb.seek(SeekFrom::Start(at as u64)).unwrap();
++            let mut out = Vec::new();
++            (&mut usb).take(length).read_to_end(&mut out).unwrap();
++            let from = at.min(bytes.len());
++            assert!(out == bytes[from..(from + length as usize).min(bytes.len())], "{at}");
++        }
++        let stored = store_file(token.clone(), source.clone(), Default::default()).await.unwrap();
++        assert_eq!(stored.digest, <[u8; 32]>::from(Sha256::digest(&bytes)));
++        let same = |digest| zip_import::confirmed(&source, crate::flavor::Flavor::Forever, &contents.fingerprint, Some(digest)).unwrap();
++        assert!(same(stored.digest) && !same([0; 32]));
++
++        // Shorter than it was: an error, not the end of the file.
++        std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(1000).unwrap();
++        usb.seek(SeekFrom::Start(5_000_000)).unwrap();
++        assert!(usb.read(&mut [0; 10]).is_err());
++        drop(usb);
++        std::fs::write(root.join("usb1/B\u{e4}g.zip"), b"PK").unwrap();
++        let files: Vec<String> = zip_import::list_usb(&token).into_iter().map(|r| r.file).collect();
++        assert!(files.contains(&"B\u{e4}g.zip (usb1)".to_string()) && files.len() == 2, "{files:?}");
++        std::fs::remove_file(&file).unwrap();
++        assert!(source.open(None).err().unwrap().to_string().contains("no longer there"));
++        assert!(UsbFile::open(&token, 0, "link.zip", None).is_err());
++        for drive in ["usb0", "usb1"] { std::fs::remove_dir_all(root.join(drive)).unwrap(); }
++        // Something else in the place of a drive.
++        std::fs::write(root.join("usb2"), b"x").unwrap();
++        let rows = zip_import::list_usb(&token);
++        assert!(rows.len() == 1 && rows[0].failed);
++        std::fs::remove_file(root.join("usb2")).unwrap();
++    }
++
+     // Opt in against a separately started real helper on its protocol port, with
+     // disposable roots matching the helper's FOREVER_ADDON_WORKER_*_ROOT values.
+     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 diff --git a/src-tauri/src/resolve_cache.rs b/src-tauri/src/resolve_cache.rs
 new file mode 100644
 index 0000000..1a351c0
@@ -4291,7 +4513,7 @@ index eb1e793..87b51c8 100644
          anyhow::bail!("TukUI entry has no download url");
      }
 diff --git a/src-tauri/src/wow.rs b/src-tauri/src/wow.rs
-index 13ccd2b..776bb51 100644
+index 13ccd2b..7ce67bf 100644
 --- a/src-tauri/src/wow.rs
 +++ b/src-tauri/src/wow.rs
 @@ -240,23 +240,20 @@ pub fn clean_title(raw: &str) -> String {
@@ -4327,7 +4549,17 @@ index 13ccd2b..776bb51 100644
      let text = text.trim_start_matches('\u{feff}');
      for line in text.lines() {
          if line.len() > MAX_TOC_LINE_BYTES {
-@@ -352,18 +349,25 @@ fn parse_toc(path: &Path, into: &mut AddonFolder) -> bool {
+@@ -325,7 +322,8 @@ fn parse_toc(path: &Path, into: &mut AddonFolder) -> bool {
+                     into.website = Some(val.to_string());
+                 }
+             }
+-            "dependencies" | "requireddeps" => {
++            // WoW: "RequiredDeps", or any word that begins with "Dep".
++            key if key == "requireddeps" || key.starts_with("dep") => {
+                 for d in val.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                     if into.dependencies.len() >= 256 || d.len() > 255 {
+                         return false;
+@@ -352,18 +350,25 @@ fn parse_toc(path: &Path, into: &mut AddonFolder) -> bool {
  /// The game chooses a matching flavour TOC before the generic TOC. Never
  /// merge metadata from other clients into its version or source identity.
  fn read_addon(directory: &Path, folder: &str, flavor: crate::flavor::Flavor) -> Option<AddonFolder> {
@@ -4363,7 +4595,7 @@ index 13ccd2b..776bb51 100644
          let rank = if stem.eq_ignore_ascii_case(folder) { 1 } else {
              if !stem.get(..folder.len()).is_some_and(|s| s.eq_ignore_ascii_case(folder)) { continue; }
              let suffix = &stem[folder.len()..];
-@@ -372,9 +376,11 @@ fn read_addon(directory: &Path, folder: &str, flavor: crate::flavor::Flavor) ->
+@@ -372,9 +377,11 @@ fn read_addon(directory: &Path, folder: &str, flavor: crate::flavor::Flavor) ->
              2
          };
          if selected.as_ref().is_some_and(|(previous, name, _)|
@@ -4377,7 +4609,20 @@ index 13ccd2b..776bb51 100644
      }
      selected.map(|(rank, _, mut addon)| {
          if addon.title.is_empty() { addon.title = folder.to_string(); }
-@@ -504,7 +510,7 @@ mod tests {
+@@ -499,12 +506,20 @@ mod tests {
+         assert_eq!(clean_title("|TInterface\\Icons\\x:16|t Name"), "Name");
+     }
+ 
++    #[test]
++    fn required_dependencies_have_several_names() {
++        let mut addon = AddonFolder::default();
++        assert!(parse_toc(b"## DependsOn: A, B\n## Dep: C\n##requireddeps: D\n## Dependencies: E\n\
++            ## OptionalDeps: No\n## LoadOnDemand: 1\n## X-Dependencies: No\n## RequiredDepsX: No\n", &mut addon));
++        assert_eq!(addon.dependencies, ["A", "B", "C", "D", "E"]);
++    }
++
+     #[test]
+     fn rejects_oversized_toc_before_parsing_metadata() {
          let path = std::env::temp_dir().join(format!("af-large-toc-{}", std::process::id()));
          std::fs::write(&path, vec![b'a'; MAX_TOC_BYTES as usize + 1]).unwrap();
          let mut addon = AddonFolder::default();
@@ -4386,7 +4631,7 @@ index 13ccd2b..776bb51 100644
          let _ = std::fs::remove_file(path);
      }
      #[test]
-@@ -517,7 +523,7 @@ mod tests {
+@@ -517,7 +532,7 @@ mod tests {
          ];
          for text in contents {
              std::fs::write(&path, text).unwrap();
@@ -4397,20 +4642,21 @@ index 13ccd2b..776bb51 100644
      }
 diff --git a/src-tauri/src/zip_import.rs b/src-tauri/src/zip_import.rs
 new file mode 100644
-index 0000000..15fbb1b
+index 0000000..d5b4d31
 --- /dev/null
 +++ b/src-tauri/src/zip_import.rs
-@@ -0,0 +1,284 @@
+@@ -0,0 +1,395 @@
 +//! Add-ons the user copied to the console as ZIP files.
 +//!
 +//! Listing reads names only. Opening one reads its directory and its TOC files,
 +//! never the rest. The install itself is the same as for a download.
 +
 +use crate::flavor::Flavor;
++use crate::loge;
 +use crate::wow::{self, AddonFolder};
 +use serde::Serialize;
 +use std::collections::{BTreeMap, BTreeSet};
-+use std::io::Read;
++use std::io::{Read, Seek};
 +use std::path::{Path, PathBuf};
 +
 +const MAX_LISTED: usize = 256;
@@ -4423,9 +4669,61 @@ index 0000000..15fbb1b
 +        .map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Forever\\Addons\\ZIP"))
 +}
 +
++/// Where one of the user's ZIP files is.
++#[derive(Clone, Debug)]
++pub enum Source {
++    Local(PathBuf),
++    /// Read through the native worker, and never written to.
++    Usb { token: String, drive: u32, name: String },
++}
++
++pub trait Archive: Read + Seek + Send {}
++impl<T: Read + Seek + Send> Archive for T {}
++
++pub struct Opened {
++    pub file: Box<dyn Archive>,
++    pub size: u64,
++    pub modified: u64,
++}
++
++impl Source {
++    /// `usb0:Name.zip` is on a drive: a file name cannot contain a colon.
++    pub fn find(worker: Option<&str>, name: &str) -> anyhow::Result<Self> {
++        let Some((drive, file)) = name.split_once(':') else { return Ok(Self::Local(path(&dir(), name)?)) };
++        let drive = drive.strip_prefix("usb").and_then(|d| d.parse().ok()).filter(|d| *d < 8);
++        let (Some(drive), Some(token), true) = (drive, worker, plain_name(file)) else {
++            anyhow::bail!("That is not a ZIP file name");
++        };
++        Ok(Self::Usb { token: token.into(), drive, name: file.into() })
++    }
++
++    /// `until`: gives up then, on a drive.
++    pub fn open(&self, until: Option<std::time::Instant>) -> anyhow::Result<Opened> {
++        Ok(match self {
++            Self::Local(path) => {
++                let file = std::fs::File::open(path)
++                    .map_err(|error| anyhow::anyhow!("The ZIP file could not be opened: {error}"))?;
++                let metadata = file.metadata()?;
++                Opened { size: metadata.len(), modified: modified(&metadata), file: Box::new(file) }
++            }
++            Self::Usb { token, drive, name } => {
++                let file = crate::native_worker::UsbFile::open(token, *drive, name, until)?;
++                Opened { size: file.size, modified: file.modified, file: Box::new(file) }
++            }
++        })
++    }
++}
++
 +#[derive(Serialize, Clone, Debug)]
 +pub struct Listed {
 +    pub name: String,
++    /// The name without the drive.
++    pub file: String,
++    pub usb: bool,
++    /// Not a file: the drive could not be read.
++    pub failed: bool,
++    #[serde(skip)]
++    pub source: Option<Source>,
 +    pub size: u64,
 +    pub modified: u64,
 +    /// Stands for this very file: what the user agrees to when it is deleted.
@@ -4435,16 +4733,17 @@ index 0000000..15fbb1b
 +    pub desc: String,
 +}
 +
-+fn file_token(name: &str, metadata: &std::fs::Metadata) -> String {
++fn file_token(name: &str, size: u64, modified: u64) -> String {
 +    use sha2::{Digest, Sha256};
-+    Sha256::digest(format!("{name}/{}/{}", metadata.len(), modified(metadata)).as_bytes())
++    Sha256::digest(format!("{name}/{size}/{modified}").as_bytes())
 +        .iter().take(8).map(|byte| format!("{byte:02x}")).collect()
 +}
 +
 +/// The user's own file, and only the one that was shown.
 +pub fn delete(dir: &Path, name: &str, token: &str) -> anyhow::Result<()> {
 +    let path = path(dir, name)?;
-+    anyhow::ensure!(file_token(name, &std::fs::symlink_metadata(&path)?) == token,
++    let metadata = std::fs::symlink_metadata(&path)?;
++    anyhow::ensure!(file_token(name, metadata.len(), modified(&metadata)) == token,
 +        "This ZIP file has changed. Nothing was deleted.");
 +    std::fs::remove_file(&path).map_err(|error| anyhow::anyhow!("The ZIP file could not be deleted: {error}"))
 +}
@@ -4452,22 +4751,34 @@ index 0000000..15fbb1b
 +/// Folder and version of the add-ons in a file, by its token; None: not readable.
 +type Known = std::collections::HashMap<(String, &'static str), Option<Vec<(String, Option<String>)>>>;
 +
++fn known() -> std::sync::MutexGuard<'static, Known> {
++    static KNOWN: std::sync::OnceLock<std::sync::Mutex<Known>> = std::sync::OnceLock::new();
++    KNOWN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
++}
++
++fn remember(token: String, flavor: Flavor, contents: Option<&Contents>) {
++    let folders = contents.filter(|c| c.unsupported.is_empty())
++        .map(|c| c.folders.iter().map(|f| (f.folder.clone(), f.version.clone())).collect());
++    let mut known = known();
++    if known.len() > 8 * MAX_LISTED { known.clear(); }
++    known.insert((token, flavor.id()), folders);
++}
++
 +/// Says which of the files are installed. Every file is read only once, and
 +/// what does not fit in `budget` the next time.
-+pub fn compare(dir: &Path, listed: &mut [Listed], flavor: Flavor, installed: &[AddonFolder], budget: std::time::Duration) {
-+    static KNOWN: std::sync::OnceLock<std::sync::Mutex<Known>> = std::sync::OnceLock::new();
-+    let started = std::time::Instant::now();
-+    let mut known = KNOWN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-+    if known.len() > 4 * MAX_LISTED { known.clear(); }
++pub fn compare(listed: &mut [Listed], flavor: Flavor, installed: &[AddonFolder], budget: std::time::Duration) {
++    let until = std::time::Instant::now() + budget;
 +    for file in listed {
++        let Some(source) = &file.source else { continue };
 +        let key = (file.removal.clone(), flavor.id());
-+        if !known.contains_key(&key) {
-+            if started.elapsed() > budget { continue; }
-+            let contents = inspect(&dir.join(&file.name), flavor).ok().filter(|c| c.unsupported.is_empty())
-+                .map(|c| c.folders.into_iter().map(|f| (f.folder, f.version)).collect());
-+            known.insert(key.clone(), contents);
++        if !known().contains_key(&key) {
++            if std::time::Instant::now() >= until { continue; }
++            // A large file on a slow drive is left out until the user opens it.
++            let contents = source.open(Some(until)).and_then(|o| inspect_file(o.file, flavor)).ok();
++            remember(file.removal.clone(), flavor, contents.as_ref());
 +        }
-+        let Some(folders) = known[&key].as_ref().filter(|folders| !folders.is_empty()) else { continue };
++        let known = known();
++        let Some(folders) = known.get(&key).and_then(Option::as_ref).filter(|folders| !folders.is_empty()) else { continue };
 +        let on_disk: Vec<_> = folders.iter().filter_map(|(folder, version)| installed.iter()
 +            .find(|f| f.folder.eq_ignore_ascii_case(folder)).map(|f| f.version == *version)).collect();
 +        if on_disk.len() == folders.len() {
@@ -4491,6 +4802,37 @@ index 0000000..15fbb1b
 +        && !name.chars().any(char::is_control) && name.to_ascii_lowercase().ends_with(".zip")
 +}
 +
++fn listed(source: Source, file: String, size: u64, modified: u64) -> Listed {
++    let name = match &source { Source::Usb { drive, .. } => format!("usb{drive}:{file}"), _ => file.clone() };
++    Listed { removal: file_token(&name, size, modified), usb: matches!(source, Source::Usb { .. }), source: Some(source),
++        name, file, size, modified, failed: false, state: String::new(), desc: String::new() }
++}
++
++/// What is on the USB drives, newest first. A drive that cannot be read is said
++/// so by a row of its own.
++pub fn list_usb(worker: &str) -> Vec<Listed> {
++    let (entries, problem) = match crate::native_worker::usb_list(worker) {
++        Ok((entries, None)) => (entries, None),
++        Ok((entries, Some(code))) => (entries, Some(format!("error {code}"))),
++        Err(error) => (Vec::new(), Some(format!("{error:#}"))),
++    };
++    let mut out: Vec<Listed> = entries.into_iter().filter(|e| plain_name(&e.name)).map(|e| listed(
++        Source::Usb { token: worker.into(), drive: e.drive, name: e.name.clone() }, e.name, e.size, e.modified)).collect();
++    out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
++    out.truncate(MAX_LISTED - 1);
++    // Which one it is only matters where there is more than one.
++    let drive = |row: &Listed| row.name.split(':').next().unwrap_or_default().to_string();
++    if out.iter().map(drive).collect::<BTreeSet<_>>().len() > 1 {
++        for row in &mut out { row.file = format!("{} ({})", row.file, drive(row)); }
++    }
++    if let Some(problem) = problem {
++        loge!("USB drive: {problem}");
++        out.push(Listed { name: "usb:".into(), file: "USB drive".into(), usb: true, failed: true, source: None,
++            size: 0, modified: 0, removal: String::new(), state: String::new(), desc: String::new() });
++    }
++    out
++}
++
 +/// Newest first.
 +pub fn list(dir: &Path) -> Vec<Listed> {
 +    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
@@ -4498,8 +4840,7 @@ index 0000000..15fbb1b
 +        let name = entry.file_name().into_string().ok()?;
 +        let metadata = std::fs::symlink_metadata(entry.path()).ok()?;
 +        (plain_name(&name) && metadata.is_file())
-+            .then(|| Listed { removal: file_token(&name, &metadata), name, size: metadata.len(),
-+                modified: modified(&metadata), state: String::new(), desc: String::new() })
++            .then(|| listed(Source::Local(entry.path()), name, metadata.len(), modified(&metadata)))
 +    }).collect();
 +    out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
 +    out.truncate(MAX_LISTED);
@@ -4537,13 +4878,19 @@ index 0000000..15fbb1b
 +    }
 +}
 +
-+pub fn inspect(path: &Path, flavor: Flavor) -> anyhow::Result<Contents> {
-+    inspect_file(&std::fs::File::open(path)?, flavor)
++/// `name` as it was listed.
++pub fn inspect(source: &Source, name: &str, flavor: Flavor) -> anyhow::Result<Contents> {
++    let opened = source.open(None)?;
++    let contents = inspect_file(opened.file, flavor)?;
++    remember(file_token(name, opened.size, opened.modified), flavor, Some(&contents));
++    Ok(contents)
 +}
 +
-+fn inspect_file(file: &std::fs::File, flavor: Flavor) -> anyhow::Result<Contents> {
-+    let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file))
-+        .map_err(|_| anyhow::anyhow!("This ZIP file is damaged or not completely copied"))?;
++fn inspect_file(file: impl Read + Seek, flavor: Flavor) -> anyhow::Result<Contents> {
++    let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|error| match error {
++        zip::result::ZipError::Io(error) if error.kind() == std::io::ErrorKind::Other => anyhow::Error::new(error),
++        _ => anyhow::anyhow!("This ZIP file is damaged or not completely copied"),
++    })?;
 +    anyhow::ensure!(archive.len() <= MAX_ENTRIES, "This ZIP file has too many files");
 +    // folder path -> its TOC files (name, size, index)
 +    let mut tocs: BTreeMap<String, Vec<(String, u64, usize)>> = BTreeMap::new();
@@ -4589,15 +4936,15 @@ index 0000000..15fbb1b
 +    Ok(Contents { folders, unsupported, fingerprint })
 +}
 +
-+/// Whether `path` still is the archive that was shown, and has the bytes that
++/// Whether `source` still is the archive that was shown, and has the bytes that
 +/// were copied from it.
-+pub fn confirmed(path: &Path, flavor: Flavor, fingerprint: &str, digest: Option<[u8; 32]>) -> anyhow::Result<bool> {
++pub fn confirmed(source: &Source, flavor: Flavor, fingerprint: &str, digest: Option<[u8; 32]>) -> anyhow::Result<bool> {
 +    use sha2::{Digest, Sha256};
-+    let mut file = std::fs::File::open(path)?;
-+    if inspect_file(&file, flavor)?.fingerprint != fingerprint { return Ok(false); }
++    let mut file = source.open(None)?.file;
++    if inspect_file(&mut file, flavor)?.fingerprint != fingerprint { return Ok(false); }
 +    let Some(digest) = digest else { return Ok(true) };
 +    let mut hash = Sha256::new();
-+    std::io::Seek::rewind(&mut file)?;
++    file.rewind()?;
 +    let mut buffer = vec![0; 1024 * 1024];
 +    loop {
 +        let read = file.read(&mut buffer)?;
@@ -4627,6 +4974,8 @@ index 0000000..15fbb1b
 +    fn reads_folders_versions_and_clients_without_unpacking() {
 +        let dir = std::env::temp_dir().join(format!("af-zip-inspect-{}", std::process::id()));
 +        std::fs::create_dir_all(&dir).unwrap();
++        let inspect = |path: &Path, flavor| super::inspect(&Source::Local(path.into()), "x.zip", flavor);
++        let confirmed = |path: &Path, flavor, fingerprint: &str, digest| super::confirmed(&Source::Local(path.into()), flavor, fingerprint, digest);
 +        let toc = "## Interface: 16001\n## Title: |cffff0000Big|r\n## Version: 2.0\n";
 +        let path = archive(&dir, "big.zip", &[("Big/Big.toc", toc), ("Big/libs/Lib/Lib.toc", toc),
 +            ("Big_Options/Big_Options.toc", "## Interface: 16001\n## Dependencies: Big\n"), ("readme.txt", "x")]);
@@ -4656,7 +5005,7 @@ index 0000000..15fbb1b
 +        let budget = std::time::Duration::from_secs(5);
 +        let state = |installed: &[AddonFolder]| {
 +            let mut files = super::list(&dir);
-+            compare(&dir, &mut files, Flavor::Forever, installed, budget);
++            compare(&mut files, Flavor::Forever, installed, budget);
 +            let of = |name: &str| files.iter().find(|f| f.name == name).map(|f| (f.state.clone(), f.desc.clone())).unwrap();
 +            assert_eq!(of("half.zip"), Default::default(), "not readable");
 +            of("big.zip")
@@ -4682,6 +5031,13 @@ index 0000000..15fbb1b
 +            assert!(super::path(&dir, bad).is_err(), "{bad}");
 +        }
 +        assert!(super::path(&dir, "big.zip").is_ok());
++        assert!(matches!(Source::find(Some("t"), "usb3:a b.zip").unwrap(),
++            Source::Usb { drive: 3, name, .. } if name == "a b.zip"));
++        for bad in ["usb8:a.zip", "usb:a.zip", "usb0:../a.zip", "usb0:a:b.zip", "C:a.zip", "usb0:a.txt"] {
++            assert!(Source::find(Some("t"), bad).is_err(), "{bad}");
++        }
++        assert!(Source::find(None, "usb0:a.zip").is_err());
++        assert!(delete(&dir, "usb0:big.zip", "").is_err(), "a drive is only read");
 +        std::fs::remove_dir_all(dir).unwrap();
 +    }
 +}

@@ -421,6 +421,14 @@ static void test_zip_replies(void)
         &snapshot, error, sizeof(error)));
     assert(snapshot.count == 1 && !strcmp(snapshot.rows[0].status, "12.3 MB"));
     assert(!strcmp(snapshot.rows[0].key, "B\xc3\xa4gs \"x\".zip")); /* the exact file name */
+    /* On a USB drive: shown without the drive, asked for with it. */
+    assert(!addonforge_parse_snapshot(FOREVER_ADDON_ZIPS,
+        "{\"ok\":true,\"result\":[{\"name\":\"usb1:a.zip\",\"file\":\"a.zip (usb1)\",\"usb\":true,\"failed\":false,\"size\":1},"
+        "{\"name\":\"usb:\",\"file\":\"USB drive\",\"usb\":true,\"failed\":true,\"size\":0}]}",
+        &snapshot, error, sizeof(error)));
+    assert(snapshot.count == 2 && snapshot.rows[0].usb && !snapshot.rows[0].check_failed);
+    assert(!strcmp(snapshot.rows[0].key, "usb1:a.zip") && !strcmp(snapshot.rows[0].name, "a.zip (usb1)"));
+    assert(snapshot.rows[1].check_failed);
     assert(!addonforge_parse_zip("{\"ok\":true,\"result\":{\"name\":\"a.zip\",\"title\":\"A\","
         "\"version\":\"1.2\",\"supported\":true,\"note\":\"New addon.\",\"fingerprint\":\"ff00\"}}", &zip));
     assert(zip.supported && !strcmp(zip.key, "ff00|a.zip") && !strcmp(zip.version, "1.2"));

@@ -20,7 +20,7 @@ MAGIC = 0x31574146
 VERSION = 2
 PORT = 9143
 TOKEN = b"0123456789abcdef" * 4
-PROBE, STORE, EXTRACT, CLEAN, CLEAN_ALL, QUIT, ACTIVATE = range(1, 8)
+PROBE, STORE, EXTRACT, CLEAN, CLEAN_ALL, QUIT, ACTIVATE, USB_LIST, USB_READ = range(1, 10)
 READY, PROGRESS, COMPLETE = range(1, 4)
 HELLO = struct.Struct("<II")
 CHALLENGE = struct.Struct("<II32s")
@@ -259,6 +259,71 @@ def admission_cases():
     assert command(PROBE)[3] == 0
     slow = socket.create_connection(("127.0.0.1", PORT), timeout=5)
     trickle_until_closed(slow, HELLO.pack(MAGIC, VERSION)[:1], 5, interval=1)
+
+
+def usb_open(drive, name):
+    sock = connect()[0]
+    request(sock, USB_READ, limit=drive, expected=len(name))
+    sock.sendall(name)
+    return sock, reply(sock)[0]
+
+
+def usb_list():
+    with connect()[0] as sock:
+        request(sock, USB_LIST)
+        found = []
+        while True:
+            values, path = reply(sock)
+            if values[2] == COMPLETE:
+                return found, values[3]
+            assert values[2] == PROGRESS
+            found.append((values[6], path, values[4]))
+
+
+def usb_cases(usb):
+    assert usb_list() == ([], 0)
+    drive = usb / "usb7"
+    drive.mkdir(parents=True)
+    data = bytes(range(256)) * 9000
+    (drive / "A.ZIP").write_bytes(data)
+    (drive / ("n" * 251 + ".zip")).write_bytes(b"")
+    (drive / "folder.zip").mkdir()
+    os.mkfifo(drive / "pipe.zip")
+    (drive / "link.zip").symlink_to(drive / "A.ZIP")
+    for name in (b"bad\xff.zip", b"ctrl\x01.zip", b"a:b.zip", b".zip", b"note.txt"):
+        (Path(os.fsdecode(os.fsencode(drive) + b"/" + name))).write_bytes(b"x")
+    found, result = usb_list()
+    assert result == 0 and sorted(found) == [(7, "A.ZIP", len(data)), (7, "n" * 251 + ".zip", 0)], found
+    for number, name in ((7, b"link.zip"), (7, b"folder.zip"), (7, b"pipe.zip"), (7, b"../usb7/A.ZIP"),
+                         (7, b"note.txt"), (7, b"A.ZIP\0.zip"), (7, b"gone.zip"), (6, b"A.ZIP")):
+        sock, values = usb_open(number, name)
+        assert values[2] == COMPLETE and values[3] < 0, name
+        assert_closed(sock)
+    for number, length in ((8, 5), (7, 0), (7, 256)):
+        with connect()[0] as sock:
+            request(sock, USB_READ, limit=number, expected=length)
+            assert reply(sock)[0][3] == -errno.EINVAL
+    sock, values = usb_open(7, b"A.ZIP")
+    assert values[2:6] == (READY, 0, len(data), int((drive / "A.ZIP").stat().st_mtime))
+    frame = struct.Struct("<QI")
+    for offset, length in ((0, 10), (len(data) - 3, 10), (1000, 1 << 20), (len(data) + 5, 10)):
+        sock.sendall(frame.pack(offset, length))
+        count, = struct.unpack("<i", exact(sock, 4))
+        assert exact(sock, count) == data[offset:offset + length]
+    # A job that is running does not wait for it, and it not for the job.
+    assert command(CLEAN, "e" * 32)[3] == 0
+    sock.sendall(frame.pack(0, (1 << 20) + 1))
+    assert struct.unpack("<i", exact(sock, 4))[0] == -errno.EINVAL
+    assert_closed(sock)
+    held = [usb_open(7, b"A.ZIP") for _ in range(4)]
+    assert all(values[2] == READY for _, values in held)
+    assert usb_list()[1] == -errno.EBUSY
+    for sock, _ in held:
+        sock.sendall(frame.pack(0, 0))
+        assert_closed(sock)
+    shutil.rmtree(drive)
+    (usb / "usb3").write_bytes(b"")
+    assert usb_list()[1] < 0
 
 
 def deadline_cases(root, archive):
@@ -741,6 +806,7 @@ def main():
     wow.mkdir()
     env = dict(os.environ, FOREVER_ADDON_WORKER_ROOT=str(root),
                FOREVER_ADDON_WORKER_WOW_ROOT=str(wow),
+               FOREVER_ADDON_WORKER_USB_ROOT=str(temporary / "mnt"),
                FOREVER_ADDON_WORKER_TOKEN=TOKEN.decode("ascii"))
     if len(sys.argv) == 3:
         try:
@@ -804,6 +870,8 @@ def main():
         assert root.stat().st_mode & 0o777 == 0o711
         authentication_cases()
         admission_cases()
+        (temporary / "mnt").mkdir()
+        usb_cases(temporary / "mnt")
         archive = make_zip()
         cleanup_cases(root, archive)
         activation_cases(root, wow, archive)
