@@ -136,9 +136,29 @@ static int host_channels(struct forever_addon_install *channels, size_t *count)
     return 0;
 }
 static int host_secret(char token[65]) { memset(token, 'a', 64); token[64] = 0; return 0; }
+static int absent, retry_result; /* attempts until what `start` needs is there */
+static atomic_int attempts;
+static int attempt(void *unused)
+{
+    int missing;
+    (void)unused;
+    atomic_fetch_add(&attempts, 1);
+    pthread_mutex_lock(&lock);
+    missing = absent && absent-- > 0;
+    pthread_mutex_unlock(&lock);
+    return missing ? ADDONFORGE_ERROR_STARTING : 0;
+}
 static int host_start(const char *core, const char *worker)
 {
     int error;
+    if ((error = addonforge_session_retry(attempt, NULL, 3000, "Waiting for the fixture...")))
+    {
+        pthread_mutex_lock(&lock);
+        starts++;
+        retry_result = error;
+        pthread_mutex_unlock(&lock);
+        return error;
+    }
     assert(strlen(core) == 64 && strlen(worker) == 64);
     pthread_mutex_lock(&lock);
     starts++;
@@ -405,6 +425,33 @@ int main(void)
     close_page();
     open_page();
     UNTIL(!strcmp(requests, ALL_LOADED));
+
+    /* What the service needs is not there yet: waited for, and the page says so. */
+    close_page();
+    UNTIL(stops == 4);
+    LOCKED(absent = 23; progress[0] = 0);
+    open_page();
+    UNTIL(!strcmp(progress, "Waiting for the fixture..."));
+    LOCKED(assert(menu.addon_loading));
+    UNTIL(!strcmp(requests, ALL_LOADED));
+    /* Closing the page ends the wait at once. */
+    close_page();
+    UNTIL(stops == 5);
+    LOCKED(absent = 1000000; retry_result = 0);
+    atomic_store(&attempts, 0);
+    open_page();
+    while (atomic_load(&attempts) < 2) usleep(1000);
+    close_page();
+    UNTIL(retry_result == -ECANCELED && stops == 6);
+    /* It never comes: said in plain words, and the next opening tries again. */
+    open_page();
+    UNTIL(!menu.addon_loading);
+    LOCKED(assert(!strcmp(menu.status, "Battle.net is still starting. Wait a moment, then reopen Addons."));
+           absent = 0);
+    close_page();
+    open_page();
+    UNTIL(!strcmp(requests, ALL_LOADED));
+    LOCKED(starts = 4; stops = 3); /* as before these cases */
 
     /* A ZIP list does not end the wait for the installed list. */
     LOCKED(snprintf(held, sizeof(held), "scan"));

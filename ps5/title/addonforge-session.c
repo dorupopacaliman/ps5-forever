@@ -96,11 +96,39 @@ static int page_open(void)
     return open;
 }
 
+int addonforge_session_retry(int (*attempt)(void *), void *context, unsigned limit_ms, const char *why)
+{
+    enum { PAUSE_MS = 100, SILENT_MS = 2000 };
+    struct timespec from, now;
+    int told = 0;
+    clock_gettime(CLOCK_MONOTONIC, &from);
+    for (;;)
+    {
+        long long elapsed;
+        int error;
+        if (!page_open()) return -ECANCELED;
+        if ((error = attempt(context)) <= 0) return error;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        elapsed = (now.tv_sec - from.tv_sec) * 1000LL + (now.tv_nsec - from.tv_nsec) / 1000000;
+        if (elapsed >= limit_ms) return -error;
+        if (!told && elapsed >= SILENT_MS)
+        {
+            told = 1;
+            session.host.progress(why, addonforge_session_epoch());
+        }
+        usleep(PAUSE_MS * 1000);
+    }
+}
+
 static void explain(int error, char *plain, size_t size)
 {
     if (plain[0]) return;
     if (error == -ETIMEDOUT)
         snprintf(plain, size, "The addon service did not answer in time.");
+    else if (error == -ADDONFORGE_ERROR_STARTING)
+        snprintf(plain, size, "Battle.net is still starting. Wait a moment, then reopen Addons.");
+    else if (error == -ADDONFORGE_ERROR_ELFLDR)
+        snprintf(plain, size, "Could not reach the PS5's ELF loader (port 9021). Start it, then reopen Addons.");
     else
         snprintf(plain, size, "Could not reach the addon service (error %d). Close and reopen Addons.",
                  error < 0 ? -error : error);

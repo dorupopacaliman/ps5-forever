@@ -2330,17 +2330,64 @@ static int forever_addons_control_secret_init(void)
     return 0;
 }
 
-static int forever_addons_control(const char *command)
+struct forever_addons_worker_boot
+{
+    const char *token;
+    atomic_int failed; /* its error, as soon as it is known */
+    int result;
+};
+
+/* The helper listens once Wine has booted and Battle.net was started. */
+#define FOREVER_ADDONS_HELPER_MS 60000
+#define FOREVER_ADDONS_ELFLDR_MS 10000
+
+struct forever_addons_helper
+{
+    struct forever_addons_worker_boot *boot;
+    int fd;
+    int error;
+};
+
+/* The helper was told to start the core: only then there is one to stop. */
+static int forever_addons_start_sent;
+
+static int forever_addons_helper_attempt(void *opaque)
+{
+    struct forever_addons_helper *helper = opaque;
+    int failed = atomic_load(&helper->boot->failed);
+    if (failed) return failed; /* the core alone is of no use */
+    helper->fd = pw_writebroker_connect_port(ADDONFORGE_CONTROL_PORT, io_now_ms() + 1000);
+    if (helper->fd >= 0) return 0;
+    helper->error = errno;
+    return ADDONFORGE_ERROR_STARTING;
+}
+
+/* `boot` for START, which waits for the helper. */
+static int forever_addons_control(const char *command, struct forever_addons_worker_boot *boot)
 {
     char response[32] = {0}, wire[256];
     size_t used = 0;
     int fd = -1, error = 0, length;
-    int64_t deadline;
-    unsigned timeout_ms = !strncmp(command, "STOP", 4) ? 750000 : 10000;
+    int64_t deadline, started = io_now_ms();
+    unsigned timeout_ms = boot ? 10000 : 750000;
     length = snprintf(wire, sizeof(wire), "AUTH %s %s\n",
                       forever_addons_control_token, command);
     if (length < 0 || (size_t)length >= sizeof(wire)) return -EFBIG;
-    for (unsigned attempt = 0; attempt < 100; attempt++)
+    if (boot)
+    {
+        struct forever_addons_helper helper = {.boot = boot, .fd = -1};
+        error = addonforge_session_retry(forever_addons_helper_attempt, &helper, FOREVER_ADDONS_HELPER_MS,
+                                         "Waiting for Battle.net to finish starting...");
+        io_log("forever addons helper result=%d errno=%d ms=%lld", error, helper.error,
+               (long long)(io_now_ms() - started));
+        if (error)
+        {
+            memset(wire, 0, sizeof(wire));
+            return error;
+        }
+        fd = helper.fd;
+    }
+    for (unsigned attempt = 0; fd < 0 && attempt < 100; attempt++)
     {
         deadline = io_now_ms() + 1000;
         fd = pw_writebroker_connect_port(ADDONFORGE_CONTROL_PORT, deadline);
@@ -2357,6 +2404,8 @@ static int forever_addons_control(const char *command)
         close(fd);
         return -error;
     }
+    /* Also without an answer: the core may run. */
+    if (boot) forever_addons_start_sent = 1;
     while (used < sizeof(response) - 1)
     {
         struct pollfd wait = {.fd = fd, .events = POLLIN};
@@ -2374,7 +2423,11 @@ static int forever_addons_control(const char *command)
         if (memchr(response, '\n', used)) break;
     }
     close(fd);
+    memset(wire, 0, sizeof(wire));
     response[used] = 0;
+    if (error || strcmp(response, "OK\n"))
+        io_log("forever addons helper answer=%.10s errno=%d start=%d ms=%lld", response, error, boot != NULL,
+               (long long)(io_now_ms() - started));
     if (error) return -error;
     if (strcmp(response, "OK\n")) return -EIO;
     return 0;
@@ -2408,16 +2461,20 @@ static int forever_addons_channels(struct forever_addon_install *channels, size_
     return error;
 }
 
-struct forever_addons_worker_boot
+static int forever_addons_worker_attempt(void *opaque)
 {
-    const char *token;
-    int result;
-};
+    const struct forever_addons_worker_boot *boot = opaque;
+    int error = pw_title_addon_worker_start(boot->token);
+    /* Nothing was sent to it: it can be tried again. */
+    return error == -ADDONFORGE_ERROR_ELFLDR ? ADDONFORGE_ERROR_ELFLDR : error;
+}
 
 static void *forever_addons_worker_boot(void *argument)
 {
     struct forever_addons_worker_boot *boot = argument;
-    boot->result = pw_title_addon_worker_start(boot->token);
+    boot->result = addonforge_session_retry(forever_addons_worker_attempt, boot, FOREVER_ADDONS_ELFLDR_MS,
+                                            "Waiting for the PS5's ELF loader...");
+    atomic_store(&boot->failed, boot->result);
     return NULL;
 }
 
@@ -2431,7 +2488,7 @@ static int forever_addons_start(const char *core_token, const char *worker_token
     atomic_store(&forever_addon_core_active, 1);
     started = !pthread_create(&thread, NULL, forever_addons_worker_boot, &boot);
     snprintf(control, sizeof(control), "START %s %s", core_token, worker_token);
-    error = forever_addons_control(control);
+    error = forever_addons_control(control, &boot);
     memset(control, 0, sizeof(control));
     if (started) pthread_join(thread, NULL);
     else forever_addons_worker_boot(&boot);
@@ -2441,9 +2498,13 @@ static int forever_addons_start(const char *core_token, const char *worker_token
 static int forever_addons_stop(const char *worker_token)
 {
     int worker_error = pw_title_addon_worker_stop(worker_token);
-    int error = forever_addons_control("STOP");
+    int error = forever_addons_start_sent ? forever_addons_control("STOP", NULL) : 0;
     if (worker_error) io_log("forever addon worker stop result=%d", worker_error);
-    if (!error) atomic_store(&forever_addon_core_active, 0);
+    if (!error)
+    {
+        forever_addons_start_sent = 0;
+        atomic_store(&forever_addon_core_active, 0);
+    }
     return error;
 }
 
@@ -3388,6 +3449,7 @@ static int pw_title_addon_worker_start(const char token[AW_TOKEN_BYTES])
         close(pw_addon_worker_lease_fd);
         pw_addon_worker_lease_fd = -1;
     }
+    if (outcome.status == PW_WRITEBROKER_ELFLDR_UNAVAILABLE && !outcome.sent) return -ADDONFORGE_ERROR_ELFLDR;
     return -(outcome.error ? outcome.error : EIO);
 }
 

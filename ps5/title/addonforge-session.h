@@ -12,7 +12,8 @@ struct addonforge_session_host
 {
     int (*channels)(struct forever_addon_install *channels, size_t *count);
     int (*secret)(char token[65]);
-    /* Starts the core and the native worker; both may still be booting. */
+    /* Starts the core and the native worker; both may still be booting. Can
+     * wait with addonforge_session_retry(). */
     int (*start)(const char *core_token, const char *worker_token);
     int (*stop)(const char *worker_token);
     void (*log)(const char *format, ...) __attribute__((format(printf, 1, 2)));
@@ -24,6 +25,15 @@ struct addonforge_session_host
     const char *saved;   /* file: what was installed, shown while the service starts */
 };
 
+/* From `start`, besides errno: what it needs is not there. */
+#define ADDONFORGE_ERROR_STARTING 10001 /* Battle.net, whose helper starts the core */
+#define ADDONFORGE_ERROR_ELFLDR   10002 /* the ELF loader that starts the worker */
+
+/* Until `attempt` returns 0 or a negative error. A positive one means "not there
+ * yet": it is tried again for `limit_ms` and while the page is open, which shows
+ * `why` when it takes longer, and then returned as a negative one. -ECANCELED
+ * when the page closed. */
+int addonforge_session_retry(int (*attempt)(void *), void *context, unsigned limit_ms, const char *why);
 int addonforge_session_init(const struct addonforge_session_host *host);
 int addonforge_session_action(enum forever_menu_command command, unsigned channel,
                               const char *key);
