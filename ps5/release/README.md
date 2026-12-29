@@ -129,7 +129,9 @@ Open **Addons** before pressing Play. **L1/R1** pick the WoW version,
 **Left/Right** switch between Installed, Updates, Find and ZIP files. **Cross** opens or installs, **Square** updates, **Triangle** updates
 all, **R3** removes. Changes load the next time WoW starts, or after `/reload`.
 
-Addons that an addon requires are installed with it when Find has them. Press
+What an addon from Find requires is installed with it when Find has exactly one
+addon for it and nothing is replaced. With a ZIP file or a GitHub link you install it
+yourself; the Installed tab says what is missing. Press
 **Cross** on an addon with modules, such as Improved Forever, to choose them.
 
 **Find:** the first row is for searching and for adding from GitHub. Type part

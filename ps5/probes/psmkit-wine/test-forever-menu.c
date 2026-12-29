@@ -1535,7 +1535,7 @@ static void test_state_machine(void)
         struct forever_addon_zip zip = {.supported = 1, .key = "f|usb0:2.zip", .title = "Two", .note = "New addon."};
         forever_menu_addon_zip(&copy, &zip);
         forever_menu_render(&copy, text, sizeof(text));
-        assert(strstr(text, " File on the USB drive: 2.zip\n"));
+        assert(strstr(text, " File on usb0:2.zip\n"));
         forever_menu_back(&copy);
         /* Without the drive the selection goes back to a file that is there. */
         both.count = 1;

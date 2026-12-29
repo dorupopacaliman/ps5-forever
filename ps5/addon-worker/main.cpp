@@ -39,12 +39,13 @@ constexpr std::size_t kReplyBytes = AW_REPLY_BYTES;
 std::array<char, kTokenBytes> token{};
 std::string root_path = kNativeRoot;
 std::string wow_root_path = kNativeWowRoot;
-std::string usb_root_path = AW_USB_ROOT;
+// No object: a drive that hangs may outlast main.
+const char *usb_root_path = AW_USB_ROOT;
 std::atomic<bool> stopping{false};
 std::atomic<unsigned> active_connections{0};
 std::atomic<unsigned> usb_connections{0}; // of those; a drive may not answer
 constexpr unsigned kMaxUsbConnections = 4;
-constexpr std::uint64_t kUsbStopMs = 2000;
+constexpr std::uint64_t kUsbStopMs = 1000; // the title waits 2000 for the port
 pthread_mutex_t job_lock = PTHREAD_MUTEX_INITIALIZER;
 constexpr unsigned kMaxConnections = 16;
 constexpr std::uint64_t kHandshakeMs = 5000;
@@ -936,8 +937,9 @@ int main()
     const auto usb_deadline = monotonic_ms() + kUsbStopMs;
     for (;;)
     {
-        const auto usb = usb_connections.load();
+        // In this order: none is added any more, so a job is never taken for a reader.
         const auto active = active_connections.load();
+        const auto usb = usb_connections.load();
         if (!active || (active <= usb && monotonic_ms() >= usb_deadline))
             break;
         timespec pause{0, 10000000};

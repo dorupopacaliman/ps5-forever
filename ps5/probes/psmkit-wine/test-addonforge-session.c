@@ -321,7 +321,7 @@ int main(void)
     assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_DELETE_ZIP, 0, "9f|x y.zip"));
     UNTIL(!menu.addon_loading);
     LOCKED(assert(!strcmp(menu.status, "Deleted x y.zip.")));
-    UNTIL(!strcmp(requests, "delete_archive;list_archives;scan;check_updates;"));
+    UNTIL(!strcmp(requests, "delete_archive;list_archives;scan;catalog_list;check_updates;"));
 
     /* A refused change says why, and the lists are read again. */
     LOCKED(fail_change = 1; requests[0] = 0; menu.addon_loading = 1);

@@ -634,8 +634,7 @@ static void *session_worker(void *unused)
                 change(&request);
                 /* The ZIP list first where the user is looking at it. */
                 if (channel_ready)
-                    more = request.command == FOREVER_MENU_COMMAND_ADDONS_DELETE_ZIP ?
-                            LOAD_ZIPS_NOW | LOAD_INSTALLED | LOAD_UPDATES :
+                    more = request.command == FOREVER_MENU_COMMAND_ADDONS_DELETE_ZIP ||
                            request.command == FOREVER_MENU_COMMAND_ADDONS_INSTALL_ZIP ?
                             (LOAD_AFTER_CHANGE & ~LOAD_ZIPS) | LOAD_ZIPS_NOW : LOAD_AFTER_CHANGE;
                 else publish_failure(FOREVER_ADDON_INSTALLED, channel_failure);

@@ -648,8 +648,6 @@ static int parse_row(enum forever_addon_tab tab, const char *begin, const char *
         {
             if (!json_string(begin, end, "needs", row->status, sizeof(row->status)) || !row->status[0])
                 snprintf(row->status, sizeof(row->status), "missing dependency");
-            json_string(begin, end, "needs_note", update_note, sizeof(update_note));
-            if (update_note[0]) memcpy(row->description, update_note, sizeof(row->description));
         }
         else if (!strcmp(raw_status, "curse-only"))
         {
@@ -657,6 +655,9 @@ static int parse_row(enum forever_addon_tab tab, const char *begin, const char *
             row->curse_only = 1;
         }
         else snprintf(row->status, sizeof(row->status), "up to date");
+        /* Also when the row has something else to say. */
+        if (json_string(begin, end, "needs_note", update_note, sizeof(update_note)) && update_note[0])
+            memcpy(row->description, update_note, sizeof(row->description));
         row->installable = 1;
     }
     return row->key[0] != 0;

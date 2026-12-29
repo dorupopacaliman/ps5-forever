@@ -373,7 +373,12 @@ static void view_zips(struct forever_menu_state *menu)
             else if (menu->addon_zip_rows[i].check_failed)
                 snprintf(heading->status, sizeof(heading->status), "Could not be read");
             else menu->addon_view[menu->addon_count++] = (unsigned short)i;
-        if (heading->status[0]) continue;
+        if (heading->status[0])
+        {
+            if (menu->addon_count > before)
+                snprintf(heading->status, sizeof(heading->status), "Not all could be read");
+            continue;
+        }
         if (menu->addon_count == before && !menu->addon_lists[FOREVER_ADDON_ZIPS].notice[0])
             snprintf(heading->status, sizeof(heading->status), "No ZIP files");
     }
@@ -1407,9 +1412,10 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
         int removing = menu->addon_confirmation == FOREVER_MENU_COMMAND_ADDONS_REMOVE;
         int zip = menu->addon_confirmation == FOREVER_MENU_COMMAND_ADDONS_INSTALL_ZIP;
         int file = menu->addon_confirmation == FOREVER_MENU_COMMAND_ADDONS_DELETE_ZIP;
-        const char *name = zip ? strchr(menu->addon_confirm.key, '|') + 1 : "";
-        /* "usb0:" cannot begin the name of a file in the PS5 folder. */
-        int usb = !strncmp(name, "usb", 3) && name[3] && name[4] == ':';
+        /* The whole name, which may be longer than a row. "usb0:" cannot begin
+         * the name of a file in the PS5 folder. */
+        const char *name = zip || file ? strchr(menu->addon_confirm.key, '|') + 1 : "";
+        int usb = zip && !strncmp(name, "usb", 3) && name[3] && name[4] == ':';
         char stays[96] = "Your settings for it stay.";
         if (menu->addon_confirm.modules == 1)
             snprintf(stays, sizeof(stays), "Its module is removed too. Your settings stay.");
@@ -1427,12 +1433,12 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
                  "%s Cancel\n"
                  "%s %s\n",
                  removing ? "Remove addon" : file ? "Delete ZIP file" : "Install from ZIP",
-                 menu->addon_confirm.name, zip && menu->addon_zip.version[0] ? " " : "",
+                 file ? name : menu->addon_confirm.name, zip && menu->addon_zip.version[0] ? " " : "",
                  zip ? menu->addon_zip.version : "",
                  zip ? menu->addon_zip.note : file ? "Only the ZIP file is deleted. An installed addon stays." : stays,
                  /* Always as many lines, which are clicked by their number. */
-                 usb ? "File on the USB drive: " : zip ? "File: " : file ? "This cannot be undone." : "Changes load the next time WoW starts, or type",
-                 usb ? name + 5 : name,
+                 usb ? "File on " : zip ? "File: " : file ? "This cannot be undone." : "Changes load the next time WoW starts, or type",
+                 zip ? name : "",
                  zip ? "Loads the next time WoW starts, or after /reload." : file ? "" : "/reload in WoW.",
                  mark(!menu->confirmation_selected),
                  mark(menu->confirmation_selected),

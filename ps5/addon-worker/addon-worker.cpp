@@ -1805,6 +1805,7 @@ int list_usb(const std::string &root, unsigned drive, const std::function<bool()
         close(opened);
         return -error;
     }
+    int unread = 0;
     while (archives.size() < kMaxUsbArchives)
     {
         if (cancelled())
@@ -1812,17 +1813,23 @@ int list_usb(const std::string &root, unsigned drive, const std::function<bool()
         errno = 0;
         const auto *entry = readdir(directory.get());
         if (!entry)
-            return -errno;
+            return errno ? -errno : unread;
         UsbArchive archive{drive, entry->d_name, 0, 0};
         struct stat info{};
-        if (!usb_archive_name(archive.name) ||
-            fstatat(dirfd(directory.get()), archive.name.c_str(), &info, AT_SYMLINK_NOFOLLOW) != 0 ||
-            !S_ISREG(info.st_mode))
+        if (!usb_archive_name(archive.name))
+            continue;
+        if (fstatat(dirfd(directory.get()), archive.name.c_str(), &info, AT_SYMLINK_NOFOLLOW) != 0)
+        {
+            if (errno != ENOENT)
+                unread = -errno;
+            continue;
+        }
+        if (!S_ISREG(info.st_mode))
             continue;
         describe(info, archive);
         archives.push_back(std::move(archive));
     }
-    return 0;
+    return unread;
 }
 
 int open_usb(const std::string &root, unsigned drive, const std::string &name, UsbArchive &archive)
