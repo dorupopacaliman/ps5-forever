@@ -126,8 +126,13 @@ static void *serve(void *unused)
     }
 }
 
+#define LOCKED(statement) do { pthread_mutex_lock(&lock); statement; pthread_mutex_unlock(&lock); } while (0)
+static int no_channels;
 static int host_channels(struct forever_addon_install *channels, size_t *count)
 {
+    int missing;
+    LOCKED(missing = no_channels);
+    if (missing) return -EIO;
     *count = 2;
     snprintf(channels[0].path, sizeof(channels[0].path), "C:\\WoW\\_retail_");
     snprintf(channels[0].label, sizeof(channels[0].label), "Retail");
@@ -136,6 +141,7 @@ static int host_channels(struct forever_addon_install *channels, size_t *count)
     return 0;
 }
 static int host_secret(char token[65]) { memset(token, 'a', 64); token[64] = 0; return 0; }
+static int refusals; /* starts without a place for the core */
 static int absent, retry_result; /* attempts until what `start` needs is there */
 static atomic_int attempts;
 static int attempt(void *unused)
@@ -162,7 +168,7 @@ static int host_start(const char *core, const char *worker)
     assert(strlen(core) == 64 && strlen(worker) == 64);
     pthread_mutex_lock(&lock);
     starts++;
-    error = start_error;
+    error = refusals && refusals-- > 0 ? -EIO : start_error;
     pthread_mutex_unlock(&lock);
     return error;
 }
@@ -214,7 +220,6 @@ static int apply(struct forever_menu_result result)
                                      result.key[0] ? result.key : NULL);
 }
 
-#define LOCKED(statement) do { pthread_mutex_lock(&lock); statement; pthread_mutex_unlock(&lock); } while (0)
 #define UNTIL(condition) do { int met = 0, tries = 0; \
     while (!met) { LOCKED(met = !!(condition)); if (!met) { usleep(2000); \
         if (++tries > 5000) { LOCKED(printf("%s:%d %s | %s | %s\n", __FILE__, __LINE__, #condition, requests, menu.status)); assert(0); } } } \
@@ -234,6 +239,15 @@ static void close_page(void)
 {
     LOCKED(forever_menu_close(&menu));
     assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_CLOSE, 0, NULL));
+}
+
+/* The page waits for its first list, which does not come. */
+static void cut_refresh(void)
+{
+    LOCKED(snprintf(held, sizeof(held), "scan"); requests[0] = 0; menu.addon_loading = 1);
+    atomic_store(&hold, 1);
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REFRESH, 0, NULL));
+    UNTIL(strstr(requests, "scan"));
 }
 
 static char saved[] = "/tmp/forever-addons-saved-XXXXXX";
@@ -278,12 +292,14 @@ int main(void)
         .channels = host_channels, .secret = host_secret, .start = host_start, .stop = host_stop,
         .log = host_log, .snapshot = host_snapshot, .zip = host_zip, .progress = host_progress};
     pthread_t thread;
+    unsigned closed, tried;
     struct forever_menu_result result;
     assert(!pthread_create(&thread, NULL, serve, NULL));
     while (!atomic_load(&port_ready)) usleep(1000);
     host.port = port;
     assert(!close(mkstemp(saved)));
     host.saved = saved;
+    host.patience_ms = 300;
     forever_menu_init(&menu);
     assert(addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_OPEN, 0, NULL) == -ENOTSUP);
     assert(!addonforge_session_init(&host));
@@ -421,7 +437,7 @@ int main(void)
     open_page();
     UNTIL(!menu.addon_loading);
     LOCKED(assert(strstr(menu.status, "Could not reach the addon service")));
-    LOCKED(assert(starts == 3 && stops == 3); start_error = 0);
+    LOCKED(assert(starts > 4 && stops == starts); starts = stops = 3; start_error = 0);
     close_page();
     open_page();
     UNTIL(!strcmp(requests, ALL_LOADED));
@@ -450,6 +466,113 @@ int main(void)
            absent = 0);
     close_page();
     open_page();
+    UNTIL(!strcmp(requests, ALL_LOADED));
+
+    /* No place for the core while Battle.net starts: it is tried again. */
+    LOCKED(stops = 0);
+    close_page();
+    UNTIL(stops == 1);
+    LOCKED(refusals = 3; starts = stops = 0; progress[0] = 0);
+    open_page();
+    UNTIL(!strcmp(requests, ALL_LOADED));
+    LOCKED(assert(starts == 4 && stops == 3 && !menu.addon_loading);
+           assert(!strcmp(progress, "Waiting for Battle.net to finish starting...")));
+
+    /* The core has to go during a list: the page stays and gets all of them. */
+    LOCKED(snprintf(held, sizeof(held), "scan"); requests[0] = 0; menu.addon_loading = 1);
+    atomic_store(&hold, 1);
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REFRESH, 0, NULL));
+    UNTIL(strstr(requests, "scan"));
+    LOCKED(requests[0] = 0);
+    assert(addonforge_session_yield(&closed));
+    atomic_store(&hold, 0);
+    UNTIL(!strcmp(requests, ALL_LOADED));
+    LOCKED(assert(starts == 5 && stops == 4 && !menu.addon_loading && !menu.status[0]));
+    /* When all is loaded: the same, and nothing on the page waits. */
+    LOCKED(requests[0] = 0);
+    assert(addonforge_session_yield(&closed));
+    UNTIL(!strcmp(requests, ALL_LOADED));
+    LOCKED(assert(starts == 6 && stops == 5 && !menu.addon_loading));
+    /* What a ZIP file has inside is asked for again. */
+    LOCKED(snprintf(held, sizeof(held), "inspect_archive"); requests[0] = 0; menu.addon_loading = 1);
+    atomic_store(&hold, 1);
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_INSPECT_ZIP, 0, "x y.zip"));
+    UNTIL(strstr(requests, "inspect_archive"));
+    LOCKED(requests[0] = 0);
+    assert(addonforge_session_yield(&closed));
+    atomic_store(&hold, 0);
+    UNTIL(strstr(requests, "set_install_path;inspect_archive;") && !menu.addon_loading);
+    UNTIL(strstr(requests, "catalog_refresh;catalog_list;check_updates;"));
+    /* What a change came to is still said when the core goes during the lists
+     * after it, and no other change is accepted in between. */
+    LOCKED(snprintf(held, sizeof(held), "scan"); requests[0] = 0; menu.addon_loading = 1; menu.status[0] = 0);
+    atomic_store(&hold, 1);
+    LOCKED(fail_change = 1);
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_UPDATE_ALL, 0, NULL));
+    UNTIL(strstr(requests, "update_all;scan;"));
+    LOCKED(fail_change = 0; requests[0] = 0);
+    assert(addonforge_session_yield(&closed));
+    assert(addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_UPDATE_ALL, 0, NULL) == -EBUSY);
+    atomic_store(&hold, 0);
+    UNTIL(!strcmp(requests, ALL_LOADED));
+    LOCKED(assert(!menu.addon_loading && strstr(menu.status, "The fixture says no.")));
+    /* A change is never made twice: then the page has to be paused. */
+    LOCKED(snprintf(held, sizeof(held), "update_all"); requests[0] = 0; menu.addon_loading = 1);
+    atomic_store(&hold, 1);
+    assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_UPDATE_ALL, 0, NULL));
+    UNTIL(strstr(requests, "update_all"));
+    LOCKED(stops = 0);
+    assert(!addonforge_session_yield(&closed) && closed == addonforge_session_epoch());
+    atomic_store(&hold, 0);
+    UNTIL(stops == 1);
+    LOCKED(assert(!strcmp(requests, "update_all;")); forever_menu_close(&menu));
+
+    /* It has to go and cannot be stopped: the page says so and does not wait. */
+    open_page();
+    UNTIL(!strcmp(requests, ALL_LOADED));
+    cut_refresh();
+    LOCKED(stop_error = -EIO);
+    assert(addonforge_session_yield(&closed));
+    atomic_store(&hold, 0);
+    UNTIL(!menu.addon_loading && strstr(menu.status, "error 5"));
+    LOCKED(stop_error = 0; forever_menu_close(&menu));
+    /* Nor for ever when the installed WoWs cannot be read then. */
+    open_page();
+    UNTIL(!strcmp(requests, ALL_LOADED));
+    cut_refresh();
+    LOCKED(no_channels = 1; stops = 0);
+    assert(addonforge_session_yield(&closed));
+    atomic_store(&hold, 0);
+    UNTIL(!menu.addon_loading && strstr(menu.status, "error 5"));
+    usleep(100000);
+    LOCKED(assert(stops == 1); no_channels = 0);
+    close_page();
+    /* It has to go just when the page is opened again: that is not forgotten. */
+    open_page();
+    UNTIL(!strcmp(requests, ALL_LOADED));
+    LOCKED(starts = 0);
+    close_page();
+    open_page();
+    assert(addonforge_session_yield(&closed));
+    UNTIL(starts >= 1 && strstr(requests, ALL_LOADED) && !menu.addon_loading);
+    /* A refresh does not cut off the start that the page waits for. */
+    LOCKED(absent = 5; requests[0] = 0; atomic_store(&attempts, 0));
+    assert(addonforge_session_yield(&closed));
+    UNTIL(atomic_load(&attempts) >= 1);
+    assert(addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REFRESH, 0, NULL) == -EBUSY);
+    UNTIL(!strcmp(requests, ALL_LOADED));
+    /* A start for a page that was closed ends, also when another one is open. */
+    LOCKED(stops = 0);
+    close_page();
+    UNTIL(stops == 1);
+    LOCKED(absent = 25; retry_result = starts = 0; atomic_store(&attempts, 0));
+    open_page();
+    UNTIL(atomic_load(&attempts) >= 2);
+    close_page();
+    open_page();
+    UNTIL(starts == 1);
+    LOCKED(assert(retry_result == -ECANCELED); tried = (unsigned)absent; absent = 0);
+    assert(tried > 0);
     UNTIL(!strcmp(requests, ALL_LOADED));
     LOCKED(starts = 4; stops = 3); /* as before these cases */
 

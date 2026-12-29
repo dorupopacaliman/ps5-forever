@@ -13,6 +13,7 @@
 #define CHANGE_TIMEOUT_MS (30 * 60 * 1000)
 #define CHANGE_AFTER_CLOSE_MS (12 * 60 * 1000)
 #define READY_TIMEOUT_MS 30000
+#define SHORT_ATTEMPT_MS 15000
 
 /* What is still to be loaded, in this order. */
 enum
@@ -44,6 +45,7 @@ static struct
     int ready, started; /* the host is known, the thread runs */
     int open;           /* the page is open */
     int changing;       /* what the page waits for is being done */
+    int mutating;       /* a change is being made */
     unsigned load;
     struct request request; /* a read: OPEN, REFRESH or INSPECT_ZIP */
     struct request change;  /* accepted, so it is made, also when the page closes */
@@ -51,6 +53,7 @@ static struct
 
 static atomic_uint epoch;
 static atomic_int interrupt_read, abandon_change;
+static atomic_int yielded; /* the core had to go: what fails now is done again */
 
 /* The thread's own. */
 static struct forever_addon_snapshot snapshot;
@@ -96,6 +99,12 @@ static int page_open(void)
     return open;
 }
 
+/* The page that is being worked for, not one opened after it. */
+static int wanted_still(void)
+{
+    return page_open() && current();
+}
+
 int addonforge_session_retry(int (*attempt)(void *), void *context, unsigned limit_ms, const char *why)
 {
     enum { PAUSE_MS = 100, SILENT_MS = 2000 };
@@ -106,7 +115,7 @@ int addonforge_session_retry(int (*attempt)(void *), void *context, unsigned lim
     {
         long long elapsed;
         int error;
-        if (!page_open()) return -ECANCELED;
+        if (!wanted_still()) return -ECANCELED;
         if ((error = attempt(context)) <= 0) return error;
         clock_gettime(CLOCK_MONOTONIC, &now);
         elapsed = (now.tv_sec - from.tv_sec) * 1000LL + (now.tv_nsec - from.tv_nsec) / 1000000;
@@ -114,7 +123,7 @@ int addonforge_session_retry(int (*attempt)(void *), void *context, unsigned lim
         if (!told && elapsed >= SILENT_MS)
         {
             told = 1;
-            session.host.progress(why, addonforge_session_epoch());
+            session.host.progress(why, seen);
         }
         usleep(PAUSE_MS * 1000);
     }
@@ -125,6 +134,8 @@ static void explain(int error, char *plain, size_t size)
     if (plain[0]) return;
     if (error == -ETIMEDOUT)
         snprintf(plain, size, "The addon service did not answer in time.");
+    else if (error == -EAGAIN)
+        snprintf(plain, size, "Battle.net is busy. Wait a moment, then reopen Addons.");
     else if (error == -ADDONFORGE_ERROR_STARTING)
         snprintf(plain, size, "Battle.net is still starting. Wait a moment, then reopen Addons.");
     else if (error == -ADDONFORGE_ERROR_ELFLDR)
@@ -174,6 +185,7 @@ static void publish(const char *failure)
 
 static void publish_failure(enum forever_addon_tab tab, const char *failure)
 {
+    if (atomic_load(&yielded)) return;
     memset(&snapshot, 0, offsetof(struct forever_addon_snapshot, rows));
     snapshot.tab = tab;
     snprintf(snapshot.notice, sizeof(snapshot.notice), "%s", failure);
@@ -327,7 +339,8 @@ done:
                      request->command, error, now_ms() - started, result);
 }
 
-static void inspect_zip(const char *name)
+/* Returns nonzero when it has to be done again. */
+static int inspect_zip(const char *name)
 {
     struct forever_addon_zip zip = {.epoch = seen};
     char arguments[2 * FOREVER_ADDON_KEY_BYTES + 32], plain[FOREVER_MENU_STATUS_BYTES] = {0};
@@ -340,7 +353,8 @@ static void inspect_zip(const char *name)
     if (!error) error = ask("inspect_archive", arguments, 180000, &interrupt_read, plain, sizeof(plain));
     if (!error) error = addonforge_parse_zip(response, &zip);
     session.host.log("forever addons zip result=%d supported=%d", error, zip.supported);
-    if (!current()) return;
+    if (!current()) return 0;
+    if (error && atomic_load(&yielded)) return 1;
     loading = 0;
     if (error)
     {
@@ -350,6 +364,7 @@ static void inspect_zip(const char *name)
         snprintf(zip.note, sizeof(zip.note), "%s", plain);
     }
     session.host.zip(&zip);
+    return 0;
 }
 
 /* The service is only useful with a WoW selected. 0, or the page knows why not. */
@@ -429,6 +444,7 @@ static void show_saved(unsigned wanted)
 static int stop_services(void)
 {
     int error = session.host.stop(worker_token);
+    atomic_store(&yielded, 0); /* that was about this core */
     session.host.log("forever addons stop result=%d", error);
     channel_ready = 0;
     /* It may still run and write files: stopping it is tried again. */
@@ -439,37 +455,68 @@ static int stop_services(void)
     return error;
 }
 
-static int start_services(void)
+static int start_once(void)
 {
-    long long started = now_ms();
+    long long started = now_ms(), ready;
     int error = 0;
     if (running)
     {
         /* Reopened before it was stopped. It may have ended by itself. */
         client.timeout_ms = 2000;
-        if (!broken && !addonforge_http_health(&client)) return 0;
+        if (!broken && !atomic_load(&yielded) && !addonforge_http_health(&client)) return 0;
         if ((error = stop_services())) return error;
     }
+    atomic_store(&yielded, 0);
     if ((error = session.host.secret(core_token)) || (error = session.host.secret(worker_token)))
         return error;
     client = (struct addonforge_client){
         .port = session.host.port ? session.host.port : ADDONFORGE_CORE_PORT, .token = core_token};
     error = session.host.start(core_token, worker_token);
     running = 1; /* also after an error: one of them may run */
+    ready = now_ms(); /* `start` may have waited for a long time */
     while (!error)
     {
         client.timeout_ms = 1000;
         if (!(error = addonforge_http_health(&client))) break;
-        if (!page_open()) error = -ECANCELED;
-        else if (now_ms() - started < READY_TIMEOUT_MS)
+        if (!wanted_still()) error = -ECANCELED;
+        else if (atomic_load(&yielded)) break;
+        else if (now_ms() - ready < READY_TIMEOUT_MS)
         {
             error = 0;
             usleep(50000);
         }
     }
+    if (atomic_load(&yielded)) error = -EAGAIN;
     session.host.log("forever addons start result=%d ms=%lld", error, now_ms() - started);
     if (error) stop_services();
     return error;
+}
+
+/* While Battle.net starts, its processes come and go: the core is refused a
+ * place, or has to give it up again. That passes. */
+static int start_services(void)
+{
+    const unsigned patience_ms = session.host.patience_ms ? session.host.patience_ms : 30000;
+    long long failed = 0;
+    for (;;)
+    {
+        long long started = now_ms();
+        int error, passes;
+        error = start_once();
+        if (!error) return 0;
+        if (broken) return error;
+        if (!wanted_still()) return -ECANCELED;
+        passes = error == -EAGAIN ||
+            (now_ms() - started < SHORT_ATTEMPT_MS && error != -ECANCELED && error != -ENOTSUP &&
+             error != -ADDONFORGE_ERROR_STARTING && error != -ADDONFORGE_ERROR_ELFLDR);
+        if (!failed)
+        {
+            failed = now_ms();
+            if (passes) session.host.progress("Waiting for Battle.net to finish starting...", seen);
+        }
+        if (!passes || now_ms() - failed >= patience_ms) return error;
+        for (unsigned i = 0; i < 20 && wanted_still(); i++) usleep(patience_ms * 1000 / 15 / 20);
+    }
 }
 
 /* What may still run cannot be used: it is stopped, as after a closed page, and
@@ -489,7 +536,6 @@ static unsigned open_channel(const struct request *request)
 {
     char plain[FOREVER_MENU_STATUS_BYTES] = {0};
     int error = 0;
-    result[0] = 0;
     channel_ready = 0;
     if (request->command == FOREVER_MENU_COMMAND_ADDONS_OPEN)
     {
@@ -514,6 +560,15 @@ static unsigned open_channel(const struct request *request)
         return 0;
     }
     return select_channel(request->channel) ? LOAD_ZIPS : LOAD_ALL;
+}
+
+/* After the core had to go: all of it again, in the same page. */
+static unsigned resume(void)
+{
+    struct request again = {.command = FOREVER_MENU_COMMAND_ADDONS_OPEN, .channel = channel};
+    session.host.log("forever addons yielded, starting again");
+    stop_services();
+    return open_channel(&again);
 }
 
 /* One list. Returns what is to be loaded because of it. */
@@ -546,7 +601,7 @@ static unsigned load(unsigned step)
     error = ask(lists[i].command, lists[i].arguments, lists[i].timeout_ms, &interrupt_read,
                 plain, sizeof(plain));
     /* Something else came first: this list is loaded after it. */
-    if (error == -ECANCELED)
+    if (error == -ECANCELED || (error && atomic_load(&yielded)))
     {
         if (step == LOAD_NEWER_CATALOG) refresh_cut = 1;
         return step;
@@ -584,7 +639,7 @@ static void wait_for_work(unsigned *retry_seconds)
     struct timespec until;
     if (session.open || !broken) *retry_seconds = 5;
     while (!session.change.command &&
-           (session.open ? !session.request.command && !session.load : !running || broken))
+           (session.open ? !session.request.command && !session.load && !atomic_load(&yielded) : !running || broken))
     {
         if (session.open || !broken)
         {
@@ -607,12 +662,28 @@ static void *session_worker(void *unused)
     {
         unsigned step = 0, more = 0;
         pthread_mutex_lock(&session.lock);
-        session.changing = 0;
+        session.changing = session.mutating = 0;
         wait_for_work(&retry_seconds);
+        /* Before anything else, which needs the service. */
+        if (session.open && atomic_load(&yielded))
+        {
+            atomic_store(&interrupt_read, 0);
+            if (!current()) result[0] = 0; /* else the page still has to hear of its change */
+            seen = atomic_load(&epoch);
+            session.changing = 1; /* a refresh would cut it off */
+            session.load = 0;
+            pthread_mutex_unlock(&session.lock);
+            more = resume();
+            pthread_mutex_lock(&session.lock);
+            if (session.open && current()) session.load |= more;
+            pthread_mutex_unlock(&session.lock);
+            continue;
+        }
         /* A change comes first: it was accepted for the WoW selected now. */
         if (session.change.command)
         {
             request = session.change;
+            session.mutating = 1;
             memset(&session.change, 0, sizeof(session.change));
         }
         else
@@ -650,14 +721,22 @@ static void *session_worker(void *unused)
         else if (request.command == FOREVER_MENU_COMMAND_ADDONS_INSPECT_ZIP)
         {
             loading = 1;
-            inspect_zip(request.key);
+            if (inspect_zip(request.key))
+            {
+                pthread_mutex_lock(&session.lock);
+                if (session.open && current() && !session.request.command) session.request = request;
+                pthread_mutex_unlock(&session.lock);
+            }
         }
         else
         {
             loading = 1;
             if (request.command == FOREVER_MENU_COMMAND_ADDONS_OPEN ||
                 request.command == FOREVER_MENU_COMMAND_ADDONS_REFRESH)
+            {
+                result[0] = 0;
                 more = open_channel(&request);
+            }
             else
             {
                 change(&request);
@@ -696,15 +775,20 @@ static void close_session(void)
     atomic_store(&interrupt_read, 1);
 }
 
-unsigned addonforge_session_pause(void)
+int addonforge_session_yield(unsigned *closed)
 {
-    unsigned closed;
+    int again;
     pthread_mutex_lock(&session.lock);
-    close_session();
-    closed = atomic_load(&epoch);
+    if ((again = session.open && !session.mutating && !session.change.command))
+    {
+        atomic_store(&yielded, 1);
+        atomic_store(&interrupt_read, 1);
+    }
+    else close_session();
+    *closed = atomic_load(&epoch);
     pthread_cond_signal(&session.wake);
     pthread_mutex_unlock(&session.lock);
-    return closed;
+    return again;
 }
 
 int addonforge_session_action(enum forever_menu_command command, unsigned wanted, const char *key)
@@ -728,7 +812,7 @@ int addonforge_session_action(enum forever_menu_command command, unsigned wanted
         goto done;
     }
     if (command != FOREVER_MENU_COMMAND_ADDONS_OPEN &&
-        (session.request.command || session.change.command || session.changing))
+        (session.request.command || session.change.command || session.changing || atomic_load(&yielded)))
     {
         error = -EBUSY;
         goto done;

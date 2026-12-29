@@ -1754,6 +1754,7 @@ static int is_battlenet_renderer(const struct wine_ps5_title_spawn *spawn)
  * a graceful stop or a successful kill does not by itself make it reusable. */
 static int reserve_spawn_slot(const struct wine_ps5_title_spawn *spawn, uint64_t nonce)
 {
+    static unsigned waiting; /* renderers, for the helper's slot: it may not come back before them */
     int chromium = is_chromium_subprocess(spawn), helper = 0, closed, index;
 #if !PW_RUNTIME_HEADLESS && !PW_RUNTIME_GPU
     helper = is_addonforge_core(spawn);
@@ -1766,6 +1767,7 @@ static int reserve_spawn_slot(const struct wine_ps5_title_spawn *spawn, uint64_t
             int64_t grace = io_now_ms() + 2000, deadline = grace + 2000;
             io_log("p1c supervisor yielding addon helper slot=%u windows_pid=%u for=%u",
                    i, slots[i].windows_pid, spawn->windows_pid);
+            waiting++;
             pthread_mutex_unlock(&lock);
             forever_title_addons_yield();
             pthread_mutex_lock(&lock);
@@ -1780,6 +1782,7 @@ static int reserve_spawn_slot(const struct wine_ps5_title_spawn *spawn, uint64_t
                 nanosleep(&pause, NULL);
                 pthread_mutex_lock(&lock);
             }
+            waiting--;
             break;
         }
     }
@@ -1788,7 +1791,8 @@ static int reserve_spawn_slot(const struct wine_ps5_title_spawn *spawn, uint64_t
 #if PW_RUNTIME_GPU
     closed |= game_ended;
 #endif
-    if (closed || ((chromium || helper) && occupied_slots() >= PW_CHILDREN - 1))
+    if (closed || (helper && waiting) ||
+        ((chromium || helper) && occupied_slots() >= PW_CHILDREN - 1))
     {
         char command[160];
         io_log("p1c supervisor refuse reason=reserve occupied=%u windows_pid=%u command=%s",

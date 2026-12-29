@@ -22,6 +22,7 @@ struct addonforge_session_host
     void (*zip)(const struct forever_addon_zip *zip);
     void (*progress)(const char *text, unsigned epoch);
     unsigned short port; /* 0: the core's own */
+    unsigned patience_ms; /* 0: as long as Battle.net's start needs */
     const char *saved;   /* file: what was installed, shown while the service starts */
 };
 
@@ -40,6 +41,10 @@ int addonforge_session_action(enum forever_menu_command command, unsigned channe
 /* An answer with another epoch belongs to a page or a WoW that is gone. */
 unsigned addonforge_session_epoch(void);
 /* CLOSE, not asked for by the user. Returns the epoch it made. */
-unsigned addonforge_session_pause(void);
+/* Battle.net needs the core's place now. The service stops and, while the page
+ * stays open, starts again and loads what was cut off: returns 1. While it is
+ * changing something, which cannot be repeated, the page is closed instead:
+ * returns 0, and the epoch from which on a page is a later one. */
+int addonforge_session_yield(unsigned *closed);
 
 #endif

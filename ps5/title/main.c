@@ -1168,8 +1168,11 @@ static void apply_menu_result(struct forever_menu_result result)
 #endif
         if (error)
         {
-            snprintf(status, sizeof(status), "Could not start the addon operation (error %d).",
-                     -error);
+            if (error == -EBUSY)
+                snprintf(status, sizeof(status), "The addon service is busy. Try again in a moment.");
+            else
+                snprintf(status, sizeof(status), "Could not start the addon operation (error %d).",
+                         -error);
             forever_menu_addon_error(&menu, status);
         }
         else if (result.command == FOREVER_MENU_COMMAND_WAGO_FILE ||

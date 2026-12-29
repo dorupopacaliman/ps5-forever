@@ -41,14 +41,18 @@ int sceKernelDebugOutText(int channel, const char *text)
 }
 
 static unsigned forever_title_addons_epoch(void) { return session_epoch; }
-static unsigned addonforge_session_pause(void)
+static int restarts, yield_calls; /* the page starts the service again by itself */
+static int addonforge_session_yield(unsigned *closed)
 {
     /* Stopping the Windows helper must not run while the supervisor lock is held. */
     assert(!pthread_mutex_trylock(&lock));
     pthread_mutex_unlock(&lock);
+    yield_calls += restarts;
+    if (restarts) return 1;
     addon_open = 0;
     stop_calls++;
-    return ++session_epoch;
+    *closed = ++session_epoch;
+    return 0;
 }
 static int kill_slot(struct pw_slot *slot)
 {
@@ -58,6 +62,8 @@ static int kill_slot(struct pw_slot *slot)
     if (reap_after_kill) forced_eof = clock_ms + 10;
     return 0;
 }
+static int core_returns; /* asks for a place as soon as its own is free */
+static void core_asks(void);
 static int admission_sleep(const struct timespec *pause, struct timespec *remaining)
 {
     assert(!remaining && pause->tv_sec == 0 && pause->tv_nsec == 10000000);
@@ -69,6 +75,7 @@ static int admission_sleep(const struct timespec *pause, struct timespec *remain
     {
         assert(!pw_slot_release(&slots[5], generation, addonforge_nonce));
         graceful_eof = forced_eof = 0;
+        if (core_returns) core_asks();
     }
     pthread_mutex_unlock(&lock);
     return 0;
@@ -76,6 +83,13 @@ static int admission_sleep(const struct timespec *pause, struct timespec *remain
 #define nanosleep admission_sleep
 #include "supervisor-admission.inc"
 #undef nanosleep
+static void core_asks(void)
+{
+    char *core[] = {"wine", "C:\\Forever\\Addons\\addonforge-core.exe", "serve", NULL};
+    struct wine_ps5_title_spawn spawn = {.argv = core, .windows_pid = 300};
+    assert(occupied_slots() == 5);
+    assert(reserve_spawn_slot(&spawn, 2000) == -1 && errno == EAGAIN);
+}
 
 static void fixture(unsigned occupied, int helper)
 {
@@ -151,6 +165,21 @@ int main(void)
     assert(!addon_open && strstr(addon_notice, "Close and reopen Addons"));
     assert(occupied_slots() == 6 && slots[5].nonce == 1000);
     pause_notice_consumer();
+
+    /* The page that starts the service again itself is not closed. */
+    fixture(6, 1);
+    restarts = 1;
+    graceful_eof = 500;
+    assert(admit(renderer) == 5 && yield_calls == 1 && !stop_calls && addon_open);
+    assert(pending_addon_text == ADDON_TEXT_NONE && !addon_notice[0]);
+    /* Nor does the new helper take the place that the renderer waits for. */
+    fixture(6, 1);
+    core_returns = 1;
+    graceful_eof = 500;
+    assert(admit(renderer) == 5 && slots[5].nonce == 1000);
+    fixture(5, 0);
+    assert(admit(core) == 5); /* nobody waits any more */
+    core_returns = restarts = 0;
 
     fixture(6, 1);
     reap_after_kill = 1;

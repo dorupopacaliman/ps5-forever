@@ -2386,6 +2386,8 @@ static int forever_addons_control(const char *command, struct forever_addons_wor
             return error;
         }
         fd = helper.fd;
+        /* Whatever becomes of it: the helper is there, so STOP will reach it too. */
+        forever_addons_start_sent = 1;
     }
     for (unsigned attempt = 0; fd < 0 && attempt < 100; attempt++)
     {
@@ -2404,8 +2406,6 @@ static int forever_addons_control(const char *command, struct forever_addons_wor
         close(fd);
         return -error;
     }
-    /* Also without an answer: the core may run. */
-    if (boot) forever_addons_start_sent = 1;
     while (used < sizeof(response) - 1)
     {
         struct pollfd wait = {.fd = fd, .events = POLLIN};
@@ -2539,12 +2539,14 @@ int forever_title_addons_action(enum forever_menu_command command, unsigned chan
     return error;
 }
 
-/* Admission pressure pauses the optional service, not Battle.net's renderer.
- * CLOSE drops what is loading and stops the service after a running change.
+/* Admission pressure stops the optional service, not Battle.net's renderer. It
+ * comes back by itself, except from the middle of a change: that is not made
+ * twice, and CLOSE stops the service after it.
  * The supervisor bounds its wait and can terminate the child if needed. */
 void forever_title_addons_yield(void)
 {
-    unsigned epoch = addonforge_session_pause();
+    unsigned epoch;
+    if (addonforge_session_yield(&epoch)) return;
     title_desktop_addons_pause(
         "Addons paused to keep Battle.net running. Close and reopen Addons to continue.", epoch);
 }
