@@ -62,6 +62,7 @@ static unsigned pending_addon_text_epoch;
 static int pending_voice_enabled, pending_voice_busy;
 static uint8_t physical_keys[256], forwarded_keys[256];
 static uint32_t physical_pad, menu_pad, physical_mouse, forwarded_mouse;
+static uint8_t physical_stick = 128; /* the right one, up and down */
 static enum forever_menu_command menu_ime_command;
 static int menu_hint_started;
 static struct forever_installer_continue installer_continue;
@@ -745,7 +746,10 @@ static void on_input(const struct input_event *event, void *context)
         else physical_mouse &= ~event->code;
     }
     else if (event->kind == INPUT_PAD)
+    {
         physical_pad = event->connected ? event->code & ~PAD_INTERCEPTED : 0;
+        physical_stick = event->connected ? event->ry : 128;
+    }
     if ((event->kind == INPUT_KEY && event->down) ||
         (event->kind == INPUT_MOUSE_BUTTON && event->down) ||
         (event->kind == INPUT_PAD && (physical_pad & ~previous_pad)))
@@ -781,14 +785,14 @@ static void on_input(const struct input_event *event, void *context)
 #endif
         if (menu.page == FOREVER_MENU_ADDON_PAGE)
         {
-            if (changed & physical_pad & PAD_LEFT)
+            if (changed & physical_pad & (PAD_LEFT | PAD_L1))
                 apply_menu_result(forever_menu_addon_button(&menu, FOREVER_ADDON_LEFT));
-            else if (changed & physical_pad & PAD_RIGHT)
+            else if (changed & physical_pad & (PAD_RIGHT | PAD_R1))
                 apply_menu_result(forever_menu_addon_button(&menu, FOREVER_ADDON_RIGHT));
-            else if (changed & physical_pad & PAD_L1)
-                apply_menu_result(forever_menu_addon_button(&menu, FOREVER_ADDON_L1));
-            else if (changed & physical_pad & PAD_R1)
-                apply_menu_result(forever_menu_addon_button(&menu, FOREVER_ADDON_R1));
+            else if (changed & physical_pad & PAD_L2)
+                apply_menu_result(forever_menu_addon_button(&menu, FOREVER_ADDON_L2));
+            else if (changed & physical_pad & PAD_R2)
+                apply_menu_result(forever_menu_addon_button(&menu, FOREVER_ADDON_R2));
             else if (changed & physical_pad & PAD_SQUARE)
                 apply_menu_result(forever_menu_addon_button(&menu, FOREVER_ADDON_SQUARE));
             else if (changed & physical_pad & PAD_TRIANGLE)
@@ -1436,6 +1440,7 @@ static int desktop_open(void)
     memset(physical_keys, 0, sizeof(physical_keys));
     memset(forwarded_keys, 0, sizeof(forwarded_keys));
     physical_pad = menu_pad = physical_mouse = forwarded_mouse = 0;
+    physical_stick = 128;
     input_draining = pending_menu_status_kind = 0;
     pending_addon_list = pending_addon_details = 0;
     pending_addon_text = ADDON_TEXT_NONE;
@@ -1454,6 +1459,20 @@ static int desktop_open(void)
     fprintf(stderr, "splash dismissed: %d\n", sceSystemServiceHideSplashScreen());
     return 0;
 }
+
+#ifdef PS5_TITLE_EMBEDDED
+static void menu_stick(uint64_t now)
+{
+    static struct forever_menu_stick stick;
+    /* Pressing the stick is R3: it must not move on to another addon. */
+    int step = forever_menu_stick_step(&stick, physical_stick,
+        forever_menu_is_open(&menu) && !menu_ime_command && !input_draining &&
+        !(physical_pad & PAD_R3), now);
+    if (!step) return;
+    forever_menu_move(&menu, step);
+    render_menu();
+}
+#endif
 
 static void desktop_frame(void)
 {
@@ -1526,6 +1545,9 @@ static void desktop_frame(void)
 #endif
 
     input_poll(on_input, NULL);
+#ifdef PS5_TITLE_EMBEDDED
+    menu_stick(now);
+#endif
 #if defined(PS5_TITLE_EMBEDDED) && defined(FOREVER_MENU_DIAG)
     menu_diag_step(now);
 #endif

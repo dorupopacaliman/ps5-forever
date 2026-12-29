@@ -1673,7 +1673,7 @@ static void test_state_machine(void)
 
     /* Another WoW: the old lists go at once, a late one of the old WoW is not kept. */
     menu.addon_loading = 0;
-    result = forever_menu_addon_button(&menu, FOREVER_ADDON_R1);
+    result = forever_menu_addon_button(&menu, FOREVER_ADDON_R2);
     assert(result.command == FOREVER_MENU_COMMAND_ADDONS_REFRESH && result.channel == 1);
     assert(!menu.addon_count && !menu.addon_lists[FOREVER_ADDON_FIND].loaded);
     snapshot.tab = FOREVER_ADDON_INSTALLED;
@@ -1710,6 +1710,26 @@ static void test_state_machine(void)
     assert(result.command == FOREVER_MENU_COMMAND_SET_FRAME_GENERATION && !result.enabled);
     forever_menu_commit(&menu, result.command, result.enabled);
     assert(menu.values.frame_generation == FOREVER_FG_OFF);
+}
+
+static void test_right_stick(void)
+{
+    struct forever_menu_stick stick = {0};
+    assert(!forever_menu_stick_step(&stick, 128, 1, 0));
+    assert(!forever_menu_stick_step(&stick, 180, 1, 0)); /* not far enough */
+    assert(forever_menu_stick_step(&stick, 255, 1, 1000) == 1);
+    assert(!forever_menu_stick_step(&stick, 255, 1, 350999));
+    assert(forever_menu_stick_step(&stick, 255, 1, 351000) == 1);
+    assert(!forever_menu_stick_step(&stick, 180, 1, 460999)); /* still held */
+    assert(forever_menu_stick_step(&stick, 180, 1, 461000) == 1);
+    assert(forever_menu_stick_step(&stick, 0, 1, 462000) == -1);
+    assert(!forever_menu_stick_step(&stick, 128, 1, 463000));
+    assert(forever_menu_stick_step(&stick, 0, 1, 464000) == -1);
+    /* R3, the keyboard or a closed menu: only after it was let go. */
+    assert(!forever_menu_stick_step(&stick, 0, 0, 465000));
+    assert(!forever_menu_stick_step(&stick, 0, 1, 9000000));
+    assert(!forever_menu_stick_step(&stick, 128, 1, 9000001));
+    assert(forever_menu_stick_step(&stick, 0, 1, 9000002) == -1);
 }
 
 static void test_wago_menu(void)
@@ -1829,6 +1849,7 @@ int main(void)
     test_exit_menu();
     test_find_search_and_github();
     test_wago_menu();
+    test_right_stick();
     snprintf(command, sizeof(command), "rm -rf '%s'", root);
     assert(!system(command));
     puts("forever menu helpers/state: PASS");

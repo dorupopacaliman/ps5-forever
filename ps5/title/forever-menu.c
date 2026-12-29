@@ -181,6 +181,30 @@ void forever_menu_move(struct forever_menu_state *menu, int direction)
     menu->selected = selectable[0];
 }
 
+int forever_menu_stick_step(struct forever_menu_stick *stick, int y, int active, unsigned long long now_us)
+{
+    enum { PUSHED = 64, LET_GO = 40, FIRST_REPEAT_US = 350000, REPEAT_US = 110000 };
+    int tilt = y - 128, distance = tilt < 0 ? -tilt : tilt;
+    int direction = distance < (stick->direction || stick->blocked ? LET_GO : PUSHED) ? 0 :
+        tilt < 0 ? -1 : 1;
+    if (!active) stick->blocked = 1;
+    if (!direction) stick->blocked = 0;
+    if (stick->blocked || !direction)
+    {
+        stick->direction = 0;
+        return 0;
+    }
+    if (direction != stick->direction)
+    {
+        stick->direction = direction;
+        stick->next_us = now_us + FIRST_REPEAT_US;
+        return direction;
+    }
+    if (now_us < stick->next_us) return 0;
+    stick->next_us = now_us + REPEAT_US;
+    return direction;
+}
+
 static struct forever_addon_row *tab_rows(struct forever_menu_state *menu, enum forever_addon_tab tab,
                                           size_t *capacity)
 {
@@ -683,13 +707,13 @@ struct forever_menu_result forever_menu_addon_button(
     if (menu->addon_loading) return none();
     switch (button)
     {
-    case FOREVER_ADDON_L1:
-    case FOREVER_ADDON_R1:
+    case FOREVER_ADDON_L2:
+    case FOREVER_ADDON_R2:
     {
         size_t count = menu->addon_channel_count;
         if (count < 2) return none();
         menu->addon_channel = (menu->addon_channel +
-            (button == FOREVER_ADDON_R1 ? 1 : count - 1)) % count;
+            (button == FOREVER_ADDON_R2 ? 1 : count - 1)) % count;
         forget_lists(menu);
         addon_working(menu, "Switching WoW version...");
         return addon_result(menu, FOREVER_MENU_COMMAND_ADDONS_REFRESH, NULL);
@@ -1310,7 +1334,7 @@ static void render_addons(const struct forever_menu_state *menu, char *text, siz
         if (tab == FOREVER_ADDON_UPDATES && updates) append(&writer, " (%zu)", updates);
         append(&writer, "%s", open ? "]" : "");
     }
-    append(&writer, "\n ---------------------------------------------\n");
+    append(&writer, "\tL1/R1\n ---------------------------------------------\n");
     for (size_t visible = 0; visible < visible_rows(menu); visible++)
     {
         size_t index = menu->addon_scroll + visible;
@@ -1354,6 +1378,7 @@ static void render_addons(const struct forever_menu_state *menu, char *text, siz
                selected->description : "No description is available.");
         if (menu->addon_tab != FOREVER_ADDON_ZIPS)
         {
+            append(&writer, " Version\t%s\n", selected->version[0] ? selected->version : "Unknown");
             append(&writer, " Source\t%s\n", selected->source[0] ? selected->source : "Unknown");
             append(&writer, " Last update\t%s\n",
                    selected->updated[0] ? selected->updated : "Unknown");

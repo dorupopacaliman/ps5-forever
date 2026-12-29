@@ -139,8 +139,9 @@ static void test_installed_statuses_and_plain_errors(void)
         "{\"key\":\"cat:update\",\"name\":\"Update Me\",\"status\":\"update\","
         "\"source\":{\"kind\":\"github\",\"id\":\"owner/update\"},"
         "\"source_label\":\"GitHub · owner/update\",\"notes\":\"Details\","
-        "\"updated_at\":\"2026-09-29T12:00:00Z\",\"update_available\":true},"
-        "{\"key\":\"cat:pinned\",\"name\":\"Pinned\",\"status\":\"ok\",\"pinned\":true},"
+        "\"updated_at\":\"2026-09-29T12:00:00Z\",\"update_available\":true,"
+        "\"installed_version\":\"update/v1.0\",\"remote_version\":\"update/v1.1\"},"
+        "{\"key\":\"cat:pinned\",\"name\":\"Pinned\",\"installed_version\":\"2.0\",\"remote_version\":\"2.0\",\"status\":\"ok\",\"pinned\":true},"
         "{\"key\":\"folder:missing\",\"name\":\"Needs Library\",\"status\":\"ok\","
         "\"missing_deps\":[{\"folder\":\"Library\"}]}]}";
     static struct forever_addon_snapshot snapshot;
@@ -153,15 +154,18 @@ static void test_installed_statuses_and_plain_errors(void)
     assert(!strcmp(snapshot.rows[0].source, "GitHub: owner/update"));
     assert(!strcmp(snapshot.rows[0].updated, "2026-09-29"));
     assert(snapshot.rows[0].update_available);
+    assert(!strcmp(snapshot.rows[0].version, "v1.0 (new: v1.1)"));
     assert(!strcmp(snapshot.rows[1].status, "pinned"));
+    assert(!strcmp(snapshot.rows[1].version, "2.0") && !snapshot.rows[2].version[0]);
     assert(!strcmp(snapshot.rows[2].status, "missing dependency"));
     static const char update_find[] =
         "{\"ok\":true,\"result\":{\"notice\":\"\",\"rows\":[{\"id\":\"update\",\"key\":\"cat:update\","
         "\"name\":\"Update Me\",\"github\":\"owner/update\",\"installed\":true,"
-        "\"update_available\":true}]}}";
+        "\"version\":\"v1.1\",\"update_available\":true}]}}";
     assert(!addonforge_parse_snapshot(FOREVER_ADDON_FIND, update_find, &snapshot,
                                      error, sizeof(error)));
     assert(!strcmp(snapshot.rows[0].status, "Update available"));
+    assert(!strcmp(snapshot.rows[0].version, "v1.1"));
     static const char untrusted[] =
         "{\"ok\":true,\"result\":[{\"key\":\"folder:emoji\",\"name\":\"Emoji 😀 漢字\","
         "\"status\":\"ok\",\"notes\":\"Résumé 🚀\"}]}";

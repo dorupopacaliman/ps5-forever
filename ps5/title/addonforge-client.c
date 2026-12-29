@@ -526,10 +526,17 @@ static void copy_date(char *output, size_t size, const char *input)
     output[length] = 0;
 }
 
+/* "spoken/v3.18.0": the first part only names one of several addons. */
+static const char *short_version(const char *version)
+{
+    const char *slash = strrchr(version, '/');
+    return slash && slash[1] ? slash + 1 : version;
+}
+
 static int parse_row(enum forever_addon_tab tab, const char *begin, const char *end,
                      struct forever_addon_row *row)
 {
-    char updated[64] = {0}, raw_status[48] = {0};
+    char updated[64] = {0}, raw_status[48] = {0}, version[96] = {0};
     char source_kind[24] = {0}, source_id[FOREVER_ADDON_SOURCE_BYTES] = {0};
     char update_note[FOREVER_ADDON_DETAIL_BYTES] = {0};
     const char *source_object, *source_end;
@@ -585,6 +592,9 @@ static int parse_row(enum forever_addon_tab tab, const char *begin, const char *
                  !strcmp(source_kind, "tukui") ? "TukUI" : source_kind,
                  source_id);
     copy_date(row->updated, sizeof(row->updated), updated);
+    if (json_string(begin, end, tab == FOREVER_ADDON_FIND ? "version" : "installed_version",
+                    version, sizeof(version)))
+        snprintf(row->version, sizeof(row->version), "%.24s", short_version(version));
     row->downloads = json_u64(begin, end, "downloads");
     row->update_available = json_bool(begin, end, "update_available");
     row->modules = (unsigned)json_u64(begin, end, "modules");
@@ -619,7 +629,16 @@ static int parse_row(enum forever_addon_tab tab, const char *begin, const char *
     {
         json_string(begin, end, "status", raw_status, sizeof(raw_status));
         row->update_available = row->update_available || !strcmp(raw_status, "update");
-        if (row->update_available) snprintf(row->status, sizeof(row->status), "update available");
+        if (row->update_available)
+        {
+            snprintf(row->status, sizeof(row->status), "update available");
+            if (json_string(begin, end, "remote_version", version, sizeof(version)) && version[0])
+            {
+                size_t used = strlen(row->version);
+                snprintf(row->version + used, sizeof(row->version) - used, "%s(new: %.20s)",
+                         used ? " " : "", short_version(version));
+            }
+        }
         else if (!strcmp(raw_status, "error") || !strcmp(raw_status, "unknown"))
         {
             row->check_failed = 1;

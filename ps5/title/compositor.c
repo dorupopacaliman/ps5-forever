@@ -985,9 +985,9 @@ static const char *menu_footer_text(void)
     static const char addon_footer[] =
         "\xe2\x9c\x95 Details   \xe2\x96\xa1 Update   \xe2\x96\xb3 All   R3 Remove   \xe2\x97\x8b Back";
     static const char find_footer[] =
-        "\xe2\x9c\x95 Select   \xe2\x96\xa1 Sort   L1/R1 WoW version   \xe2\x97\x8b Back";
+        "\xe2\x9c\x95 Select   \xe2\x96\xa1 Sort   L2/R2 WoW version   \xe2\x97\x8b Back";
     static const char zips_footer[] =
-        "\xe2\x9c\x95 Install   \xe2\x96\xa1 Look again   R3 Delete   L1/R1 WoW   \xe2\x97\x8b Back";
+        "\xe2\x9c\x95 Install   \xe2\x96\xa1 Look again   R3 Delete   L2/R2 WoW   \xe2\x97\x8b Back";
     if (!menu_shows_addons()) return main_footer;
     if (strstr(menu_text, "[Find]")) return find_footer;
     if (strstr(menu_text, "[ZIP files]")) return zips_footer;

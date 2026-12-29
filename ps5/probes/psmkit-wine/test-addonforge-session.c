@@ -335,7 +335,7 @@ int main(void)
 
     /* Another WoW: its lists only, and the old ones are gone at once. */
     LOCKED(requests[0] = 0);
-    result = button(FOREVER_ADDON_R1);
+    result = button(FOREVER_ADDON_R2);
     assert(result.command == FOREVER_MENU_COMMAND_ADDONS_REFRESH && result.channel == 1);
     LOCKED(assert(!menu.addon_lists[FOREVER_ADDON_INSTALLED].loaded));
     assert(!apply(result));

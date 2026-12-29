@@ -128,10 +128,10 @@ enum forever_addon_tab
 
 enum forever_addon_button
 {
-    FOREVER_ADDON_LEFT,
+    FOREVER_ADDON_LEFT, /* the other tab; also L1 and R1 */
     FOREVER_ADDON_RIGHT,
-    FOREVER_ADDON_L1,
-    FOREVER_ADDON_R1,
+    FOREVER_ADDON_L2, /* the other WoW */
+    FOREVER_ADDON_R2,
     FOREVER_ADDON_SQUARE,
     FOREVER_ADDON_TRIANGLE,
     FOREVER_ADDON_R3,
@@ -147,6 +147,7 @@ struct forever_addon_row
     char filter_description[FOREVER_ADDON_DETAIL_BYTES];
     char source[FOREVER_ADDON_SOURCE_BYTES];
     char updated[FOREVER_ADDON_DATE_BYTES];
+    char version[64];
     unsigned long long downloads;
     int installable;
     int update_available;
@@ -285,6 +286,15 @@ void forever_addon_snapshot_copy(struct forever_addon_snapshot *to, const struct
 void forever_menu_addon_error(struct forever_menu_state *menu, const char *text);
 int forever_menu_addon_pause(struct forever_menu_state *menu, const char *text);
 struct forever_menu_result forever_menu_back(struct forever_menu_state *menu);
+/* The right stick as up and down: -1, 1, or 0 for no step now. `y` is 0-255.
+ * Without `active` nothing moves, and the stick has to be let go first. */
+struct forever_menu_stick
+{
+    int direction;
+    int blocked;
+    unsigned long long next_us;
+};
+int forever_menu_stick_step(struct forever_menu_stick *stick, int y, int active, unsigned long long now_us);
 struct forever_menu_result forever_menu_click_line(struct forever_menu_state *menu, int line);
 /* Longer than a double click, whose second half must not answer the question
  * that the first one opened: Confirm can appear right under the pointer. */

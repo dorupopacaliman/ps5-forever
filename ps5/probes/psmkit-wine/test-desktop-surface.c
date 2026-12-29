@@ -647,6 +647,8 @@ static void test_menu_overlay(void)
                  "A small fixture used to verify the addon page layout.");
         snprintf(snapshot.rows[0].source, sizeof(snapshot.rows[0].source), "GitHub");
         snprintf(snapshot.rows[0].updated, sizeof(snapshot.rows[0].updated), "2026-10-17");
+        snprintf(snapshot.rows[0].version, sizeof(snapshot.rows[0].version), "%s",
+                 tab == FOREVER_ADDON_UPDATES ? "v20260812.01-release-can (new: v20260812.02-release)" : "v0.5.1");
         snapshot.rows[0].installable = 1;
         snapshot.rows[0].update_available = tab == FOREVER_ADDON_UPDATES;
         if (tab == FOREVER_ADDON_ZIPS)
