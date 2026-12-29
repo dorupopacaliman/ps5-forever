@@ -116,7 +116,7 @@ bool activate_session(const std::string &root, const std::string &wow_root,
                       const std::string &id, const std::string &channel,
                       const std::vector<ActivationEntry> &entries,
                       const std::function<bool()> &cancelled,
-                      std::uint64_t &move_ms, std::string &error);
+                      std::uint64_t &move_ms, std::string &error, bool only_new = false);
 // Unfinished activation is recovered before deletion; failed recovery retains backups.
 bool clean_session(const std::string &root, const std::string &wow_root,
                    const std::string &id, std::string &error);

@@ -25,6 +25,7 @@
 #define AW_COMMAND_CLEAN_ALL 5u
 #define AW_COMMAND_QUIT 6u
 #define AW_COMMAND_ACTIVATE 7u
+/* ACTIVATE with limit = 1 replaces nothing: an existing folder refuses all. */
 /* Read only, and beside a running job. LIST answers one PROGRESS per file:
  * done = size, total = modified, files = drive, path = name. READ is asked with
  * limit = drive, expected_size = length of the name, then the name; after READY

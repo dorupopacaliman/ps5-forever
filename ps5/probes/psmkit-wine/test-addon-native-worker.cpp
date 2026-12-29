@@ -525,6 +525,14 @@ int main()
         ExtractTimes times;
         assert(extract(root, id, bytes, cancelled, {}, times, error));
         std::uint64_t elapsed = 0;
+        // Refused as a whole where nothing may be replaced, in any spelling.
+        fs::create_directories(addons + "/gOOd2");
+        for (const char *name : {"Good", "gOOd2", "Good2"})
+            assert(!activate_session(root, wow_root, id, "_retail_",
+                                     {{"Fresh", "Fresh"}, {"Good", name}},
+                                     [] { return false; }, elapsed, error, true));
+        fs::remove(addons + "/gOOd2");
+        assert(get(addons + "/Good/Good.toc") == "old" && !fs::exists(addons + "/Fresh"));
         assert(activate_session(root, wow_root, id, "_retail_",
                                 {{"Good", "Good"}, {"Fresh", "Fresh"}},
                                 [] { return false; }, elapsed, error));

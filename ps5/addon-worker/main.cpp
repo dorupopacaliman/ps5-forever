@@ -617,7 +617,7 @@ bool handle_activate(int client, const Request &request)
         return send_reply(client, Phase::complete, -ECANCELED);
     std::uint64_t move_ms = 0;
     if (!activate_session(root_path, wow_root_path, request.id, channel, entries,
-                          cancelled, move_ms, error))
+                          cancelled, move_ms, error, request.limit == 1))
     {
         log_line("activate failed id=%s error=%s", request.id.c_str(), error.c_str());
         return send_reply(client, Phase::complete, cancelled() ? -ECANCELED : -EIO);

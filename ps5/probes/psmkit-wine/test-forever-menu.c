@@ -1537,6 +1537,17 @@ static void test_state_machine(void)
         forever_menu_render(&copy, text, sizeof(text));
         assert(strstr(text, " File on usb0:2.zip\n"));
         forever_menu_back(&copy);
+        /* Two names that a row shows alike are told apart before one is deleted. */
+        {
+            static struct forever_menu_state exact;
+            exact = copy;
+            exact.addon_selected = 1;
+            snprintf(exact.addon_zip_rows[0].key, sizeof(exact.addon_zip_rows[0].key),
+                     "  B\xc3\xa4g  \xe9\xbe\x8d 1.zip");
+            forever_menu_addon_button(&exact, FOREVER_ADDON_R3);
+            forever_menu_render(&exact, text, sizeof(text));
+            assert(strstr(text, "\n <20><20>B<00E4>g<20> <9F8D> 1.zip\n"));
+        }
         /* Without the drive the selection goes back to a file that is there. */
         both.count = 1;
         forever_menu_addon_snapshot(&copy, &both);

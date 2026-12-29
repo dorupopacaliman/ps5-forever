@@ -1501,7 +1501,7 @@ bool activate_session(const std::string &root, const std::string &wow_root,
                       const std::string &id, const std::string &channel,
                       const std::vector<ActivationEntry> &entries,
                       const std::function<bool()> &cancelled,
-                      std::uint64_t &move_ms, std::string &error)
+                      std::uint64_t &move_ms, std::string &error, bool only_new)
 {
     ActivationCancellation stop{cancelled};
     if (stop())
@@ -1579,6 +1579,11 @@ bool activate_session(const std::string &root, const std::string &wow_root,
         }
         else if (errno != ENOENT)
             return false;
+        if (only_new && (move.previous.inode != 0 || existing != installed_names.end()))
+        {
+            set_error(error, "an installed addon would be replaced");
+            return false;
+        }
         moves.push_back(std::move(move));
     }
     if (stop() || (mkdirat(session.get(), "old", 0700) != 0 && errno != EEXIST))

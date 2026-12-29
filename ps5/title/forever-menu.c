@@ -1340,6 +1340,31 @@ static void render_addons(const struct forever_menu_state *menu, char *text, siz
     else render_empty(menu, &writer);
 }
 
+/* A file name in which nothing looks like something else: the font has little
+ * more than ASCII, and spaces in front are not drawn. */
+static void exact_name(const char *name, char *text, size_t size)
+{
+    struct text_writer writer = {text, size, 0};
+    const unsigned char *at = (const unsigned char *)name;
+    int begun = 0;
+    if (size) text[0] = 0;
+    while (*at)
+    {
+        size_t bytes = utf8_size(at, strlen((const char *)at));
+        unsigned codepoint = bytes == 2 ? (at[0] & 0x1fu) : bytes == 3 ? (at[0] & 0x0fu) : at[0] & 0x07u;
+        if (bytes == 1 && *at > ' ' && *at < 0x7f) { append(&writer, "%c", *at); begun = 1; }
+        else if (bytes == 1 && *at == ' ' && begun && at[1] != ' ') append(&writer, " ");
+        else if (bytes <= 1) append(&writer, "<%02X>", *at);
+        else
+        {
+            for (size_t i = 1; i < bytes; i++) codepoint = codepoint << 6 | (at[i] & 0x3fu);
+            append(&writer, "<%04X>", codepoint);
+            begun = 1;
+        }
+        at += bytes ? bytes : 1;
+    }
+}
+
 void forever_menu_render(const struct forever_menu_state *menu, char *text, size_t size)
 {
     if (!size) return;
@@ -1414,9 +1439,11 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
         int file = menu->addon_confirmation == FOREVER_MENU_COMMAND_ADDONS_DELETE_ZIP;
         /* The whole name, which may be longer than a row. "usb0:" cannot begin
          * the name of a file in the PS5 folder. */
-        const char *name = zip || file ? strchr(menu->addon_confirm.key, '|') + 1 : "";
-        int usb = zip && !strncmp(name, "usb", 3) && name[3] && name[4] == ':';
+        const char *key = zip || file ? strchr(menu->addon_confirm.key, '|') + 1 : "";
+        int usb = zip && !strncmp(key, "usb", 3) && key[3] && key[4] == ':';
+        char name[8 * FOREVER_ADDON_KEY_BYTES];
         char stays[96] = "Your settings for it stay.";
+        exact_name(key, name, sizeof(name));
         if (menu->addon_confirm.modules == 1)
             snprintf(stays, sizeof(stays), "Its module is removed too. Your settings stay.");
         else if (menu->addon_confirm.modules)
