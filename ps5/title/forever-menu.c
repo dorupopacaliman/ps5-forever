@@ -1347,20 +1347,22 @@ static void exact_name(const char *name, char *text, size_t size)
 {
     struct text_writer writer = {text, size, 0};
     const unsigned char *at = (const unsigned char *)name;
-    int begun = 0, wraps = strlen(name) > 32;
+    /* A row holds more than 32 characters, but not of those that are spelled out. */
+    int plain = strlen(name) <= 32 && *name != ' ' && *name != '>' && !strstr(name, "  ");
+    for (const unsigned char *c = at; *c; c++) if (*c < ' ' || *c >= 0x7f || *c == '<') plain = 0;
     if (size) text[0] = 0;
     while (*at)
     {
         size_t bytes = utf8_size(at, strlen((const char *)at));
         unsigned codepoint = bytes == 2 ? (at[0] & 0x1fu) : bytes == 3 ? (at[0] & 0x0fu) : at[0] & 0x07u;
-        if (bytes == 1 && *at > ' ' && *at < 0x7f && *at != '<') { append(&writer, "%c", *at); begun = 1; }
-        else if (bytes == 1 && *at == ' ' && begun && !wraps && at[1] != ' ') append(&writer, " ");
+        if (bytes == 1 && *at > ' ' && *at < 0x7f && *at != '<' &&
+            (*at != '>' || at != (const unsigned char *)name)) append(&writer, "%c", *at);
+        else if (bytes == 1 && *at == ' ' && plain) append(&writer, " ");
         else if (bytes <= 1) append(&writer, "<%02X>", *at);
         else
         {
             for (size_t i = 1; i < bytes; i++) codepoint = codepoint << 6 | (at[i] & 0x3fu);
             append(&writer, "<%04X>", codepoint);
-            begun = 1;
         }
         at += bytes ? bytes : 1;
     }

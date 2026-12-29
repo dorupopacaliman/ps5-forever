@@ -1546,7 +1546,7 @@ static void test_state_machine(void)
                      "  B\xc3\xa4g  \xe9\xbe\x8d 1.zip");
             forever_menu_addon_button(&exact, FOREVER_ADDON_R3);
             forever_menu_render(&exact, text, sizeof(text));
-            assert(strstr(text, "\n <20><20>B<00E4>g<20> <9F8D> 1.zip\n"));
+            assert(strstr(text, "\n <20><20>B<00E4>g<20><20><9F8D><20>1.zip\n"));
             forever_menu_back(&exact);
             snprintf(exact.addon_zip_rows[0].key, sizeof(exact.addon_zip_rows[0].key),
                      "A<20>name that goes on in the next row.zip");

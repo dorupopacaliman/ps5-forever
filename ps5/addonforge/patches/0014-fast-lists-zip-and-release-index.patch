@@ -3851,10 +3851,10 @@ index 3b34f67..c7d1e78 100644
              }
 diff --git a/src-tauri/src/resolve_cache.rs b/src-tauri/src/resolve_cache.rs
 new file mode 100644
-index 0000000..d978dc6
+index 0000000..9aa4779
 --- /dev/null
 +++ b/src-tauri/src/resolve_cache.rs
-@@ -0,0 +1,360 @@
+@@ -0,0 +1,362 @@
 +//! Remembers what each release source answered, so looking at a list costs no
 +//! requests, and finds new GitHub releases without the API, whose limit (60 an
 +//! hour) is shared by everything behind one home connection.
@@ -3938,7 +3938,9 @@ index 0000000..d978dc6
 +    pub async fn refresh(&self, client: &reqwest::Client, fetch: crate::catalog::Fetch) -> bool {
 +        let before = self.shown(client).await;
 +        let _downloaded = self.downloaded.lock().await;
-+        let Some(index) = crate::catalog::stored_release_index(client, fetch).await else { return false };
++        let Some(index) = crate::catalog::stored_release_index(client, fetch).await else {
++            return self.take_news();
++        };
 +        let changed = *before != index;
 +        *self.known.lock().unwrap() = Some(Arc::new(index));
 +        self.take_news() | changed

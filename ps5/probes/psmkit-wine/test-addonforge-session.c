@@ -321,14 +321,15 @@ int main(void)
     assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_DELETE_ZIP, 0, "9f|x y.zip"));
     UNTIL(!menu.addon_loading);
     LOCKED(assert(!strcmp(menu.status, "Deleted x y.zip.")));
-    UNTIL(!strcmp(requests, "delete_archive;list_archives;scan;catalog_list;check_updates;"));
+    UNTIL(!strcmp(requests, "delete_archive;list_archives;scan;catalog_list;check_updates;"
+                            "catalog_refresh;catalog_list;check_updates;"));
 
     /* A refused change says why, and the lists are read again. */
     LOCKED(fail_change = 1; requests[0] = 0; menu.addon_loading = 1);
     assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_INSTALL_GITHUB, 0, "o/r"));
     UNTIL(!menu.addon_loading);
     LOCKED(assert(!strcmp(menu.status, "The fixture says no.")); fail_change = 0);
-    UNTIL(!strcmp(requests, "install_github;" RELOADED));
+    UNTIL(!strcmp(requests, "install_github;" RELOADED "catalog_refresh;catalog_list;check_updates;"));
 
     /* Another WoW: its lists only, and the old ones are gone at once. */
     LOCKED(requests[0] = 0);

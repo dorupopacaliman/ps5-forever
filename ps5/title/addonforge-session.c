@@ -24,7 +24,8 @@ enum
     LOAD_UPDATES = 1 << 4,
     LOAD_NEWER_CATALOG = 1 << 5,
     LOAD_ALL = LOAD_INSTALLED | LOAD_CATALOG | LOAD_ZIPS | LOAD_UPDATES | LOAD_NEWER_CATALOG,
-    LOAD_AFTER_CHANGE = LOAD_INSTALLED | LOAD_CATALOG | LOAD_ZIPS | LOAD_UPDATES,
+    /* The check of what is new may have brought a newer release list. */
+    LOAD_AFTER_CHANGE = LOAD_ALL,
 };
 
 struct request
