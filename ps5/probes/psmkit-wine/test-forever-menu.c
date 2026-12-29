@@ -1547,6 +1547,12 @@ static void test_state_machine(void)
             forever_menu_addon_button(&exact, FOREVER_ADDON_R3);
             forever_menu_render(&exact, text, sizeof(text));
             assert(strstr(text, "\n <20><20>B<00E4>g<20> <9F8D> 1.zip\n"));
+            forever_menu_back(&exact);
+            snprintf(exact.addon_zip_rows[0].key, sizeof(exact.addon_zip_rows[0].key),
+                     "A<20>name that goes on in the next row.zip");
+            forever_menu_addon_button(&exact, FOREVER_ADDON_R3);
+            forever_menu_render(&exact, text, sizeof(text));
+            assert(strstr(text, "\n A<3C>20>name<20>that<20>goes<20>on<20>in<20>the<20>next<20>row.zip\n"));
         }
         /* Without the drive the selection goes back to a file that is there. */
         both.count = 1;

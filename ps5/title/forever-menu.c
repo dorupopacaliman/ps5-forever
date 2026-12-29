@@ -1341,19 +1341,20 @@ static void render_addons(const struct forever_menu_state *menu, char *text, siz
 }
 
 /* A file name in which nothing looks like something else: the font has little
- * more than ASCII, and spaces in front are not drawn. */
+ * more than ASCII, and spaces in front are not drawn, also not where a long
+ * name goes on in the next row. */
 static void exact_name(const char *name, char *text, size_t size)
 {
     struct text_writer writer = {text, size, 0};
     const unsigned char *at = (const unsigned char *)name;
-    int begun = 0;
+    int begun = 0, wraps = strlen(name) > 32;
     if (size) text[0] = 0;
     while (*at)
     {
         size_t bytes = utf8_size(at, strlen((const char *)at));
         unsigned codepoint = bytes == 2 ? (at[0] & 0x1fu) : bytes == 3 ? (at[0] & 0x0fu) : at[0] & 0x07u;
-        if (bytes == 1 && *at > ' ' && *at < 0x7f) { append(&writer, "%c", *at); begun = 1; }
-        else if (bytes == 1 && *at == ' ' && begun && at[1] != ' ') append(&writer, " ");
+        if (bytes == 1 && *at > ' ' && *at < 0x7f && *at != '<') { append(&writer, "%c", *at); begun = 1; }
+        else if (bytes == 1 && *at == ' ' && begun && !wraps && at[1] != ' ') append(&writer, " ");
         else if (bytes <= 1) append(&writer, "<%02X>", *at);
         else
         {
