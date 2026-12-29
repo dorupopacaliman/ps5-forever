@@ -1,5 +1,5 @@
 diff --git a/src-tauri/src/catalog.rs b/src-tauri/src/catalog.rs
-index 72ff4b9..6c8a487 100644
+index 72ff4b9..b44b207 100644
 --- a/src-tauri/src/catalog.rs
 +++ b/src-tauri/src/catalog.rs
 @@ -9,8 +9,29 @@ pub const BUNDLED: &str = include_str!("../../catalog/forever.json");
@@ -73,16 +73,17 @@ index 72ff4b9..6c8a487 100644
      }
      let fetched = async {
          let mut request = client.get(url).timeout(Duration::from_secs(6));
-@@ -181,12 +202,160 @@ async fn github_index(client: &reqwest::Client, url: &str,
+@@ -181,12 +202,163 @@ async fn github_index(client: &reqwest::Client, url: &str,
          }
          parse_github(&record.text).unwrap()
      } else {
 -        cached.and_then(|c| parse_github(&c.text).ok())
 -            .unwrap_or_else(|| parse_github(BUNDLED_GITHUB).expect("build-validated GitHub snapshot"))
 +        rows.unwrap_or_else(bundled_rows)
-+    }
-+}
-+
+     }
+ }
+ 
+-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 +fn bundled_rows() -> Vec<GithubRow> {
 +    parse_github(BUNDLED_GITHUB).expect("build-validated GitHub snapshot")
 +}
@@ -119,7 +120,7 @@ index 72ff4b9..6c8a487 100644
 +/// repository alone does not make add-ons belong together.
 +#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
 +pub struct Suite {
-+    github: String,
++    pub github: String,
 +    name: String,
 +    #[serde(default)]
 +    desc: String,
@@ -147,10 +148,9 @@ index 72ff4b9..6c8a487 100644
 +            && self.parts().all(|part| !part.folder.is_empty() && !part.tag.is_empty()
 +                && seen.insert(part.folder.to_ascii_lowercase())
 +                && part.needs.iter().all(|need| self.part(need).is_some()))
-     }
- }
- 
--#[derive(Serialize, Deserialize, Clone, Debug, Default)]
++    }
++}
++
 +#[derive(Deserialize, Default)]
 +struct Extra {
 +    #[serde(default)]
@@ -212,11 +212,14 @@ index 72ff4b9..6c8a487 100644
 +        } else {
 +            entry.github = source.github.clone();
 +            entry.wowi = source.wowi;
++            entry.catalog_updated_at = public.iter().find(|p| if source.wowi.is_some() { p.wowi == source.wowi }
++                else { p.github.is_some() && p.github == source.github && p.release_tag_prefix.is_none() })
++                .and_then(|p| p.catalog_updated_at.clone());
 +        }
 +    }
 +}
 +
-+async fn stored_release_index(client: &reqwest::Client, fetch: Fetch) -> Option<crate::sources::github::ReleaseIndex> {
++pub async fn stored_release_index(client: &reqwest::Client, fetch: Fetch) -> Option<crate::sources::github::ReleaseIndex> {
 +    let path = crate::state::AppState::dir().join("catalogue-cache").join("releases.json");
 +    let valid = |v: &serde_json::Value| v["format"] == 1 && v["repos"].as_object().is_some_and(|r| !r.is_empty());
 +    let stored = cached_json(client, RELEASES_URL, &path, fetch, valid).await?;
@@ -237,7 +240,7 @@ index 72ff4b9..6c8a487 100644
  pub struct CatalogEntry {
      pub id: String,
      pub name: String,
-@@ -242,10 +411,16 @@ pub struct CatalogEntry {
+@@ -242,10 +414,16 @@ pub struct CatalogEntry {
      /// Date the entry was added (YYYY-MM-DD). Feeds "New in the catalogue".
      #[serde(default)]
      pub added: Option<String>,
@@ -255,7 +258,7 @@ index 72ff4b9..6c8a487 100644
  pub struct Bundle {
      pub id: String,
      pub name: String,
-@@ -261,7 +436,7 @@ pub struct Bundle {
+@@ -261,7 +439,7 @@ pub struct Bundle {
  
  /// A free, author-requested spotlight for one week (or any date range).
  /// Applied for with the "Feature my addon" issue form; added by pull request.
@@ -264,7 +267,7 @@ index 72ff4b9..6c8a487 100644
  pub struct Featured {
      pub id: String,
      /// Inclusive dates, YYYY-MM-DD.
-@@ -272,7 +447,7 @@ pub struct Featured {
+@@ -272,7 +450,7 @@ pub struct Featured {
      pub blurb: String,
  }
  
@@ -273,7 +276,7 @@ index 72ff4b9..6c8a487 100644
  pub struct Catalog {
      #[serde(default)]
      pub flavor: String,
-@@ -289,7 +464,7 @@ pub struct Catalog {
+@@ -289,7 +467,7 @@ pub struct Catalog {
  /// Popularity feed written daily by a GitHub Action (`catalog/stats.json`):
  /// release download totals and last-release dates, so the app never has to
  /// hit the GitHub API itself.
@@ -282,7 +285,7 @@ index 72ff4b9..6c8a487 100644
  pub struct StatEntry {
      #[serde(default)]
      pub downloads: Option<u64>,
-@@ -300,7 +475,7 @@ pub struct StatEntry {
+@@ -300,7 +478,7 @@ pub struct StatEntry {
      pub source: String,
  }
  
@@ -291,7 +294,7 @@ index 72ff4b9..6c8a487 100644
  pub struct Stats {
      #[serde(default)]
      pub updated: String,
-@@ -313,22 +488,10 @@ pub const BUNDLED_STATS: &str = include_str!("../../catalog/stats.json");
+@@ -313,22 +491,10 @@ pub const BUNDLED_STATS: &str = include_str!("../../catalog/stats.json");
  pub const STATS_URL: &str =
      "https://raw.githubusercontent.com/Topher121/AddonForge/main/catalog/stats.json";
  
@@ -318,7 +321,7 @@ index 72ff4b9..6c8a487 100644
  }
  
  pub fn bundled() -> Catalog {
-@@ -351,14 +514,14 @@ fn now() -> u64 {
+@@ -351,14 +517,14 @@ fn now() -> u64 {
  }
  
  async fn cached_json(
@@ -336,7 +339,7 @@ index 72ff4b9..6c8a487 100644
          return cached.map(|c| c.data);
      }
      let fetched = async {
-@@ -373,7 +536,7 @@ async fn cached_json(
+@@ -373,7 +539,7 @@ async fn cached_json(
          }
          Some(record.data)
      } else {
@@ -345,7 +348,43 @@ index 72ff4b9..6c8a487 100644
      }
  }
  
-@@ -445,7 +608,10 @@ fn compose(flavor: crate::flavor::Flavor, mut cat: Catalog,
+@@ -393,6 +559,19 @@ fn compatible(value: &serde_json::Value, key: &str, flavor: crate::flavor::Flavo
+         versions.iter().filter_map(|v| v.as_str()).any(|p| current_patch(flavor, p)))
+ }
+ 
++/// The day of a time in milliseconds since 1970, as YYYY-MM-DD.
++fn day_of(millis: i64) -> String {
++    // Years that begin in March, so that a leap day is the last one.
++    let days = millis.div_euclid(86_400_000) + 719_468;
++    let (era, of_era) = (days.div_euclid(146_097), days.rem_euclid(146_097));
++    let year = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
++    let of_year = of_era - (365 * year + year / 4 - year / 100);
++    let month = (5 * of_year + 2) / 153;
++    let day = of_year - (153 * month + 2) / 5 + 1;
++    let month = if month < 10 { month + 3 } else { month - 9 };
++    format!("{:04}-{month:02}-{day:02}", year + era * 400 + i64::from(month <= 2))
++}
++
+ fn public_entries(wowi: &serde_json::Value, tukui: &serde_json::Value,
+                   flavor: crate::flavor::Flavor) -> Vec<CatalogEntry> {
+     let mut entries = Vec::new();
+@@ -403,6 +582,7 @@ fn public_entries(wowi: &serde_json::Value, tukui: &serde_json::Value,
+             id: format!("wowi-{id}"), name: name.into(), wowi: Some(id),
+             desc: format!("WoWInterface · {}", file["author"].as_str().unwrap_or("")),
+             url: Some(format!("https://www.wowinterface.com/downloads/info{id}")),
++            catalog_updated_at: file["lastUpdate"].as_i64().filter(|&at| at > 0).map(day_of),
+             forever: Some(true), ..Default::default()
+         });
+     }
+@@ -415,6 +595,7 @@ fn public_entries(wowi: &serde_json::Value, tukui: &serde_json::Value,
+             folders: addon["directories"].as_array().into_iter().flatten()
+                 .filter_map(|v| v.as_str().map(str::to_owned)).collect(),
+             url: Some(format!("https://tukui.org/{slug}")),
++            catalog_updated_at: addon["last_update"].as_str().filter(|d| !d.is_empty()).map(str::to_owned),
+             forever: Some(true), ..Default::default()
+         });
+     }
+@@ -445,7 +626,10 @@ fn compose(flavor: crate::flavor::Flavor, mut cat: Catalog,
          ("xanchat", "XanChat", "Xruptor/XanChat", "XanChat", false),
      ] {
          if only_five && !five_families { continue; }
@@ -357,7 +396,15 @@ index 72ff4b9..6c8a487 100644
              cat.addons.push(CatalogEntry {
                  id: id.into(), name: name.into(), github: Some(repo.into()),
                  folders: vec![folder.into()], desc: "GitHub author release".into(),
-@@ -495,32 +661,39 @@ fn compose(flavor: crate::flavor::Flavor, mut cat: Catalog,
+@@ -469,6 +653,7 @@ fn compose(flavor: crate::flavor::Flavor, mut cat: Catalog,
+                 || (entry.github.is_none() && entry.wowi.is_some() && e.wowi == entry.wowi)
+                 || (entry.tukui.is_some() && e.tukui == entry.tukui)) {
+             if existing.id.starts_with("tukui-") { *existing = entry; }
++            else if existing.catalog_updated_at.is_none() { existing.catalog_updated_at = entry.catalog_updated_at; }
+         } else { cat.addons.push(entry); }
+     }
+     cat.bundles = vec![
+@@ -495,32 +680,39 @@ fn compose(flavor: crate::flavor::Flavor, mut cat: Catalog,
  }
  
  pub async fn load_for(client: &reqwest::Client, flavor: crate::flavor::Flavor,
@@ -404,7 +451,36 @@ index 72ff4b9..6c8a487 100644
      (compose(flavor, base, public), "GitHub catalogue + secondary public indexes")
  }
  
-@@ -591,13 +764,13 @@ mod live_tests {
+@@ -530,6 +722,28 @@ mod live_tests {
+     use crate::flavor::Flavor;
+     use serde_json::json;
+ 
++    #[test]
++    fn every_list_brings_its_own_dates() {
++        for (millis, day) in [(0, "1970-01-01"), (86_399_999, "1970-01-01"), (1_709_164_800_000, "2024-02-29"),
++            (1_724_089_877_000, "2024-08-19"), (1_798_761_599_000, "2026-12-31")] {
++            assert_eq!(day_of(millis), day);
++        }
++        let entries = public_entries(
++            &serde_json::json!([{"id": 7, "title": "A", "gameVersions": ["1.60.1"], "lastUpdate": 1_724_089_877_000_i64},
++                {"id": 8, "title": "B", "gameVersions": ["1.60.1"]}]),
++            &serde_json::json!([{"slug": "c", "name": "C", "url": "https://example.org", "patch": ["1.60.1"],
++                "last_update": "2026-12-02"}]),
++            crate::flavor::Flavor::Forever);
++        assert_eq!(entries.iter().map(|e| e.catalog_updated_at.as_deref()).collect::<Vec<_>>(),
++            [Some("2024-08-19"), None, Some("2026-12-02")]);
++        // An add-on of the small list takes the date of the same file.
++        let base = Catalog { addons: vec![CatalogEntry { id: "mine".into(), wowi: Some(7), ..Default::default() }],
++            ..Default::default() };
++        let cat = compose(crate::flavor::Flavor::Forever, base, entries);
++        let mine = cat.addons.iter().find(|e| e.id == "mine").unwrap();
++        assert_eq!(mine.catalog_updated_at.as_deref(), Some("2024-08-19"));
++    }
++
+     const CSV_FIXTURE: &str = "id,name,full_name,url,description,last_updated,flavors,curse_id,wago_id,wowi_id,has_release_json,last_seen\n\
+         42,Quoted,Owner/Repo,https://github.com/Owner/Repo,\"Comma, \"\"quote\"\"\nand newline\",2026-10-18,\"mainline,mists,bcc,classic,forever\",123,key,7,True,2026-10-18\n\
+         43,Other,Owner/Other,https://github.com/Owner/Other,Other,2026-10-18,wrath,,,,False,2026-10-18\n";
+@@ -591,13 +805,13 @@ mod live_tests {
              record.source_url = url.clone();
              let matching_github = serde_json::to_vec(&record).unwrap();
              std::fs::write(&github_path, &matching_github).unwrap();
@@ -420,7 +496,7 @@ index 72ff4b9..6c8a487 100644
              server.join().unwrap();
              assert_eq!(data[0]["id"], 42);
              assert_eq!(std::fs::read(&json_path).unwrap(), public);
-@@ -609,9 +782,9 @@ mod live_tests {
+@@ -609,9 +823,9 @@ mod live_tests {
          for path in [&github_path, &json_path] {
              std::fs::OpenOptions::new().append(true).open(path).unwrap().write_all(&padding).unwrap();
          }
@@ -432,7 +508,7 @@ index 72ff4b9..6c8a487 100644
          std::fs::write(&json_path, &public).unwrap();
          assert_eq!(store_cache(&json_path, &padding).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
          assert_eq!(std::fs::read(&json_path).unwrap(), public);
-@@ -745,7 +918,7 @@ mod live_tests {
+@@ -745,7 +959,7 @@ mod live_tests {
              write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                  body.len()).unwrap();
          });
@@ -441,7 +517,7 @@ index 72ff4b9..6c8a487 100644
          server.join().unwrap();
  
          let foreign = serde_json::json!({
-@@ -754,7 +927,7 @@ mod live_tests {
+@@ -754,7 +968,7 @@ mod live_tests {
          });
          std::fs::write(&path, serde_json::to_vec(&foreign).unwrap()).unwrap();
          assert_eq!(
@@ -450,7 +526,7 @@ index 72ff4b9..6c8a487 100644
              parse_github(BUNDLED_GITHUB).unwrap().len());
          std::fs::remove_dir_all(dir).unwrap();
      }
-@@ -777,12 +950,12 @@ mod live_tests {
+@@ -777,12 +991,12 @@ mod live_tests {
          drop(offline);
          let client = reqwest::Client::builder()
              .proxy(reqwest::Proxy::all(proxy).unwrap()).build().unwrap();
@@ -466,7 +542,7 @@ index 72ff4b9..6c8a487 100644
          assert!(rows.iter().any(|row| row.id == "1417882268:polestar-recorder-zip"));
          // An offline migration uses the validated bundle without destroying the
          // old cache; its obsolete generation remains ineligible on next launch.
-@@ -796,7 +969,7 @@ mod live_tests {
+@@ -796,7 +1010,7 @@ mod live_tests {
              etag: Some("\"current\"".into()), text: CSV_FIXTURE.into(),
          }).unwrap();
          std::fs::write(&path, &current).unwrap();
@@ -475,7 +551,7 @@ index 72ff4b9..6c8a487 100644
          assert_eq!(rows[0].id, "42");
          assert_eq!(std::fs::read(&path).unwrap(), current);
          assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock,
-@@ -825,20 +998,48 @@ mod live_tests {
+@@ -825,20 +1039,48 @@ mod live_tests {
              }
          });
          let client = reqwest::Client::new();
@@ -529,7 +605,7 @@ index 72ff4b9..6c8a487 100644
      #[test]
      fn public_catalogues_filter_current_families_without_guessing() {
          let files = json!([
-@@ -899,15 +1100,15 @@ mod live_tests {
+@@ -899,15 +1141,15 @@ mod live_tests {
              }
          });
          let valid = |v: &serde_json::Value| v.as_array().is_some_and(|a| !a.is_empty());
@@ -549,7 +625,7 @@ index 72ff4b9..6c8a487 100644
          assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap()["fetched_at"], 1);
          std::fs::remove_dir_all(dir).unwrap();
      }
-@@ -922,7 +1123,7 @@ mod live_tests {
+@@ -922,7 +1164,7 @@ mod live_tests {
              .timeout(Duration::from_secs(120)).build().unwrap();
          let mut reports = Vec::new();
          for flavor in [Flavor::Retail, Flavor::Mists, Flavor::Bc, Flavor::Classic, Flavor::Forever] {
@@ -671,7 +747,7 @@ index 880e4f0..8e068de 100644
          server.join().unwrap();
          let message = error.to_string();
 diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
-index a52d6e6..bd5c28a 100644
+index a52d6e6..4d4be71 100644
 --- a/src-tauri/src/lib.rs
 +++ b/src-tauri/src/lib.rs
 @@ -6,24 +6,27 @@ mod flavor;
@@ -948,7 +1024,7 @@ index a52d6e6..bd5c28a 100644
          });
      }
      out.sort_by(|a, b| {
-@@ -434,42 +563,68 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
+@@ -434,42 +563,69 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
      out
  }
  
@@ -1003,9 +1079,10 @@ index a52d6e6..bd5c28a 100644
 +    }
 +    let fetch = if force { Fetch::Always } else { Fetch::Stale };
 +    let dir = catalogue_dir();
-+    let ((cat, source), stats) = tokio::join!(
++    let ((cat, source), stats, releases_changed) = tokio::join!(
 +        catalog::load_for(&app.client, selected, &dir, fetch),
-+        catalog::load_stats(&app.client, &dir, fetch));
++        catalog::load_stats(&app.client, &dir, fetch),
++        app.release_index.refresh(&app.client, fetch));
 +    *refreshed = Some((selected, std::time::Instant::now()));
 +    let changed = *shown != cat || *shown_stats != stats;
 +    if changed {
@@ -1018,7 +1095,7 @@ index a52d6e6..bd5c28a 100644
 +        drop(guard);
 +        *app.stats.lock().await = Some(Arc::new(stats));
 +    }
-+    Ok(changed)
++    Ok(changed || releases_changed)
 +}
 +
 +async fn stats_cached(app: &App) -> Arc<Stats> {
@@ -1045,7 +1122,7 @@ index a52d6e6..bd5c28a 100644
  }
  
  /// Icon for one thing, via the run cache: `local:<install>|<texture>` or `url:<https>`.
-@@ -501,34 +656,124 @@ fn entry_hint(cat: &Catalog, pkg: &Package)
+@@ -501,34 +657,124 @@ fn entry_hint(cat: &Catalog, pkg: &Package)
      )
  }
  
@@ -1184,7 +1261,7 @@ index a52d6e6..bd5c28a 100644
              pkg.update_available = !same && r.forever != Some(false);
              pkg.status = if r.forever == Some(false) { "error".into() } else if same { "ok".into() } else { "update".into() };
              pkg.note = match r.forever {
-@@ -540,14 +785,13 @@ async fn resolve_into(app: &App, pkg: &mut Package, cat: &Catalog) {
+@@ -540,14 +786,13 @@ async fn resolve_into(app: &App, pkg: &mut Package, cat: &Catalog) {
              pkg.remote_version = Some(r.version);
          }
          Err(e) => {
@@ -1200,7 +1277,7 @@ index a52d6e6..bd5c28a 100644
      let sem = Arc::new(Semaphore::new(6));
      let mut set = tokio::task::JoinSet::new();
      for (i, p) in pkgs.iter().enumerate() {
-@@ -555,18 +799,19 @@ async fn check_all(app: Shared, pkgs: &mut [Package], cat: &Catalog) {
+@@ -555,18 +800,19 @@ async fn check_all(app: Shared, pkgs: &mut [Package], cat: &Catalog) {
              continue;
          }
          let mut p = p.clone();
@@ -1222,7 +1299,7 @@ index a52d6e6..bd5c28a 100644
  }
  
  // ---------------------------------------------------------------- commands
-@@ -660,8 +905,17 @@ async fn set_install_path_impl(app: &App, path: String) -> Result<WowInstall, St
+@@ -660,8 +906,17 @@ async fn set_install_path_impl(app: &App, path: String) -> Result<WowInstall, St
          return Err(flavor::UNSUPPORTED.into());
      }
      let mut st = app.state.lock().await;
@@ -1242,7 +1319,7 @@ index a52d6e6..bd5c28a 100644
      logi!("install set to {}", info.path);
      Ok(info)
  }
-@@ -713,6 +967,8 @@ async fn store_wago_key(app: &App, key: &str, valid: Option<bool>) -> Result<Val
+@@ -713,6 +968,8 @@ async fn store_wago_key(app: &App, key: &str, valid: Option<bool>) -> Result<Val
      next.wago_key = if key.is_empty() { None } else { Some(key.to_owned()) };
      next.save().map_err(|_| "Could not save the Wago key.".to_string())?;
      *state = next;
@@ -1251,7 +1328,7 @@ index a52d6e6..bd5c28a 100644
      let set = state.has_wago_key();
      let valid = if set { valid } else { None };
      *app.wago_valid.lock().await = valid;
-@@ -781,29 +1037,82 @@ async fn current_install(app: &App) -> Result<String, String> {
+@@ -781,29 +1038,111 @@ async fn current_install(app: &App) -> Result<String, String> {
  
  async fn current_flavor(app: &App) -> Result<flavor::Flavor, String> {
      let path = current_install(app).await?;
@@ -1290,6 +1367,7 @@ index a52d6e6..bd5c28a 100644
 +    state: AppState,
 +    catalog: Arc<Catalog>,
 +    stats: Arc<Stats>,
++    releases: Arc<sources::github::ReleaseIndex>,
 +    folders: Arc<Vec<AddonFolder>>,
 +}
 +
@@ -1297,15 +1375,42 @@ index a52d6e6..bd5c28a 100644
 +    fn packages(&self) -> Vec<Package> {
 +        let mut packages = build_packages(&self.state, &self.catalog, &self.folders);
 +        for package in &mut packages {
-+            package.updated_at = package
-+                .catalog_id
-+                .as_ref()
-+                .and_then(|id| self.stats.entries.get(id))
-+                .and_then(|entry| entry.updated_at.clone());
++            let entry = package.catalog_id.as_ref()
++                .and_then(|id| self.catalog.addons.iter().find(|e| e.id == *id));
++            // Of a suite, only the parts that are installed.
++            let suite = entry.and_then(|e| e.suite.as_ref()).filter(|_| !package.parts.is_empty());
++            package.updated_at = suite.and_then(|suite|
++                self.newest_part(suite, package.parts.iter().map(|p| &p.part)))
++                .or_else(|| match (&package.source, entry) {
++                    // Not from where the catalogue has it: ask about the one it is updated from.
++                    (Some(Source::Github(repo)), entry) if !entry.and_then(|e| e.github.as_ref())
++                        .is_some_and(|known| known.eq_ignore_ascii_case(repo)) =>
++                        self.releases.date(repo, None).map(str::to_owned),
++                    _ => None,
++                })
++                .or_else(|| entry.and_then(|e| self.last_release(e)));
 +        }
 +        packages
      }
 -    Ok(packages)
++
++    fn newest_part<'a>(&self, suite: &catalog::Suite, parts: impl Iterator<Item = &'a catalog::Part>) -> Option<String> {
++        parts.filter_map(|part| self.releases.date(&suite.github, Some(&part.tag))).max().map(str::to_owned)
++    }
++
++    /// When the add-on was last released. The release index is collected every
++    /// few hours and knows nearly all of them, the statistics are daily and
++    /// know a hundred, and the catalogue's own date can be weeks old.
++    fn last_release(&self, entry: &CatalogEntry) -> Option<String> {
++        if let Some(date) = entry.suite.as_ref().and_then(|suite| self.newest_part(suite, suite.parts())) {
++            return Some(date);
++        }
++        entry.github.as_ref()
++            .and_then(|repo| self.releases.date(repo, entry.release_tag_prefix.as_deref())).map(str::to_owned)
++            .or_else(|| self.stats.entries.get(&entry.id).and_then(|s| s.updated_at.clone()))
++            .or_else(|| entry.catalog_updated_at.clone())
++            .filter(|date| !date.is_empty())
++    }
 +
 +    fn installed_keys(&self) -> std::collections::HashSet<String> {
 +        self.packages().into_iter().flat_map(|package| if package.parts.is_empty() { vec![package.key] }
@@ -1326,6 +1431,7 @@ index a52d6e6..bd5c28a 100644
 +        let flavor = current_flavor(app).await?;
 +        let catalog = catalog_cached(app).await;
 +        let stats = stats_cached(app).await;
++        let releases = app.release_index.shown(&app.client).await;
 +        let _disk = app.disk.read().await;
 +        let state = app.state.lock().await.clone();
 +        let known = app.folders.lock().await.as_ref()
@@ -1343,7 +1449,7 @@ index a52d6e6..bd5c28a 100644
 +        }
 +        *app.folders.lock().await = Some((epoch, folders.clone()));
 +        let catalog = if catalog.flavor == flavor.id() { catalog } else { Default::default() };
-+        return Ok(View { flavor, state, catalog, stats, folders });
++        return Ok(View { flavor, state, catalog, stats, releases, folders });
 +    }
 +    Err("The addons folder keeps changing. Try again.".into())
 +}
@@ -1353,7 +1459,7 @@ index a52d6e6..bd5c28a 100644
  }
  
  #[cfg(feature = "gui")]
-@@ -813,9 +1122,9 @@ async fn scan(app: State<'_, Shared>) -> Result<Vec<Package>, String> {
+@@ -813,9 +1152,9 @@ async fn scan(app: State<'_, Shared>) -> Result<Vec<Package>, String> {
  }
  
  async fn check_updates_impl(app: Shared) -> Result<Vec<Package>, String> {
@@ -1366,7 +1472,7 @@ index a52d6e6..bd5c28a 100644
      let n = pkgs.iter().filter(|p| p.status == "update").count();
      logi!("check: {} packages, {} updates", pkgs.len(), n);
      Ok(pkgs)
-@@ -827,6 +1136,44 @@ async fn check_updates(app: State<'_, Shared>) -> Result<Vec<Package>, String> {
+@@ -827,6 +1166,44 @@ async fn check_updates(app: State<'_, Shared>) -> Result<Vec<Package>, String> {
      check_updates_impl(app.inner().clone()).await
  }
  
@@ -1411,7 +1517,7 @@ index a52d6e6..bd5c28a 100644
  async fn record_install(
      app: &App,
      key: &str,
-@@ -842,7 +1189,9 @@ async fn record_install(
+@@ -842,7 +1219,9 @@ async fn record_install(
          installed_at: state::now_secs(),
      };
      let mut st = app.state.lock().await;
@@ -1421,7 +1527,7 @@ index a52d6e6..bd5c28a 100644
      st.save().map_err(err)?;
      logi!(
          "installed {key} {} ({} folders)",
-@@ -871,79 +1220,98 @@ async fn install_local_archive(
+@@ -871,79 +1250,98 @@ async fn install_local_archive(
      record_install(app, key, src, version, placed.folders).await
  }
  
@@ -1581,7 +1687,7 @@ index a52d6e6..bd5c28a 100644
          let mut placed = plan.result;
          placed.broker_move_ms = move_ms as u128;
          logi!(
-@@ -956,75 +1324,211 @@ async fn install_from(
+@@ -956,75 +1354,211 @@ async fn install_from(
              staged.timing.sync_ms,
              placed.broker_move_ms,
          );
@@ -1834,7 +1940,7 @@ index a52d6e6..bd5c28a 100644
          .into_iter()
          .find(|p| p.key == key)
          .ok_or_else(|| "Addon not found on disk any more".to_string())?;
-@@ -1032,8 +1536,10 @@ async fn update_package_impl(
+@@ -1032,8 +1566,10 @@ async fn update_package_impl(
          .source
          .clone()
          .ok_or_else(|| "This addon has no update source".to_string())?;
@@ -1847,7 +1953,7 @@ index a52d6e6..bd5c28a 100644
      install_from(
          app,
          &key,
-@@ -1041,7 +1547,7 @@ async fn update_package_impl(
+@@ -1041,7 +1577,7 @@ async fn update_package_impl(
          hint.as_deref(),
          tag_prefix.as_deref(),
          asset_pattern.as_deref(),
@@ -1856,7 +1962,7 @@ index a52d6e6..bd5c28a 100644
      )
      .await?;
      refreshed(app, &key).await
-@@ -1070,25 +1576,18 @@ struct CatalogRow {
+@@ -1070,38 +1606,51 @@ struct CatalogRow {
  
  async fn catalog_list_impl(app: &App, refresh: Option<bool>) -> Result<Vec<CatalogRow>, String> {
      if refresh.unwrap_or(false) {
@@ -1890,9 +1996,10 @@ index a52d6e6..bd5c28a 100644
              CatalogRow {
                  installed: installed_keys.contains(&key),
                  key,
-@@ -1096,12 +1595,33 @@ async fn catalog_list_impl(app: &App, refresh: Option<bool>) -> Result<Vec<Catal
-                 updated_at: st.and_then(|s| s.updated_at.clone())
-                     .or_else(|| e.catalog_updated_at.clone()),
+                 downloads: st.and_then(|s| s.downloads),
+-                updated_at: st.and_then(|s| s.updated_at.clone())
+-                    .or_else(|| e.catalog_updated_at.clone()),
++                updated_at: view.last_release(e),
                  stat_source: st.map(|s| s.source.clone()).filter(|s| !s.is_empty()),
 -                entry: e,
 +                entry: e.clone(),
@@ -1925,7 +2032,7 @@ index a52d6e6..bd5c28a 100644
  #[cfg(feature = "gui")]
  #[tauri::command]
  async fn catalog_list(
-@@ -1135,20 +1655,14 @@ struct BundleView {
+@@ -1135,20 +1684,14 @@ struct BundleView {
  #[cfg(feature = "gui")]
  #[tauri::command]
  async fn catalog_featured(app: State<'_, Shared>) -> Result<Vec<catalog::Featured>, String> {
@@ -1951,7 +2058,7 @@ index a52d6e6..bd5c28a 100644
      Ok(cat
          .bundles
          .iter()
-@@ -1270,8 +1784,12 @@ async fn addon_details(app: State<'_, Shared>, id: String) -> Result<icons::Deta
+@@ -1270,8 +1813,12 @@ async fn addon_details(app: State<'_, Shared>, id: String) -> Result<icons::Deta
  async fn install_catalog_impl(
      app: &App,
      id: String,
@@ -1965,7 +2072,7 @@ index a52d6e6..bd5c28a 100644
      let cat = catalog_cached(app).await;
      if cat.flavor != current_flavor(app).await?.id() {
          return Err("No catalogue data for this WoW flavour".into());
-@@ -1282,25 +1800,95 @@ async fn install_catalog_impl(
+@@ -1282,25 +1829,95 @@ async fn install_catalog_impl(
          .find(|e| e.id == id)
          .cloned()
          .ok_or_else(|| "Not in the catalogue".to_string())?;
@@ -2065,7 +2172,7 @@ index a52d6e6..bd5c28a 100644
  }
  
  #[cfg(feature = "gui")]
-@@ -1320,7 +1908,7 @@ async fn install_source(
+@@ -1320,7 +1937,7 @@ async fn install_source(
      app: State<'_, Shared>,
      source: Source,
      key: Option<String>,
@@ -2074,7 +2181,7 @@ index a52d6e6..bd5c28a 100644
  ) -> Result<Package, String> {
      let key = key.unwrap_or_else(|| format!("{}:{}", source.kind(), source.id()));
      install_from(
-@@ -1330,7 +1918,7 @@ async fn install_source(
+@@ -1330,7 +1947,7 @@ async fn install_source(
          None,
          None,
          None,
@@ -2083,7 +2190,7 @@ index a52d6e6..bd5c28a 100644
      )
      .await?;
      refreshed(&app, &key).await
-@@ -1345,33 +1933,23 @@ async fn install_github(
+@@ -1345,33 +1962,23 @@ async fn install_github(
  ) -> Result<Package, String> {
      let repo = sources::parse_github_repo(&repo)
          .ok_or_else(|| "Enter a GitHub repo as owner/name or paste its URL".to_string())?;
@@ -2127,7 +2234,7 @@ index a52d6e6..bd5c28a 100644
      let (gone, trash, _) = tokio::task::spawn_blocking(
          move || install::stage_remove_folders(&addons, &pkg.folders))
          .await
-@@ -1382,17 +1960,166 @@ async fn remove_package_impl(app: &App, key: String) -> Result<Vec<String>, Stri
+@@ -1382,17 +1989,166 @@ async fn remove_package_impl(app: &App, key: String) -> Result<Vec<String>, Stri
      }
      let mut st = app.state.lock().await;
      st.installed.remove(&key);
@@ -2295,7 +2402,7 @@ index a52d6e6..bd5c28a 100644
  }
  
  #[cfg(feature = "gui")]
-@@ -1721,8 +2448,14 @@ fn make_app_with_worker_token(native_worker_token: Option<String>) -> Shared {
+@@ -1721,8 +2477,14 @@ fn make_app_with_worker_token(native_worker_token: Option<String>) -> Shared {
          state: Mutex::new(st),
          wago_valid: Mutex::new(None),
          catalog: Mutex::new(None),
@@ -2311,7 +2418,7 @@ index a52d6e6..bd5c28a 100644
          progress: Arc::new(std::sync::Mutex::new(String::new())),
          operations: operations.clone(),
          last_install_timing: Mutex::new(None),
-@@ -1758,45 +2491,126 @@ fn string_arg(args: &Value, name: &str) -> Result<String, String> {
+@@ -1758,45 +2520,126 @@ fn string_arg(args: &Value, name: &str) -> Result<String, String> {
          .ok_or_else(|| format!("missing string argument: {name}"))
  }
  
@@ -2399,12 +2506,12 @@ index a52d6e6..bd5c28a 100644
 +    for package in packages.into_iter().filter(|p| p.update_available && !p.pinned) {
 +        let result = update_package_impl(&app, package.key, Some(false)).await;
 +        batch.add(package.name, result);
-+    }
+     }
+-    Ok(updated)
 +    if unchecked && batch.done.is_empty() && batch.failed.is_empty() {
 +        return Ok(serde_json::json!({
 +            "message": "No updates found, but some addons could not be checked.", "packages": []}));
-     }
--    Ok(updated)
++    }
 +    batch.finish("Updated")
  }
  
@@ -2466,7 +2573,7 @@ index a52d6e6..bd5c28a 100644
  }
  
  async fn catalog_view(app: &App, rows: Value, unavailable_notice: &str) -> Result<Value, String> {
-@@ -1812,9 +2626,13 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
+@@ -1812,9 +2655,13 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
          return Ok(serde_json::json!({"message": message}));
      }
      let _pending = OperationGuard::new(app.operations.clone());
@@ -2482,7 +2589,7 @@ index a52d6e6..bd5c28a 100644
      }
      if request.command == "shutdown" {
          app.shutting_down.store(true, Ordering::Release);
-@@ -1831,53 +2649,77 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
+@@ -1831,53 +2678,77 @@ async fn dispatch_headless(app: Shared, request: HeadlessRequest) -> Result<Valu
              let path = string_arg(args, "path")?;
              serde_json::to_value(set_install_path_impl(&app, path).await?).map_err(err)
          }
@@ -2590,7 +2697,7 @@ index a52d6e6..bd5c28a 100644
          }
          "update_package" => {
              let key = string_arg(args, "key")?;
-@@ -2187,7 +3029,7 @@ async fn selftest_inner(app: Shared, product_dir: String) -> Result<(), String>
+@@ -2187,7 +3058,7 @@ async fn selftest_inner(app: Shared, product_dir: String) -> Result<(), String>
      ));
  
      let started = std::time::Instant::now();
@@ -2599,7 +2706,7 @@ index a52d6e6..bd5c28a 100644
      selftest_line(format!(
          "remove folders={} broker_write_ms={}",
          removed.len(),
-@@ -2214,7 +3056,7 @@ async fn selftest(product_dir: String) -> Result<(), String> {
+@@ -2214,7 +3085,7 @@ async fn selftest(product_dir: String) -> Result<(), String> {
      selftest_line(format!("start product={product_dir}"));
      let result = selftest_inner(app.clone(), product_dir).await;
      if result.is_err() && app.state.lock().await.installed.contains_key(TEST_KEY) {
@@ -2608,7 +2715,7 @@ index a52d6e6..bd5c28a 100644
              Ok(removed) => selftest_line(format!("cleanup removed folders={}", removed.len())),
              Err(error) => selftest_line(format!("cleanup failed error={error}")),
          }
-@@ -2314,14 +3156,11 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -2314,14 +3185,11 @@ pub fn cli(args: &[String]) -> i32 {
              }
              "scan" => Ok(serde_json::to_value(scan_packages(&app).await?).unwrap()),
              "check" => {
@@ -2625,7 +2732,7 @@ index a52d6e6..bd5c28a 100644
              }
              "resolve" => {
                  let cat = catalog_cached(&app).await;
-@@ -2386,9 +3225,8 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -2386,9 +3254,8 @@ pub fn cli(args: &[String]) -> i32 {
                  let src = pkg.source.clone().ok_or("package has no source")?;
                  let cat = catalog_cached(&app).await;
                  let (hint, tag_prefix, asset_pattern, _) = entry_hint(&cat, &pkg);
@@ -2637,7 +2744,7 @@ index a52d6e6..bd5c28a 100644
                  Ok(serde_json::to_value(rec).unwrap())
              }
              "install" => {
-@@ -2397,18 +3235,16 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -2397,18 +3264,16 @@ pub fn cli(args: &[String]) -> i32 {
                  let e = cat.addons.iter().find(|e| &e.id == id).cloned().ok_or("not in catalogue")?;
                  let has_wago = app.state.lock().await.has_wago_key();
                  let src = pick_source(Some(&e), &AddonFolder::default(), has_wago, None).ok_or("no source")?;
@@ -2660,7 +2767,7 @@ index a52d6e6..bd5c28a 100644
                  Ok(serde_json::to_value(rec).unwrap())
              }
              "remove" => {
-@@ -2457,8 +3293,8 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -2457,8 +3322,8 @@ pub fn cli(args: &[String]) -> i32 {
              "selfupdate" => {
                  let url = args.get(1).cloned().or_else(|| std::env::var("ADDONFORGE_UPDATE_URL").ok());
                  let r = selfupdate::check(&app.client, url.as_deref()).await;
@@ -2670,7 +2777,7 @@ index a52d6e6..bd5c28a 100644
                  if !r.available && !force {
                      return Err("already up to date (use --force to test)".into());
                  }
-@@ -2597,7 +3433,7 @@ mod tests {
+@@ -2597,7 +3462,7 @@ mod tests {
          state.save().unwrap();
          let app = make_app_with_worker_token(Some("native-worker-token".into()));
          prime_catalog_cache();
@@ -2679,7 +2786,7 @@ index a52d6e6..bd5c28a 100644
          let removed = dispatch_headless(app.clone(), HeadlessRequest {
              command: "remove_package".into(), args: serde_json::json!({"key": "github:local/fixture"}),
          }).await.unwrap();
-@@ -2612,7 +3448,7 @@ mod tests {
+@@ -2612,7 +3477,7 @@ mod tests {
          assert!(!addons.join("Fixture").exists());
          drop(app);
          let local = make_app();
@@ -2688,7 +2795,7 @@ index a52d6e6..bd5c28a 100644
          tokio::time::sleep(std::time::Duration::from_millis(150)).await;
          assert!(install::pending_trash(&addons).is_empty());
          std::fs::create_dir_all(addons.join("Fixture")).unwrap();
-@@ -2663,7 +3499,7 @@ mod tests {
+@@ -2663,7 +3528,7 @@ mod tests {
          std::env::set_var("ADDONFORGE_STATE_DIR", root.join("state"));
          let app = make_app();
          prime_catalog_cache();
@@ -2697,7 +2804,7 @@ index a52d6e6..bd5c28a 100644
          let clients = [
              ("_retail_", "wow", 12, 1, 5, "Mainline"),
              ("_classic_era_", "wow_classic_era", 1, 15, 9, "Classic"),
-@@ -2745,7 +3581,7 @@ mod tests {
+@@ -2745,7 +3610,7 @@ mod tests {
          std::env::set_var("ADDONFORGE_STATE_DIR", root.join("state"));
          let app = make_app();
          prime_catalog_cache();
@@ -2706,7 +2813,7 @@ index a52d6e6..bd5c28a 100644
          let channels = [
              ("_retail_", "wow", 12, 1, 5), ("_classic_era_", "wow_classic_era", 1, 15, 9),
              ("_anniversary_", "wow_anniversary", 2, 5, 6), ("_classic_", "wow_classic", 5, 5, 4),
-@@ -2788,7 +3624,11 @@ mod tests {
+@@ -2788,7 +3653,11 @@ mod tests {
          let retail = root.join("World of Warcraft/_retail_");
          set_install_path_impl(&app, retail.to_string_lossy().into()).await.unwrap();
          assert_eq!(scan_packages(&app).await.unwrap()[0].installed_version.as_deref(), Some("2"));
@@ -2719,7 +2826,7 @@ index a52d6e6..bd5c28a 100644
          assert!(!retail.join("Interface/AddOns/Fixture").exists());
          for (folder, _, _, _, _) in &channels[1..] {
              assert!(root.join("World of Warcraft").join(folder).join("Interface/AddOns/Fixture/Fixture.toc").is_file());
-@@ -2801,7 +3641,7 @@ mod tests {
+@@ -2801,7 +3670,7 @@ mod tests {
          // Even a persisted unsupported selection cannot reach source resolution.
          app.state.lock().await.select_install(unknown.to_string_lossy().into());
          assert_eq!(install_from(&app, "github:x/y", &Source::Github("x/y".into()),
@@ -2728,7 +2835,7 @@ index a52d6e6..bd5c28a 100644
          assert!(!unknown.join("Interface").exists());
          std::fs::remove_dir_all(root).unwrap();
          std::env::remove_var("ADDONFORGE_STATE_DIR");
-@@ -3032,6 +3872,122 @@ mod tests {
+@@ -3032,6 +3901,158 @@ mod tests {
          assert_eq!(packages.iter().find(|p| p.catalog_id.as_deref() == Some(&recorder.id)).unwrap().folders, ["Polestar_Recorder"]);
      }
  
@@ -2793,6 +2900,42 @@ index a52d6e6..bd5c28a 100644
 +    }
 +
 +    #[test]
++    fn the_last_update_is_the_newest_known_release() {
++        let mut catalog = suite_catalogue();
++        let entry = |id: &str, repo: &str, prefix: Option<&str>, date: Option<&str>| CatalogEntry { id: id.into(),
++            github: Some(repo.into()), release_tag_prefix: prefix.map(Into::into), folders: vec![id.into()],
++            catalog_updated_at: date.map(Into::into), ..Default::default() };
++        catalog.addons.extend([entry("Indexed", "O/New", None, Some("2026-11-16")),
++            entry("Counted", "o/old", None, Some("2026-11-16")), entry("Listed", "o/other", None, Some("2026-11-16")),
++            entry("Stream", "o/new", Some("s/"), None), entry("Nothing", "o/none", None, None),
++            entry("Moved", "o/new", None, None)]);
++        let mut state = AppState::default();
++        state.installed.insert("cat:Moved".into(), Installed { source: "github".into(), source_id: "o/fork".into(),
++            version: "1".into(), folders: vec!["Moved".into()], installed_at: 5 });
++        let disk = ["Indexed", "Counted", "Listed", "Stream", "Nothing", "Moved"].map(|name| folder(name, &[], None))
++            .into_iter().chain([versioned("Big", "1", 1), versioned("Big_A", "1", 2)]).collect();
++        let view = View { flavor: flavor::Flavor::Forever, state, catalog: catalog.into(),
++            stats: Arc::new(serde_json::from_str(r#"{"entries":{"Indexed":{"updated_at":"2026-12-01T00:00:00Z"},
++                "Counted":{"updated_at":"2026-12-02T00:00:00Z"}}}"#).unwrap()),
++            releases: Arc::new(serde_json::from_str(r#"{"format":1,"repos":{"o/new":{"tag":"1","date":"2026-12-21"},
++                "o/old":{"tag":"1"},"o/fork":{"tag":"1","date":"2026-12-05"}},"streams":{
++                "o/new|s/":{"tag":"s/1","date":"2026-10-01"},"o/r|Core-v":{"tag":"Core-v1","date":"2026-12-10"},
++                "o/r|A-v":{"tag":"A-v1","date":"2026-12-12"},"o/r|B-v":{"tag":"B-v1","date":"2026-12-28"}}}"#).unwrap()),
++            folders: Arc::new(disk) };
++        let packages = view.packages();
++        let shown = |id: &str| packages.iter().find(|p| p.catalog_id.as_deref() == Some(id)).unwrap()
++            .updated_at.clone().unwrap_or_default();
++        assert_eq!(shown("Indexed"), "2026-12-21");
++        assert_eq!(shown("Counted"), "2026-12-02T00:00:00Z");
++        assert_eq!(shown("Listed"), "2026-11-16");
++        assert_eq!(shown("Stream"), "2026-10-01");
++        assert_eq!(shown("Nothing"), "");
++        assert_eq!(shown("Moved"), "2026-12-05", "from where it is updated");
++        assert_eq!(shown("gh-1"), "2026-12-12", "the parts that are installed");
++        assert_eq!(view.last_release(&view.catalog.addons[0]).as_deref(), Some("2026-12-28"), "all parts in Find");
++    }
++
++    #[test]
 +    fn an_update_has_to_be_for_the_same_addon() {
 +        let wanted = |folders: &[&str], exactly| Expected { folders: folders.iter().map(|f| f.to_string()).collect(),
 +            exactly, ..Default::default() };
@@ -2851,7 +2994,7 @@ index a52d6e6..bd5c28a 100644
      #[test]
      fn missing_dependencies_are_reported_and_matched_to_catalogue() {
          let st = AppState::default();
-@@ -3050,6 +4006,35 @@ mod tests {
+@@ -3050,6 +4071,35 @@ mod tests {
          assert_eq!(deps, vec!["Titan", "!BugGrabber"]);
          assert_eq!(tr.missing_deps[0].catalog_id.as_deref(), Some("titan"));
          assert!(tr.missing_deps[1].catalog_id.is_none());
@@ -2887,7 +3030,7 @@ index a52d6e6..bd5c28a 100644
      }
  
      #[test]
-@@ -3111,12 +4096,13 @@ mod tests {
+@@ -3111,12 +4161,13 @@ mod tests {
              let mut st = app.state.blocking_lock();
              st.install_path = Some(product.to_string_lossy().to_string());
          }
@@ -2904,7 +3047,7 @@ index a52d6e6..bd5c28a 100644
          );
  
          let zip_path = root.join("fixture.zip");
-@@ -3150,7 +4136,7 @@ mod tests {
+@@ -3150,7 +4201,7 @@ mod tests {
              assert!(!addons.join(install::TMP_DIR).exists(),
                      "successful install must remove temp tree");
  
@@ -2913,7 +3056,7 @@ index a52d6e6..bd5c28a 100644
                  .await
                  .unwrap();
              assert_eq!(removed, vec!["Fixture"]);
-@@ -3161,6 +4147,94 @@ mod tests {
+@@ -3161,6 +4212,94 @@ mod tests {
          let _ = std::fs::remove_dir_all(root);
      }
  
@@ -3008,7 +3151,7 @@ index a52d6e6..bd5c28a 100644
      #[test]
      fn headless_http_requires_the_exact_bearer_token() {
          let token = "0123456789abcdef0123456789abcdef";
-@@ -3193,12 +4267,12 @@ mod tests {
+@@ -3193,12 +4332,12 @@ mod tests {
          runtime.block_on(async {
              let _environment = STATE_ENV.lock().await;
              let app = make_app();
@@ -3702,10 +3845,10 @@ index 3b34f67..c7d1e78 100644
              }
 diff --git a/src-tauri/src/resolve_cache.rs b/src-tauri/src/resolve_cache.rs
 new file mode 100644
-index 0000000..1a351c0
+index 0000000..487572e
 --- /dev/null
 +++ b/src-tauri/src/resolve_cache.rs
-@@ -0,0 +1,320 @@
+@@ -0,0 +1,335 @@
 +//! Remembers what each release source answered, so looking at a list costs no
 +//! requests, and finds new GitHub releases without the API, whose limit (60 an
 +//! hour) is shared by everything behind one home connection.
@@ -3769,27 +3912,42 @@ index 0000000..1a351c0
 +/// most one download per half hour, only when it does not know a new release.
 +#[derive(Default)]
 +pub struct IndexHolder {
-+    index: tokio::sync::Mutex<(Option<Arc<github::ReleaseIndex>>, Option<Instant>)>,
++    known: Mutex<Option<Arc<github::ReleaseIndex>>>,
++    /// When it was last downloaded for a new release. Held while downloading.
++    downloaded: tokio::sync::Mutex<Option<Instant>>,
 +}
 +
 +impl IndexHolder {
++    /// Never waits for the network, also not for a download that is under way.
++    pub async fn shown(&self, client: &reqwest::Client) -> Arc<github::ReleaseIndex> {
++        if let Some(index) = self.known.lock().unwrap().clone() { return index; }
++        let read = Arc::new(crate::catalog::release_index(client).await);
++        // A download may have finished meanwhile, and is newer.
++        self.known.lock().unwrap().get_or_insert(read).clone()
++    }
++
++    /// Along with the other lists. True when what was shown before is now old.
++    pub async fn refresh(&self, client: &reqwest::Client, fetch: crate::catalog::Fetch) -> bool {
++        let before = self.shown(client).await;
++        let _downloaded = self.downloaded.lock().await;
++        let Some(index) = crate::catalog::stored_release_index(client, fetch).await else { return false };
++        let changed = *before != index;
++        *self.known.lock().unwrap() = Some(Arc::new(index));
++        changed
++    }
++
 +    async fn release(&self, client: &reqwest::Client, repo: &str, prefix: Option<&str>,
 +        marker: &github::Marker) -> Option<github::ApiRelease> {
-+        let mut guard = self.index.lock().await;
-+        if guard.0.is_none() {
-+            guard.0 = Some(Arc::new(crate::catalog::release_index(client).await));
-+        }
-+        let recent = |at: &Option<Instant>| at.is_some_and(|at| at.elapsed() < INDEX_AGAIN);
-+        if let Some(found) = guard.0.as_ref()?.release(repo, prefix, marker, recent(&guard.1)) {
-+            return Some(found);
-+        }
-+        if !guard.0.as_ref()?.knows(repo) || recent(&guard.1) { return None; }
-+        if let Some(index) = crate::catalog::newer_release_index(client).await {
-+            guard.0 = Some(Arc::new(index));
-+            // Only now: a check that is stopped half way has refreshed nothing.
-+            guard.1 = Some(Instant::now());
-+        }
-+        guard.0.as_ref()?.release(repo, prefix, marker, recent(&guard.1))
++        let mut downloaded = self.downloaded.lock().await;
++        let recent = downloaded.is_some_and(|at| at.elapsed() < INDEX_AGAIN);
++        let index = self.shown(client).await;
++        if let Some(found) = index.release(repo, prefix, marker, recent) { return Some(found); }
++        if !index.knows(repo) || recent { return None; }
++        let newer = Arc::new(crate::catalog::newer_release_index(client).await?);
++        *self.known.lock().unwrap() = Some(newer.clone());
++        // Only now: a check that is stopped half way has refreshed nothing.
++        *downloaded = Some(Instant::now());
++        newer.release(repo, prefix, marker, true)
 +    }
 +}
 +
@@ -4027,10 +4185,10 @@ index 0000000..1a351c0
 +    }
 +}
 diff --git a/src-tauri/src/sources/github.rs b/src-tauri/src/sources/github.rs
-index 85d9ae4..5e5dd26 100644
+index 85d9ae4..de3b257 100644
 --- a/src-tauri/src/sources/github.rs
 +++ b/src-tauri/src/sources/github.rs
-@@ -8,8 +8,324 @@
+@@ -8,8 +8,335 @@
  //! unauthenticated). With pre-releases allowed we must use the API to list
  //! releases (the `latest` redirect never points at a pre-release).
  
@@ -4299,7 +4457,7 @@ index 85d9ae4..5e5dd26 100644
 +
 +/// The latest release of every catalogue repository, collected once a day by
 +/// the catalogue's own job, which has an account and so a larger allowance.
-+#[derive(Deserialize, Serialize, Default, Clone)]
++#[derive(Deserialize, Serialize, Default, Clone, PartialEq)]
 +pub struct ReleaseIndex {
 +    #[serde(default)]
 +    pub format: u32,
@@ -4310,11 +4468,14 @@ index 85d9ae4..5e5dd26 100644
 +    pub streams: HashMap<String, IndexedRelease>,
 +}
 +
-+#[derive(Deserialize, Serialize, Default, Clone)]
++#[derive(Deserialize, Serialize, Default, Clone, PartialEq)]
 +pub struct IndexedRelease {
 +    pub tag: String,
 +    #[serde(default)]
 +    pub assets: Vec<String>,
++    /// The day it was published, YYYY-MM-DD.
++    #[serde(default)]
++    pub date: Option<String>,
 +}
 +
 +fn url_part(text: &str) -> String {
@@ -4327,6 +4488,14 @@ index 85d9ae4..5e5dd26 100644
 +        self.repos.contains_key(&repo.to_ascii_lowercase())
 +    }
 +
++    /// When the newest release came out, as far as this index knows.
++    pub fn date(&self, repo: &str, prefix: Option<&str>) -> Option<&str> {
++        let repo = repo.to_ascii_lowercase();
++        match prefix {
++            Some(prefix) => self.streams.get(&format!("{repo}|{prefix}")),
++            None => self.repos.get(&repo),
++        }?.date.as_deref().filter(|date| !date.is_empty())
++    }
 +
 +    /// Only when the index knows exactly the release that github.com shows as
 +    /// the newest. The feed only has the latest few releases: a stream that is
@@ -4357,7 +4526,7 @@ index 85d9ae4..5e5dd26 100644
  
  #[derive(Deserialize, Debug)]
  struct ReleaseJson {
-@@ -38,7 +354,7 @@ struct Meta {
+@@ -38,7 +365,7 @@ struct Meta {
  }
  
  #[derive(Deserialize, Debug, Clone)]
@@ -4366,7 +4535,7 @@ index 85d9ae4..5e5dd26 100644
      #[serde(default)]
      tag_name: String,
      #[serde(default)]
-@@ -50,7 +366,7 @@ struct ApiRelease {
+@@ -50,7 +377,7 @@ struct ApiRelease {
  }
  
  #[derive(Deserialize, Debug, Clone)]
@@ -4375,7 +4544,7 @@ index 85d9ae4..5e5dd26 100644
      name: String,
      browser_download_url: String,
  }
-@@ -116,11 +432,33 @@ fn asset_pattern_matches(pattern: &str, name: &str) -> bool {
+@@ -116,11 +443,33 @@ fn asset_pattern_matches(pattern: &str, name: &str) -> bool {
      }
  }
  
@@ -4410,7 +4579,7 @@ index 85d9ae4..5e5dd26 100644
      anyhow::ensure!(matches.len() == 1,
          "asset pattern {pattern:?} matched {} zip assets", matches.len());
      Ok(matches[0])
-@@ -134,7 +472,16 @@ fn pick_release<'a>(
+@@ -134,7 +483,16 @@ fn pick_release<'a>(
          && tag_prefix.is_none_or(|prefix| release.tag_name.starts_with(prefix)))
  }
  
@@ -4427,7 +4596,7 @@ index 85d9ae4..5e5dd26 100644
      client: &reqwest::Client,
      rel: ApiRelease,
      asset_hint: Option<&str>,
-@@ -189,8 +536,8 @@ async fn from_api_release(
+@@ -189,8 +547,8 @@ async fn from_api_release(
  
  fn api_error(status: u16, repo: &str) -> Option<anyhow::Error> {
      match status {
@@ -4438,7 +4607,7 @@ index 85d9ae4..5e5dd26 100644
          _ => None,
      }
  }
-@@ -202,13 +549,8 @@ async fn stream_release(
+@@ -202,13 +560,8 @@ async fn stream_release(
      client: &reqwest::Client, api: &str, tag_prefix: Option<&str>, prerelease: bool,
  ) -> anyhow::Result<ApiRelease> {
      for page in 1..=MAX_RELEASE_PAGES {
@@ -4454,7 +4623,7 @@ index 85d9ae4..5e5dd26 100644
          let resp = resp.error_for_status()
              .map_err(|e| anyhow::anyhow!("GitHub API page {page}: {e}"))?;
          let list: Vec<ApiRelease> = response_json(resp,
-@@ -219,7 +561,7 @@ async fn stream_release(
+@@ -219,7 +572,7 @@ async fn stream_release(
          }
          // Non-stream prerelease resolution retains its existing single-page behavior.
          if exhausted || tag_prefix.is_none() {
@@ -4463,7 +4632,7 @@ index 85d9ae4..5e5dd26 100644
          }
      }
      anyhow::bail!("GitHub API pagination limit ({MAX_RELEASE_PAGES} pages) reached for tag stream {}",
-@@ -249,17 +591,14 @@ pub async fn resolve(
+@@ -249,17 +602,14 @@ pub async fn resolve(
          if resp.status().is_success() {
              let rj: ReleaseJson = response_json(resp,
                  &format!("GitHub release.json for {repo}")).await?;
@@ -4484,7 +4653,7 @@ index 85d9ae4..5e5dd26 100644
      if let Some(e) = api_error(resp.status().as_u16(), repo) {
          return Err(e);
      }
-@@ -273,62 +612,77 @@ mod tests {
+@@ -273,62 +623,79 @@ mod tests {
      use super::*;
      use crate::flavor::Flavor;
  
@@ -4566,10 +4735,12 @@ index 85d9ae4..5e5dd26 100644
 +    #[test]
 +    fn the_index_answers_only_for_the_release_github_shows() {
 +        let index: ReleaseIndex = serde_json::from_value(serde_json::json!({"format": 1, "repos":
-+            {"owner/repo": {"tag": "v1+b", "assets": ["A B-1.zip", "release.json"]}},
++            {"owner/repo": {"tag": "v1+b", "assets": ["A B-1.zip", "release.json"], "date": "2026-12-21"}},
 +            "streams": {"owner/repo|x/": {"tag": "x/2", "assets": ["X.zip"]}}})).unwrap();
 +        let marker = |tag: Option<&str>| Marker { key: "k".into(), tag: tag.map(Into::into) };
 +        let release = index.release("Owner/Repo", None, &marker(Some("v1+b")), true).unwrap();
++        assert_eq!(index.date("Owner/Repo", None), Some("2026-12-21"));
++        assert_eq!(index.date("Owner/Repo", Some("x/")), None, "an index from before the dates");
 +        assert_eq!(release.assets[0].browser_download_url,
 +            "https://github.com/Owner/Repo/releases/download/v1%2Bb/A%20B-1.zip");
 +        assert!(index.release("Owner/Repo", None, &marker(Some("v2")), true).is_none());
@@ -4613,7 +4784,7 @@ index 85d9ae4..5e5dd26 100644
      #[test]
      fn retail_keeps_untagged_mainline_assets_in_multi_flavour_releases() {
          let mainline = ApiAsset { name: "Addon-1.0.zip".into(), browser_download_url: "retail".into() };
-@@ -415,6 +769,7 @@ mod tests {
+@@ -415,6 +782,7 @@ mod tests {
              while std::time::Instant::now() < deadline {
                  match listener.accept() {
                      Ok((mut socket, _)) => {
@@ -4621,7 +4792,7 @@ index 85d9ae4..5e5dd26 100644
                          socket.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
                          let mut bytes = Vec::new();
                          let mut byte = [0];
-@@ -434,6 +789,21 @@ mod tests {
+@@ -434,6 +802,21 @@ mod tests {
          (url, requests)
      }
  
@@ -4643,7 +4814,7 @@ index 85d9ae4..5e5dd26 100644
      #[tokio::test]
      async fn pagination_finds_stream_on_page_two() {
          let (api, requests) = serve_pages(vec![(200, release_page("manager/v9", 100)),
-@@ -463,7 +833,7 @@ mod tests {
+@@ -463,7 +846,7 @@ mod tests {
          for status in [403, 404, 429, 500] {
              let (api, requests) = serve_pages(vec![(200, release_page("manager/v2", 100)), (status, "{}".into())]).await;
              let error = stream_release(&reqwest::Client::new(), &api, Some("places/"), false).await.unwrap_err().to_string();
