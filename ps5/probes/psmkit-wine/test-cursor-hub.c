@@ -17,7 +17,8 @@ static void message_handler(const void *message, void *context)
     struct ps5_desktop_header header;
     (void)context;
     memcpy(&header, message, sizeof(header));
-    assert(header.type == PS5_DESKTOP_CURSOR_SHAPE || header.type == PS5_DESKTOP_CURSOR_POS);
+    assert(header.type == PS5_DESKTOP_CURSOR_SHAPE || header.type == PS5_DESKTOP_CURSOR_POS ||
+           header.type == PS5_DESKTOP_TEXT_INPUT);
     delivered++;
 }
 static void disconnect_handler(void *context) { (void)context; disconnected++; }
@@ -42,6 +43,7 @@ int main(void)
     } message = {.shape = {.header = {PS5_DESKTOP_CURSOR_SHAPE, PS5_DESKTOP_MAX_MESSAGE},
         .width = 64, .height = 64, .hotspot_x = 63, .hotspot_y = 63, .visible = 1}};
     struct ps5_desktop_point point = {{PS5_DESKTOP_CURSOR_POS, sizeof(point)}, 10, 20};
+    struct ps5_desktop_text_input text = {{PS5_DESKTOP_TEXT_INPUT, sizeof(text)}, 1, 0};
     struct ps5_desktop_header unknown = {0xf000, sizeof(unknown)};
     int peer;
     memset(message.shape.pixels, 0xff, 64 * 64 * 4);
@@ -79,6 +81,13 @@ int main(void)
     close(peer);
     receive_messages();
     assert(disconnected == 4);
-    puts("cursor socket hub: PASS (fragmentation, maximum image, hide, unknown, malformed)");
+    peer = connect_pair();
+    send_bytes(peer, &text, sizeof(text));
+    assert(delivered == 4 && disconnected == 4); /* a text box took the focus */
+    text.header.size -= 4;
+    send_bytes(peer, &text, text.header.size);
+    assert(delivered == 4 && disconnected == 5);
+    close(peer);
+    puts("cursor socket hub: PASS (fragmentation, maximum image, hide, text box, unknown, malformed)");
     return 0;
 }

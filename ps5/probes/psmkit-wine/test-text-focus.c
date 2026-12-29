@@ -1,8 +1,11 @@
-/* When the keyboard opens by itself in Battle.net. */
+/* When the keyboard opens by itself in Battle.net: Wine's message goes through
+ * the launcher's receiver. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 #include "../../title/text-focus.h"
+#define PS5_TITLE_EMBEDDED
+#include "../../title/hub.c"
 
 static struct text_focus focus;
 static uint64_t now;
@@ -28,7 +31,32 @@ static void start(void)
     now = 1000000000;
     keyboard = opened = closed = 0;
 }
-static void report(int active) { text_focus_report(&focus, active, now); }
+
+static struct ps5_desktop_text_input waiting;
+int pw_desktop_title_connect(void) { return 1; }
+int pw_desktop_title_send(const void *message, size_t size) { (void)message; (void)size; return 1; }
+int pw_desktop_title_receive(void *message, size_t capacity)
+{
+    int size = (int)waiting.header.size;
+    assert((size_t)size <= capacity);
+    memcpy(message, &waiting, (size_t)size);
+    waiting.header.size = 0;
+    return size;
+}
+static void received(const void *message, void *context)
+{
+    struct ps5_desktop_text_input input;
+    (void)context;
+    memcpy(&input, message, sizeof(input));
+    assert(input.header.type == PS5_DESKTOP_TEXT_INPUT);
+    text_focus_report(&focus, input.active != 0, now);
+}
+static void lost(void *context) { (void)context; assert(0); }
+static void report(int active)
+{
+    waiting = (struct ps5_desktop_text_input){{PS5_DESKTOP_TEXT_INPUT, sizeof(waiting)}, (uint32_t)active, 0};
+    hub_poll(now);
+}
 static void press(int on_text)
 {
     text_focus_press(&focus, 1, on_text, now);
@@ -45,6 +73,8 @@ static void box(int left, int top, int right, int bottom)
 
 int main(void)
 {
+    hub_init(received, lost, NULL);
+
     /* A box is pressed: once, also when the report comes before the release. */
     start();
     text_focus_press(&focus, 1, 1, now);

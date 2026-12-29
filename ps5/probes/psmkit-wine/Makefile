@@ -443,9 +443,10 @@ $(HOST_OUT)/test-title-ime: test-title-ime.c ../../title/ime.c ../../title/ime.h
 	mkdir -p $(HOST_OUT)
 	$(HOST_CC) -std=gnu11 -O2 -g -Wall -Wextra -Werror $< -o $@
 
-$(HOST_OUT)/test-text-focus: test-text-focus.c ../../title/text-focus.h
+$(HOST_OUT)/test-text-focus: test-text-focus.c ../../title/text-focus.h ../../title/hub.c ../../title/hub.h \
+		$(WINE_SRC)/include/wine/ps5_desktop.h
 	mkdir -p $(HOST_OUT)
-	$(HOST_CC) -std=gnu11 -O2 -g -Wall -Wextra -Werror $< -o $@
+	$(HOST_CC) -std=gnu11 -O2 -g -Wall -Wextra -Werror -I "$(WINE_SRC)/include" $< -o $@
 
 $(HOST_OUT)/test-title-voice: test-title-voice.c ../../title/voice-state.c ../../title/voice-state.h ../../title/voice-file.h ../../title/input.h \
 		forever-menu-settings.h forever-setup.h $(PREFIX_INIT_HEADER) ../../title/forever-menu.h

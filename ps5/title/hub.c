@@ -11,9 +11,29 @@
 #include <wine/ps5_desktop.h>
 #include "hub.h"
 
+#define MAX_MESSAGE_BYTES PS5_DESKTOP_MAX_MESSAGE
+
+/* Only messages the title consumes are delivered: a new one belongs here too.
+ * A malformed known frame ends the connection; unknown bounded frames can be
+ * skipped safely. */
+static int message_size(uint32_t type, uint32_t size)
+{
+    switch (type)
+    {
+    case PS5_DESKTOP_WINDOW:     return size == sizeof(struct ps5_desktop_window) ? 1 : -1;
+    case PS5_DESKTOP_DESTROY:    return size == sizeof(struct ps5_desktop_id) ? 1 : -1;
+    case PS5_DESKTOP_DAMAGE:     return size == sizeof(struct ps5_desktop_damage) ? 1 : -1;
+    case PS5_DESKTOP_CURSOR_POS: return size == sizeof(struct ps5_desktop_point) ? 1 : -1;
+    case PS5_DESKTOP_CURSOR_SHAPE:
+        return size >= sizeof(struct ps5_desktop_cursor_shape) && size <= MAX_MESSAGE_BYTES &&
+               !((size - sizeof(struct ps5_desktop_cursor_shape)) % sizeof(uint32_t)) ? 1 : -1;
+    case PS5_DESKTOP_TEXT_INPUT: return size == sizeof(struct ps5_desktop_text_input) ? 1 : -1;
+    default:                     return 0;
+    }
+}
+
 #ifdef PS5_TITLE_EMBEDDED
 
-#define MAX_MESSAGE_BYTES PS5_DESKTOP_MAX_MESSAGE
 #define MESSAGES_PER_FRAME 128u
 
 int pw_desktop_title_receive(void *message, size_t capacity);
@@ -38,21 +58,6 @@ void hub_init(hub_message_handler message, hub_disconnect_handler disconnect, vo
     on_disconnect = disconnect;
     handler_context = context;
     connected = pw_desktop_title_connect();
-}
-
-static int message_size(uint32_t type, uint32_t size)
-{
-    switch (type)
-    {
-    case PS5_DESKTOP_WINDOW:     return size == sizeof(struct ps5_desktop_window) ? 1 : -1;
-    case PS5_DESKTOP_DESTROY:    return size == sizeof(struct ps5_desktop_id) ? 1 : -1;
-    case PS5_DESKTOP_DAMAGE:     return size == sizeof(struct ps5_desktop_damage) ? 1 : -1;
-    case PS5_DESKTOP_CURSOR_POS: return size == sizeof(struct ps5_desktop_point) ? 1 : -1;
-    case PS5_DESKTOP_CURSOR_SHAPE:
-        return size >= sizeof(struct ps5_desktop_cursor_shape) && size <= MAX_MESSAGE_BYTES &&
-               !((size - sizeof(struct ps5_desktop_cursor_shape)) % sizeof(uint32_t)) ? 1 : -1;
-    default:                     return 0;
-    }
 }
 
 void hub_poll(uint64_t now_us)
@@ -108,7 +113,6 @@ int hub_send(const void *message, size_t size)
 #define IO_BYTES_PER_FRAME 65536u
 #define MESSAGES_PER_FRAME 128u
 #define CALLS_PER_FRAME 32u
-#define MAX_MESSAGE_BYTES PS5_DESKTOP_MAX_MESSAGE
 
 static int socket_fd = -1, connecting, connected;
 static uint64_t retry_at, connect_until, last_poll;
@@ -189,23 +193,6 @@ static void finish_connect(uint64_t now_us)
     }
     else if (now_us >= connect_until)
         disconnect_hub();
-}
-
-/* Only messages the title consumes are delivered. A malformed known frame
- * ends the connection; unknown bounded frames can be skipped safely. */
-static int message_size(uint32_t type, uint32_t size)
-{
-    switch (type)
-    {
-    case PS5_DESKTOP_WINDOW:     return size == sizeof(struct ps5_desktop_window) ? 1 : -1;
-    case PS5_DESKTOP_DESTROY:    return size == sizeof(struct ps5_desktop_id) ? 1 : -1;
-    case PS5_DESKTOP_DAMAGE:     return size == sizeof(struct ps5_desktop_damage) ? 1 : -1;
-    case PS5_DESKTOP_CURSOR_POS: return size == sizeof(struct ps5_desktop_point) ? 1 : -1;
-    case PS5_DESKTOP_CURSOR_SHAPE:
-        return size >= sizeof(struct ps5_desktop_cursor_shape) && size <= MAX_MESSAGE_BYTES &&
-               !((size - sizeof(struct ps5_desktop_cursor_shape)) % sizeof(uint32_t)) ? 1 : -1;
-    default:                    return 0;
-    }
 }
 
 static void receive_messages(void)

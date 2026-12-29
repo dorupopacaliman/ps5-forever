@@ -160,6 +160,9 @@ the touchpad opens the keyboard once, on a box or on what brings one up within
 3 s. A box that a page selects by itself only opens it when pressed. It closes
 half a second after the last box lost the focus, if it opened by itself. L3 + R3
 work as before.
+In klog, in order: `title desktop press` (the release), `title text focus
+source=imm|tsf` (Wine: a Qt field or a page; `sent=0` was left out), `title
+desktop text box` (reached the launcher) and `title desktop keyboard open`.
 
 Unclear speech can make Whisper repeat the end of the English prompt ("gg,
 brb."). A preview that is only a piece of the prompt is dropped. A final one is
