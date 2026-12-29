@@ -57,12 +57,13 @@ static void report(int active)
     waiting = (struct ps5_desktop_text_input){{PS5_DESKTOP_TEXT_INPUT, sizeof(waiting)}, (uint32_t)active, 0};
     hub_poll(now);
 }
-static void press(int on_text)
+static void press_moving(int before, int after)
 {
-    text_focus_press(&focus, 1, on_text, now);
+    text_focus_press(&focus, 1, before, now);
     run(80);
-    text_focus_press(&focus, 0, on_text, now);
+    text_focus_press(&focus, 0, after, now);
 }
+static void press(int on_text) { press_moving(on_text, on_text); }
 
 static uint32_t image[32 * 32];
 static void box(int left, int top, int right, int bottom)
@@ -98,7 +99,7 @@ int main(void)
     /* Another box of the same kind: lost and taken at once. */
     keyboard = 0;
     run(100);
-    press(0);
+    press(1);
     report(0);
     report(1);
     run(300);
@@ -107,7 +108,7 @@ int main(void)
     /* One of another kind: only taken. */
     keyboard = 0;
     run(100);
-    press(0);
+    press(1);
     report(1);
     run(300);
     assert(opened == 4);
@@ -123,45 +124,82 @@ int main(void)
     run(5000);
     assert(opened == 4);
 
-    /* A page gives its box the focus: no keyboard, but any press on it counts. */
+    /* A page gives its box the focus: no keyboard until the box is pressed. */
     start();
     report(1);
     run(5000);
     assert(!opened);
-    press(0);
+    press(1);
     run(400);
     assert(opened == 1);
 
-    /* "Email a code": the box comes with the next page. */
+    /* "Games", "Use password": the page selects a box after the press. */
     start();
     press(0);
-    run(1200);
+    run(50);
+    report(1);
+    run(4000);
+    assert(!opened);
+    press(1);
+    run(400);
+    assert(opened == 1);
+
+    /* The same while another box had the focus. */
+    keyboard = 0;
+    run(100);
+    text_focus_press(&focus, 1, 0, now);
+    report(0);
+    report(1);
+    run(80);
+    text_focus_press(&focus, 0, 0, now);
+    run(4000);
+    assert(opened == 1);
+
+    /* "Use passkey": a new window reports a box where there is none. */
+    start();
+    press(0);
+    run(900);
+    report(1);
+    run(4000);
+    press(0);
+    run(4000);
+    assert(!opened);
+
+    /* The cursor's image comes during a quick press, or changes as it ends. */
+    start();
+    press_moving(0, 1);
+    report(1);
+    run(400);
+    assert(opened == 1);
+    start();
+    press_moving(1, 0);
+    report(1);
+    run(400);
+    assert(opened == 1);
+
+    /* A busy page selects the pressed box late; much later it is not the press. */
+    start();
+    press(1);
+    run(800);
     report(1);
     run(200);
     assert(opened == 1);
     start();
-    press(0);
-    run(4000);
+    press(1);
+    run(1200);
     report(1);
     run(4000);
     assert(!opened);
 
-    /* A press beside the box takes its focus, one on a button may not. */
+    /* A press on a page's text takes the focus from the box. */
     start();
     report(1);
+    run(1000);
     press(1);
-    run(400);
-    assert(opened == 1);
-    keyboard = 0;
-    run(100);
-    press(0);
-    run(4000);
-    assert(opened == 1);
-    press(0);
     run(50);
     report(0);
     run(4000);
-    assert(opened == 1);
+    assert(!opened);
 
     /* One opened with L3 + R3 is not closed here, and a press before it is spent. */
     start();
@@ -189,6 +227,6 @@ int main(void)
     box(5, 1, 21, 22);
     assert(!text_focus_cursor(image, 32, 32, 9, 1));
 
-    puts("text focus: press, page, box to box, beside, own and other keyboard, cursor PASS");
+    puts("text focus: box, page, box to box, buttons, quick press, beside, own and other keyboard, cursor PASS");
     return 0;
 }

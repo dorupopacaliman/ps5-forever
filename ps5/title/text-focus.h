@@ -1,14 +1,14 @@
 /* When the on-screen keyboard opens and closes by itself in Battle.net.
  *
  * Wine reports a text box taking or losing the focus, but a page also gives it
- * to a box by itself. So only a press of Cross or the touchpad opens the
- * keyboard, once: on a box, or on what brings one up. */
+ * to a box by itself, and some windows without a box report one. So only a press
+ * of Cross or the touchpad with the cursor of text opens the keyboard, once. */
 #ifndef PS5_TITLE_TEXT_FOCUS_H
 #define PS5_TITLE_TEXT_FOCUS_H
 
 #include <stdint.h>
 
-#define TEXT_FOCUS_FOLLOWS_US 3000000 /* a press may load a page with a box */
+#define TEXT_FOCUS_FOLLOWS_US 1000000 /* the box takes the focus during the press; a busy page later */
 #define TEXT_FOCUS_SETTLE_US 100000
 #define TEXT_FOCUS_KEPT_US 250000     /* by then a press beside the box took its focus */
 #define TEXT_FOCUS_LOST_US 500000     /* from one box of a code to the next it is lost and taken */
@@ -18,11 +18,10 @@ enum text_focus_action { TEXT_FOCUS_NONE, TEXT_FOCUS_OPEN, TEXT_FOCUS_CLOSE };
 struct text_focus
 {
     int active;   /* a box has the focus */
-    int unasked;  /* it got it without a press, and was not pressed since */
     int ours;     /* the keyboard that is open was opened here */
     int armed;    /* a press that did not open the keyboard yet */
     int held;
-    int on_text;  /* the cursor was the one of text */
+    int on_text;  /* the cursor was the one of text as it began or ended */
     uint64_t taken_at, lost_at, pressed_at, released_at;
 };
 
@@ -41,12 +40,8 @@ static inline void text_focus_report(struct text_focus *focus, int active, uint6
         focus->active = 0;
         return;
     }
-    /* Between boxes of different kinds it is only taken. */
-    int moved = focus->active || (focus->lost_at && now - focus->lost_at < TEXT_FOCUS_LOST_US);
     focus->active = 1;
     focus->taken_at = now;
-    if (moved) return;
-    focus->unasked = !focus->pressed_at || now - focus->pressed_at > TEXT_FOCUS_FOLLOWS_US;
 }
 
 static inline void text_focus_press(struct text_focus *focus, int down, int on_text, uint64_t now)
@@ -54,6 +49,7 @@ static inline void text_focus_press(struct text_focus *focus, int down, int on_t
     focus->held = down;
     if (!down)
     {
+        focus->on_text |= on_text; /* its image may come after a quick press */
         focus->released_at = now;
         return;
     }
@@ -74,15 +70,14 @@ static inline enum text_focus_action text_focus_tick(struct text_focus *focus, i
     }
     focus->ours = 0;
     if (!focus->armed || focus->held) return TEXT_FOCUS_NONE;
-    if (now - focus->released_at > TEXT_FOCUS_FOLLOWS_US) focus->armed = 0;
+    if (!focus->on_text || now - focus->released_at > TEXT_FOCUS_FOLLOWS_US) focus->armed = 0;
     if (!focus->armed || !focus->active) return TEXT_FOCUS_NONE;
     if (focus->taken_at >= focus->pressed_at)
     {
         if (now - focus->taken_at < TEXT_FOCUS_SETTLE_US) return TEXT_FOCUS_NONE;
     }
-    else if (now - focus->released_at < TEXT_FOCUS_KEPT_US || !(focus->on_text || focus->unasked))
-        return TEXT_FOCUS_NONE;
-    focus->armed = focus->unasked = 0;
+    else if (now - focus->released_at < TEXT_FOCUS_KEPT_US) return TEXT_FOCUS_NONE;
+    focus->armed = 0;
     return TEXT_FOCUS_OPEN;
 }
 

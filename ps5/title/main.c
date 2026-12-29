@@ -734,8 +734,8 @@ static void on_pointer(const struct pointer_event *event, void *context)
             text_focus_press(&text_focus, event->down, compositor_cursor_on_text(), now_us());
 #ifdef PS5_TITLE_EMBEDDED
             if (!event->down)
-                io_log("title desktop press armed=%d box=%d unasked=%d on_text=%d x=%d y=%d", text_focus.armed,
-                       text_focus.active, text_focus.unasked, text_focus.on_text, x, y);
+                io_log("title desktop press armed=%d box=%d on_text=%d x=%d y=%d", text_focus.armed,
+                       text_focus.active, text_focus.on_text, x, y);
 #endif
         }
         else if (event->kind == POINTER_BUTTON && event->down) text_focus.armed = 0; /* a real mouse */
