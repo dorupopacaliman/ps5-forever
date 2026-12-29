@@ -48,7 +48,7 @@ runtime-b1: $(HOST_OUT)/test-staged-runtime build-runtime.py runtime_profiles.py
 		runtime-parent.h runtime-relaunch.h wow-channels.h writebroker-autostart.h writebroker-menu.h \
 		forever-menu-settings.h forever-setup.h $(PREFIX_INIT_HEADER) sha256.h addon-worker-elf.h runtime-vulkan.c runtime-profile.h runtime-input.c \
 		pad-report.h protocol.c protocol.h title-log.c title-log.h $(TITLE_DESKTOP) $(TITLE_VOICE) \
-		../../title/installer-continue.h \
+		../../title/installer-continue.h ../../title/text-focus.h \
 		../../title/forever-menu.h ../../title/addonforge-client.h \
 		../../title/addonforge-session.h ../../title/addonforge-security.h ../../title/menu-font.h \
 		../../title/menu-diag.h ../../title/tools/make-menu-font.py \
@@ -112,7 +112,7 @@ test: $(HOST_OUT)/test-protocol $(HOST_OUT)/test-supervisor-admission $(HOST_OUT
 		$(HOST_OUT)/test-wine-title-exit $(HOST_OUT)/test-write-buffer $(HOST_OUT)/test-request-profile $(HOST_OUT)/test-runtime-profile-callbacks $(HOST_OUT)/test-loader-path $(HOST_OUT)/test-runtime-imports \
 		$(HOST_OUT)/test-direct-commit $(HOST_OUT)/test-direct-cache $(HOST_OUT)/test-direct-fail-fast $(HOST_OUT)/test-vm-cpu \
 		$(HOST_OUT)/test-runtime-input $(HOST_OUT)/test-title-input \
-		$(HOST_OUT)/test-title-ime $(HOST_OUT)/test-title-voice \
+		$(HOST_OUT)/test-title-ime $(HOST_OUT)/test-text-focus $(HOST_OUT)/test-title-voice \
 		$(HOST_OUT)/test-title-voice-overlay $(HOST_OUT)/test-title-voice-overlay-vulkan \
 		$(HOST_OUT)/test-runtime-relaunch $(HOST_OUT)/test-wow-channels \
 		$(HOST_OUT)/test-battlenet-restart $(HOST_OUT)/test-battlenet-button $(HOST_OUT)/test-audio-mixer \
@@ -148,6 +148,7 @@ test: $(HOST_OUT)/test-protocol $(HOST_OUT)/test-supervisor-admission $(HOST_OUT
 	$(HOST_OUT)/test-runtime-input
 	$(HOST_OUT)/test-title-input
 	$(HOST_OUT)/test-title-ime
+	$(HOST_OUT)/test-text-focus
 	$(HOST_OUT)/test-title-voice
 	$(HOST_OUT)/test-title-voice-overlay
 	$(HOST_OUT)/test-title-voice-overlay-vulkan
@@ -253,7 +254,7 @@ test-desktop-surface: $(HOST_OUT)/test-desktop-surface
 	$(HOST_OUT)/test-desktop-surface
 
 $(HOST_OUT)/test-desktop-surface: test-desktop-surface.c build-desktop-surface-test.py \
-		../../title/compositor.c ../../title/compositor.h ../../title/display.h \
+		../../title/compositor.c ../../title/compositor.h ../../title/text-focus.h ../../title/display.h \
 		../../title/forever-menu.c ../../title/forever-menu.h ../../title/menu-font.h \
 		../../title/bitmap-font.h \
 		$(WINE_SRC)/dlls/wineps5.drv/window.c $(WINE_SRC)/dlls/ntdll/unix/server.c \
@@ -439,6 +440,10 @@ $(HOST_OUT)/test-title-input: test-title-input.c ../../title/input.c ../../title
 	$(HOST_CC) -std=gnu11 -O2 -g -Wall -Wextra -Werror $< -o $@
 
 $(HOST_OUT)/test-title-ime: test-title-ime.c ../../title/ime.c ../../title/ime.h
+	mkdir -p $(HOST_OUT)
+	$(HOST_CC) -std=gnu11 -O2 -g -Wall -Wextra -Werror $< -o $@
+
+$(HOST_OUT)/test-text-focus: test-text-focus.c ../../title/text-focus.h
 	mkdir -p $(HOST_OUT)
 	$(HOST_CC) -std=gnu11 -O2 -g -Wall -Wextra -Werror $< -o $@
 

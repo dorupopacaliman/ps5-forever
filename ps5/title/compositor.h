@@ -18,6 +18,8 @@ void compositor_cursor_shape(const void *message);
 /* Motion and a newly selected visible shape wake the cursor automatically.
  * A button press may also wake it, without overriding the app's own hide. */
 void compositor_cursor_wake(void);
+/* The program under the pointer shows the cursor of text. */
+int compositor_cursor_on_text(void);
 /* Once per frame after input and hub messages, before composing; monotonic
  * microseconds. Three seconds without cursor activity hides only the image. */
 void compositor_cursor_tick(uint64_t now_us);

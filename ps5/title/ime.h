@@ -25,6 +25,8 @@ struct ime_edit
 /* Opens the keyboard for the user (show), or closes it; 0, or the failing
  * call's result. Opening an open keyboard keeps its text. */
 int ime_show(int user, int show);
+/* Opens it empty, on the left half of the screen or the right. */
+int ime_show_at(int user, int left);
 /* Opens with UTF-8 initial text, replacing the keyboard's previous contents. */
 int ime_show_text(int user, const char *text);
 /* Copies the keyboard's complete current contents as UTF-8; returns bytes copied. */

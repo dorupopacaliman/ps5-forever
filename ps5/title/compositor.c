@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "compositor.h"
+#include "text-focus.h"
 #include "display.h"
 #include "forever-menu.h"
 #include "cursor-arrow.h"
@@ -744,6 +745,12 @@ void compositor_cursor_tick(uint64_t now_us)
     if (idle == cursor_idle) return;
     cursor_idle = idle;
     add_damage(cursor_rect());
+}
+
+int compositor_cursor_on_text(void)
+{
+    return cursor_custom && cursor_visible &&
+           text_focus_cursor(cursor_pixels, cursor_width, cursor_height, cursor_hotspot_x, cursor_hotspot_y);
 }
 
 void compositor_cursor_shape(const void *message)

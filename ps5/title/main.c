@@ -24,6 +24,7 @@
 #include "addonforge-client.h"
 #include "hub.h"
 #include "ime.h"
+#include "text-focus.h"
 #include "input.h"
 #include "pointer.h"
 #include "installer-continue.h"
@@ -543,6 +544,11 @@ static void maybe_start_menu_hint(uint64_t now)
 }
 #endif
 
+static struct text_focus text_focus;
+#define KEYBOARD_RIGHT_EDGE 1080 /* where the one on the right begins */
+static int text_focus_left;
+static int pad_event; /* what on_pointer is told of comes from the pad */
+
 static void on_hub_message(const void *message, void *context)
 {
     struct ps5_desktop_header header;
@@ -588,16 +594,13 @@ static void on_hub_message(const void *message, void *context)
         break;
     case PS5_DESKTOP_TEXT_INPUT:
     {
-        /* A text field took (active) or lost the focus. Chromium does not
-         * report password fields: L3+R3 open the keyboard there. */
+        /* A text box took (active) or lost the focus. */
         struct ps5_desktop_text_input input;
         memcpy(&input, message, sizeof(input));
+        text_focus_report(&text_focus, input.active != 0, now_us());
 #ifdef PS5_TITLE_EMBEDDED
-        if (user >= 0 && !forever_menu_is_open(&menu) && !input_draining)
-#else
-        if (user >= 0)
+        io_log("title desktop text box active=%u", input.active);
 #endif
-            ime_show(user, input.active != 0);
         break;
     }
 }
@@ -606,6 +609,7 @@ static void on_hub_message(const void *message, void *context)
 static void on_hub_disconnect(void *context)
 {
     (void)context;
+    text_focus_reset(&text_focus);
 #ifdef PS5_TITLE_EMBEDDED
     memset(forwarded_keys, 0, sizeof(forwarded_keys));
     forwarded_mouse = 0;
@@ -724,6 +728,12 @@ static void on_pointer(const struct pointer_event *event, void *context)
     mouse.y = y;
     if (hub_send(&mouse, sizeof(mouse)))
     {
+        if (pad_event && event->kind == POINTER_BUTTON && event->code == MOUSE_LEFT)
+        {
+            if (event->down) text_focus_left = x > KEYBOARD_RIGHT_EDGE;
+            text_focus_press(&text_focus, event->down, compositor_cursor_on_text(), now_us());
+        }
+        else if (event->kind == POINTER_BUTTON && event->down) text_focus.armed = 0; /* a real mouse */
 #ifdef PS5_TITLE_EMBEDDED
         if (event->kind == POINTER_BUTTON)
         {
@@ -811,7 +821,9 @@ static void on_input(const struct input_event *event, void *context)
         return;
     }
 #endif
+    pad_event = event->kind == INPUT_PAD;
     pointer_input(event, on_pointer, context);
+    pad_event = 0;
 }
 #if defined(PS5_TITLE_EMBEDDED) && defined(FOREVER_MENU_DIAG)
 static void menu_diag_log_state(const char *event)
@@ -1477,6 +1489,36 @@ static void menu_stick(uint64_t now)
 }
 #endif
 
+/* Battle.net's text boxes: a press opens the keyboard, and it goes with the box. */
+static void text_focus_frame(uint64_t now)
+{
+#ifdef PS5_TITLE_EMBEDDED
+    if (forever_menu_is_open(&menu) || menu_ime_command || input_draining)
+    {
+        text_focus.armed = text_focus.held = 0;
+        return;
+    }
+#endif
+    if (user < 0) return;
+    switch (text_focus_tick(&text_focus, ime_is_open(), now))
+    {
+    case TEXT_FOCUS_OPEN:
+        text_focus.ours = !ime_show_at(user, text_focus_left);
+#ifdef PS5_TITLE_EMBEDDED
+        io_log("title desktop keyboard open=%d left=%d", text_focus.ours, text_focus_left);
+#endif
+        break;
+    case TEXT_FOCUS_CLOSE:
+        ime_show(user, 0);
+#ifdef PS5_TITLE_EMBEDDED
+        io_log("title desktop keyboard closed, no text box");
+#endif
+        break;
+    case TEXT_FOCUS_NONE:
+        break;
+    }
+}
+
 static void desktop_frame(void)
 {
     static struct ime_edit edit;
@@ -1579,6 +1621,7 @@ static void desktop_frame(void)
         }
     }
     hub_poll(now);
+    text_focus_frame(now_us());
 #ifdef PS5_TITLE_EMBEDDED
     title_desktop_installer_tick(now);
 #endif

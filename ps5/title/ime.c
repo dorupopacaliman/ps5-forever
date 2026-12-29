@@ -155,6 +155,11 @@ int ime_show(int user, int show)
     return show_keyboard(user, show, 0, 0);
 }
 
+int ime_show_at(int user, int left)
+{
+    return show_keyboard(user, 1, 0, left);
+}
+
 static size_t utf8_to_utf16(const char *input, uint16_t *output, size_t capacity)
 {
     const unsigned char *text = (const unsigned char *)(input ? input : "");
