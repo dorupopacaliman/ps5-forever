@@ -253,9 +253,11 @@ static void test_wago_status_and_file(void)
         assert(!addonforge_parse_snapshot(FOREVER_ADDON_FIND,
             "{\"ok\":true,\"result\":{\"notice\":\"\",\"rows\":[{\"key\":\"cat:wago\",\"name\":\"Wago Addon\","
             "\"wago\":\"fixture\"}]}}", &snapshot, error, sizeof(error)));
-        assert(snapshot.count == 1 && !snapshot.rows[0].installable);
+        assert(snapshot.count == 1 && !snapshot.rows[0].installable && snapshot.rows[0].needs_key);
+        addonforge_snapshot_wago_status(&snapshot, FOREVER_WAGO_REJECTED);
+        assert(snapshot.rows[0].needs_key);
         addonforge_snapshot_wago_status(&snapshot, FOREVER_WAGO_NOT_CHECKED);
-        assert(snapshot.rows[0].installable);
+        assert(snapshot.rows[0].installable && !snapshot.rows[0].needs_key);
         assert(!strcmp(snapshot.rows[0].status, "available"));
     }
     snprintf(path, sizeof(path), "/tmp/forever-wago-file-%ld", (long)getpid());

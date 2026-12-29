@@ -3,7 +3,7 @@
 #include <string.h>
 #include "forever-menu.h"
 
-#define ADDON_VISIBLE_ROWS 5
+#define ADDON_VISIBLE_ROWS 6
 
 /* build.sh passes the release number from sce_sys/param.json; host tests don't. */
 #ifndef FOREVER_VERSION
@@ -95,19 +95,37 @@ static int section_at(const struct forever_menu_state *menu, size_t index)
     return index < menu->addon_count && (menu->addon_view[index] & ~1u) == VIEW_SECTION;
 }
 
-/* A heading cannot be chosen: on to the next row, at the end the Wago key. */
-static void skip_section(struct forever_menu_state *menu, int direction)
-{
-    size_t count = menu->addon_count + 1;
-    while (section_at(menu, menu->addon_selected))
-        menu->addon_selected = (menu->addon_selected + (direction > 0 ? 1 : count - 1)) % count;
-}
-
 static int nothing_listed(const struct forever_menu_state *menu)
 {
     for (size_t i = 0; i < menu->addon_count; i++)
         if (!section_at(menu, i)) return 0;
     return 1;
+}
+
+/* Hardly anyone has a Wago key. Its row, after the installed addons, is for
+ * those who do: to change or remove it. An addon that needs one asks for it. */
+static int wago_row(const struct forever_menu_state *menu)
+{
+    return menu->addon_tab == FOREVER_ADDON_INSTALLED && menu->wago_status != FOREVER_WAGO_NOT_SET;
+}
+
+static size_t visible_rows(const struct forever_menu_state *menu)
+{
+    return ADDON_VISIBLE_ROWS - (wago_row(menu) ? 1 : 0);
+}
+
+/* A heading cannot be chosen: on to the next row. With nothing to choose the
+ * selection is behind the list, which is also where the Wago key is. */
+static void skip_section(struct forever_menu_state *menu, int direction)
+{
+    size_t count = menu->addon_count + (wago_row(menu) ? 1 : 0);
+    if (nothing_listed(menu))
+    {
+        menu->addon_selected = menu->addon_count;
+        return;
+    }
+    while (section_at(menu, menu->addon_selected))
+        menu->addon_selected = (menu->addon_selected + (direction > 0 ? 1 : count - 1)) % count;
 }
 
 /* After a list has changed. */
@@ -123,8 +141,8 @@ static void addon_selection_visible(struct forever_menu_state *menu)
 {
     if (menu->addon_selected >= menu->addon_count) return;
     if (menu->addon_selected < menu->addon_scroll) menu->addon_scroll = menu->addon_selected;
-    if (menu->addon_selected >= menu->addon_scroll + ADDON_VISIBLE_ROWS)
-        menu->addon_scroll = menu->addon_selected - ADDON_VISIBLE_ROWS + 1;
+    if (menu->addon_selected >= menu->addon_scroll + visible_rows(menu))
+        menu->addon_scroll = menu->addon_selected - visible_rows(menu) + 1;
     /* With its heading. */
     if (menu->addon_scroll && menu->addon_scroll == menu->addon_selected &&
         section_at(menu, menu->addon_scroll - 1)) menu->addon_scroll--;
@@ -146,8 +164,8 @@ void forever_menu_move(struct forever_menu_state *menu, int direction)
     }
     if (menu->page == FOREVER_MENU_ADDON_PAGE)
     {
-        size_t count = menu->addon_count + 1; /* last selection is the fixed Wago row */
-        menu->addon_selected = (menu->addon_selected + (direction > 0 ? 1 : count - 1)) % count;
+        size_t count = menu->addon_count + (wago_row(menu) ? 1 : 0);
+        if (count) menu->addon_selected = (menu->addon_selected + (direction > 0 ? 1 : count - 1)) % count;
         skip_section(menu, direction);
         addon_selection_visible(menu);
         menu->status[0] = 0;
@@ -390,7 +408,8 @@ static void rebuild_view(struct forever_menu_state *menu, int first)
 {
     char key[FOREVER_ADDON_KEY_BYTES] = {0};
     const struct forever_addon_row *selected = first ? NULL : selected_addon(menu);
-    int on_wago = !first && !nothing_listed(menu) && menu->addon_selected == menu->addon_count;
+    int on_wago = !first && wago_row(menu) && !nothing_listed(menu) &&
+        menu->addon_selected == menu->addon_count;
     if (selected) snprintf(key, sizeof(key), "%s", selected->key);
     menu->addon_count = 0;
     if (menu->addon_tab == FOREVER_ADDON_FIND) view_find(menu);
@@ -410,9 +429,9 @@ static void rebuild_view(struct forever_menu_state *menu, int first)
             menu->addon_count > 1;
     for (size_t i = 0; key[0] && i < menu->addon_count; i++)
         if (!strcmp(forever_menu_addon_row(menu, i)->key, key)) { menu->addon_selected = i; break; }
-    if (menu->addon_scroll + ADDON_VISIBLE_ROWS > menu->addon_count)
-        menu->addon_scroll = menu->addon_count > ADDON_VISIBLE_ROWS ?
-            menu->addon_count - ADDON_VISIBLE_ROWS : 0;
+    if (menu->addon_scroll + visible_rows(menu) > menu->addon_count)
+        menu->addon_scroll = menu->addon_count > visible_rows(menu) ?
+            menu->addon_count - visible_rows(menu) : 0;
     settle_selection(menu);
     addon_selection_visible(menu);
 }
@@ -484,6 +503,14 @@ static void addon_working(struct forever_menu_state *menu, const char *status)
     copy_status(menu, status);
 }
 
+static struct forever_menu_result ask_for_key(struct forever_menu_state *menu)
+{
+    menu->page = FOREVER_MENU_WAGO_KEY;
+    menu->wago_choice = 0;
+    menu->status[0] = 0;
+    return none();
+}
+
 struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
 {
     const struct confirmation *question = confirmation_page(menu);
@@ -524,13 +551,8 @@ struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
     }
     if (menu->page == FOREVER_MENU_ADDON_PAGE)
     {
-        if (menu->addon_selected == menu->addon_count && !menu->addon_loading)
-        {
-            menu->page = FOREVER_MENU_WAGO_KEY;
-            menu->wago_choice = 0;
-            menu->status[0] = 0;
-            return none();
-        }
+        if (wago_row(menu) && menu->addon_selected == menu->addon_count && !menu->addon_loading)
+            return ask_for_key(menu);
         const struct forever_addon_row *row = selected_addon(menu);
         if (find_special(row, "menu:search"))
             return addon_result(menu, FOREVER_MENU_COMMAND_ADDONS_SEARCH_IME, NULL);
@@ -544,6 +566,7 @@ struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
             return none();
         }
         if (!row || menu->addon_loading) return none();
+        if (row->needs_key) return ask_for_key(menu);
         if (menu->addon_tab == FOREVER_ADDON_FIND)
         {
             if (find_special(row, "menu:github"))
@@ -773,7 +796,7 @@ void forever_menu_addon_snapshot(
         static struct forever_addon_row kept;
         const struct forever_addon_row *selected = selected_addon(menu);
         size_t position = nothing_listed(menu) ? 0 : menu->addon_selected;
-        int on_wago = !nothing_listed(menu) && position == menu->addon_count;
+        int on_wago = wago_row(menu) && !nothing_listed(menu) && position == menu->addon_count;
         if (selected) kept = *selected;
         memcpy(rows, snapshot->rows, menu->addon_lists[tab].count * sizeof(rows[0]));
         if (tab == FOREVER_ADDON_FIND) sort_catalog(menu);
@@ -794,6 +817,9 @@ void forever_menu_addon_snapshot(
         if (tab == FOREVER_ADDON_FIND) sort_catalog(menu);
     }
 finish:
+    /* The row of the key may have come or gone, whichever list this is. */
+    if (!wago_row(menu)) settle_selection(menu);
+    addon_selection_visible(menu);
     if (!snapshot->partial && menu->addon_loading)
     {
         menu->addon_loading = 0;
@@ -829,7 +855,10 @@ void forever_menu_addon_error(struct forever_menu_state *menu, const char *text)
     if (!on_addon_page(menu)) return;
     menu->addon_loading = 0;
     if (text && !strcmp(text, "Wago rejected this key."))
+    {
         menu->wago_status = FOREVER_WAGO_REJECTED;
+        addon_selection_visible(menu);
+    }
     copy_status(menu, text && *text ? text : "The addon operation failed.");
 }
 
@@ -1091,7 +1120,7 @@ struct forever_menu_result forever_menu_click_line(struct forever_menu_state *me
     }
     if (menu->page == FOREVER_MENU_ADDON_PAGE)
     {
-        if (line == FOREVER_MENU_LINE_WAGO)
+        if (line == FOREVER_MENU_LINE_WAGO && wago_row(menu))
         {
             menu->addon_selected = menu->addon_count;
             return forever_menu_select(menu);
@@ -1282,7 +1311,7 @@ static void render_addons(const struct forever_menu_state *menu, char *text, siz
         append(&writer, "%s", open ? "]" : "");
     }
     append(&writer, "\n ---------------------------------------------\n");
-    for (size_t visible = 0; visible < ADDON_VISIBLE_ROWS; visible++)
+    for (size_t visible = 0; visible < visible_rows(menu); visible++)
     {
         size_t index = menu->addon_scroll + visible;
         const struct forever_addon_row *row = forever_menu_addon_row(menu, index);
@@ -1311,6 +1340,7 @@ static void render_addons(const struct forever_menu_state *menu, char *text, siz
         else
             append(&writer, "  \n");
     }
+    if (wago_row(menu))
     {
         static const char *const states[] = {"not set", "set", "set (not checked)", "rejected"};
         unsigned state = (unsigned)menu->wago_status;

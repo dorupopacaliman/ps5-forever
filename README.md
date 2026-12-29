@@ -154,9 +154,10 @@ gets updates like any other; otherwise copy a newer ZIP.
 
 **Wago** addons need the addon manager key Wago gives its
 [Patreon supporters](https://addons.wago.io/patreon), not the API key from
-your Wago account page. Enter it with **Wago key** on the Addons page, or save
-it as the first line of `C:\Forever\Addons\wago-key.txt` and choose **Read
-from file**.
+your Wago account page. Press Cross on an addon that says **Wago key required**
+to type it, or save it as the first line of `C:\Forever\Addons\wago-key.txt` and
+choose **Read from file**. A saved key can be changed or removed at the end of
+the **Installed** tab. Few addons are only on Wago; most need no key.
 
 ## Frame generation
 

@@ -1519,14 +1519,11 @@ static void test_state_machine(void)
         assert(copy.addon_selected == 3);
         forever_menu_move(&copy, 1);
         forever_menu_move(&copy, 1);
-        assert(copy.addon_selected == 5 && copy.addon_scroll == 1);
-        forever_menu_move(&copy, 1);
-        assert(copy.addon_selected == copy.addon_count); /* the Wago key */
+        assert(copy.addon_selected == 5 && !copy.addon_scroll); /* six rows fit */
         forever_menu_move(&copy, 1);
         assert(copy.addon_selected == 1 && !copy.addon_scroll); /* with its heading */
         forever_menu_move(&copy, -1);
-        assert(copy.addon_selected == copy.addon_count);
-        forever_menu_move(&copy, -1);
+        assert(copy.addon_selected == 5);
         /* Nothing on the user's drive is ever deleted. */
         assert(forever_menu_addon_button(&copy, FOREVER_ADDON_R3).command == FOREVER_MENU_COMMAND_NONE);
         assert(copy.page == FOREVER_MENU_ADDON_PAGE && strstr(copy.status, "does not delete"));
@@ -1728,9 +1725,18 @@ static void test_wago_menu(void)
         snapshot.wago_status = status;
         forever_menu_addon_snapshot(&menu, &snapshot);
         forever_menu_render(&menu, text, sizeof(text));
-        assert(strstr(text, "Wago key"));
-        assert(strstr(text, labels[status]));
+        /* No key, no row. */
+        assert(!strstr(text, "Wago key") == (status == FOREVER_WAGO_NOT_SET));
+        assert(status == FOREVER_WAGO_NOT_SET || strstr(text, labels[status]));
     }
+    for (int tab = FOREVER_ADDON_UPDATES; tab < FOREVER_ADDON_TAB_COUNT; tab++)
+    {
+        forever_menu_addon_button(&menu, FOREVER_ADDON_RIGHT);
+        forever_menu_render(&menu, text, sizeof(text));
+        assert(!strstr(text, "Wago key"));
+        menu.addon_loading = 0;
+    }
+    forever_menu_addon_button(&menu, FOREVER_ADDON_RIGHT);
     forever_menu_move(&menu, -1);
     assert(menu.addon_selected == menu.addon_count);
     assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_NONE);
@@ -1760,7 +1766,45 @@ static void test_wago_menu(void)
     snprintf(snapshot.message, sizeof(snapshot.message), "Wago key removed.");
     forever_menu_addon_snapshot(&menu, &snapshot);
     assert(!strcmp(menu.status, "Wago key removed."));
-    assert(forever_menu_click_line(&menu, 9).command == FOREVER_MENU_COMMAND_NONE);
+    /* Nothing to choose, also not by moving or clicking. */
+    forever_menu_move(&menu, 1);
+    forever_menu_move(&menu, -1);
+    forever_menu_select(&menu);
+    forever_menu_click_line(&menu, 9);
+    assert(menu.page == FOREVER_MENU_ADDON_PAGE && !menu.addon_selected);
+    /* The key goes while its row is selected; the list has more than a page. */
+    snapshot.message[0] = 0;
+    for (int i = 0; i < 8; i++)
+    {
+        char key[16];
+        snprintf(key, sizeof(key), "addon%d", i);
+        add_row(&snapshot, key, key, "");
+    }
+    snapshot.wago_status = FOREVER_WAGO_SET;
+    forever_menu_addon_snapshot(&menu, &snapshot);
+    menu.addon_selected = menu.addon_scroll = 0;
+    forever_menu_move(&menu, -1);
+    assert(menu.addon_selected == 8);
+    forever_menu_move(&menu, -1);
+    assert(menu.addon_selected == 7 && menu.addon_scroll == 3); /* five rows and the key */
+    forever_menu_move(&menu, 1);
+    {
+        static struct forever_addon_snapshot find = {.tab = FOREVER_ADDON_FIND};
+        forever_menu_addon_snapshot(&menu, &find); /* another list says so */
+        assert(menu.addon_selected == 7);
+    }
+    forever_menu_move(&menu, 1);
+    assert(menu.addon_selected == 0);
+    /* An addon that needs the key asks for it, wherever it is listed. */
+    snapshot.wago_status = FOREVER_WAGO_NOT_SET;
+    snapshot.rows[0].needs_key = snapshot.rows[0].check_failed = 1;
+    forever_menu_addon_snapshot(&menu, &snapshot);
+    assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_NONE);
+    assert(menu.page == FOREVER_MENU_WAGO_KEY);
+    forever_menu_back(&menu);
+    forever_menu_addon_button(&menu, FOREVER_ADDON_RIGHT);
+    assert(menu.addon_tab == FOREVER_ADDON_UPDATES && menu.addon_count == 1);
+    forever_menu_select(&menu);
     assert(menu.page == FOREVER_MENU_WAGO_KEY);
     assert(forever_menu_click_line(&menu, 5).command == FOREVER_MENU_COMMAND_WAGO_FILE);
 }

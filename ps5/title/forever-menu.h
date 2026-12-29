@@ -34,8 +34,8 @@
 #define FOREVER_MENU_LINE_CONFIRM 8
 #define FOREVER_MENU_LINE_ADDON_TABS 2
 #define FOREVER_MENU_LINE_ADDON_FIRST 4
-#define FOREVER_MENU_LINE_ADDON_LAST 8
-#define FOREVER_MENU_LINE_WAGO 9
+#define FOREVER_MENU_LINE_ADDON_LAST 9
+#define FOREVER_MENU_LINE_WAGO 9 /* instead of the last addon, once there is a key */
 
 enum forever_menu_page
 {
@@ -153,6 +153,7 @@ struct forever_addon_row
     int check_failed;
     char github[144]; /* catalogue: owner/repo, to find the row of a link */
     int curse_only;
+    int needs_key; /* only on Wago, and there is no key: Cross asks for it */
     int checking; /* its update check has not answered yet */
     unsigned modules; /* installed parts that are removed with it; in Find all there are */
     int part;         /* Find: a module, shown under the addon that its key begins with */

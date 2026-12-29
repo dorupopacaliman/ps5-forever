@@ -954,15 +954,14 @@ static void menu_diag_step(uint64_t now)
             size_t selected;
             for (selected = 0; selected < menu.addon_count; selected++)
                 if (!strcmp(forever_menu_addon_row(&menu, selected)->key, command.name)) break;
-            if (selected < menu.addon_count || !strcmp(command.name, "menu:wago"))
+            if (selected < menu.addon_count)
             {
                 menu.addon_selected = selected;
                 menu.addon_scroll = selected >= 5 ? selected - 4 : 0;
                 render_menu();
             }
             io_log("menu diag addon key=%.48s found=%d index=%zu",
-                   command.name, selected < menu.addon_count ||
-                       !strcmp(command.name, "menu:wago"), selected);
+                   command.name, selected < menu.addon_count, selected);
             break;
         }
         }

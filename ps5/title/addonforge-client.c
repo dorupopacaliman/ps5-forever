@@ -605,6 +605,7 @@ static int parse_row(enum forever_addon_tab tab, const char *begin, const char *
         int installed = json_bool(begin, end, "installed");
         int wago_only = wago && !github && !wowi && !tukui;
         row->curse_only = curse && !github && !wago && !wowi && !tukui;
+        row->needs_key = wago_only && !installed;
         row->installable = !installed && !row->curse_only && !wago_only &&
             (github || wowi || tukui);
         snprintf(row->status, sizeof(row->status), "%s",
@@ -641,7 +642,10 @@ static int parse_row(enum forever_addon_tab tab, const char *begin, const char *
         else if (!strcmp(raw_status, "no-key"))
         {
             row->check_failed = 1;
+            row->needs_key = 1;
             snprintf(row->status, sizeof(row->status), "Wago key required");
+            snprintf(row->description, sizeof(row->description),
+                     "Updates come from Wago, which needs a key. Press Cross to enter it.");
         }
         else if (json_bool(begin, end, "pinned")) snprintf(row->status, sizeof(row->status), "pinned");
         else if (json_array_nonempty(begin, end, "missing_deps"))
@@ -931,8 +935,9 @@ void addonforge_snapshot_wago_status(struct forever_addon_snapshot *snapshot,
     for (size_t i = 0; i < snapshot->count; i++)
     {
         struct forever_addon_row *row = &snapshot->rows[i];
-        if (!strcmp(row->status, "Wago key required"))
+        if (row->needs_key)
         {
+            row->needs_key = 0;
             row->installable = 1;
             snprintf(row->status, sizeof(row->status), "available");
         }

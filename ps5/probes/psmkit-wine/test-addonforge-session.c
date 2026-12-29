@@ -314,7 +314,9 @@ int main(void)
     atomic_store(&hold, 0);
     UNTIL(!menu.addon_loading);
     LOCKED(assert(!strcmp(menu.status, "Installed Xylo from x y.zip.")));
-    UNTIL(strstr(requests, "list_archives;scan;catalog_list;check_updates;"));
+    /* All of it: what is still to come would be counted with the next change. */
+    UNTIL(strstr(requests, "list_archives;scan;catalog_list;check_updates;"
+                           "catalog_refresh;catalog_list;check_updates;"));
 
     /* Deleting a ZIP file names exactly the one that was shown. */
     LOCKED(requests[0] = 0; menu.addon_loading = 1);

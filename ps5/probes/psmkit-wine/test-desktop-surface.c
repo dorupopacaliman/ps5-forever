@@ -731,6 +731,9 @@ static void test_menu_overlay(void)
     menu.addon_typing = 0;
     forever_menu_find_set_query(&menu, "");
     menu.wago_status = FOREVER_WAGO_NOT_CHECKED;
+    while (menu.addon_tab != FOREVER_ADDON_INSTALLED)
+        forever_menu_addon_button(&menu, FOREVER_ADDON_RIGHT);
+    menu.addon_loading = 0;
     menu.addon_selected = menu.addon_count;
     forever_menu_render(&menu, text, sizeof(text));
     compositor_menu(text);
