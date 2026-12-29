@@ -128,7 +128,8 @@ desktop. Click it to bring Battle.net back.
 Open **Addons** before pressing Play. **L1/R1** or **Left/Right** switch between
 Installed, Updates, Find and ZIP files, **Up/Down** or the **right stick** move
 through the list, **L2/R2** pick the WoW version. **Cross** opens or installs,
-**Square** updates, **Triangle** updates all, **R3** removes. Changes load the next time WoW starts, or after `/reload`.
+**Square** updates, **Triangle** updates all, **R3** removes. Changes load the
+next time WoW starts, or after `/reload`.
 
 What an addon from Find requires is installed with it when Find has exactly one
 addon for it and nothing is replaced. With a ZIP file or a GitHub link you install it

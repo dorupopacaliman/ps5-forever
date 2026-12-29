@@ -6,15 +6,28 @@ Battle.net launcher for World of Warcraft (Retail, Classic and Forever) with a b
 
 ## Release notes (GitHub release description, shown by the catalog)
 
-### Forever Launcher 2.0.2
+### Forever Launcher 2.0.3
 
-**A stutter fixed in WoW, and a shorter login.**
+**A better Addons menu.**
 
-- Fixed a stutter, up to about half a second, that could happen while you play
-  when WoW started Battle.net's helper program.
-- The long pause between login and the character screen is about 5 seconds
-  shorter.
+- **Install from ZIP:** put addon ZIPs on a USB drive or copy them by FTP. You
+  see what is inside and what it replaces before anything is installed. This
+  also works for addons that are only on CurseForge.
+- **Find** has more Forever addons, and one row to search or paste a GitHub
+  link. Other addons that an addon needs are installed with it when Find knows
+  them.
+- Addons with modules, such as Improved Forever, are one entry. Press Cross to
+  choose the modules.
+- Each addon shows its version and the date of its last update.
+- The lists appear faster when you open Addons.
+- **New buttons:** L1/R1 switch tabs, L2/R2 pick the WoW version, and the right
+  stick moves up and down in the launcher menu.
+- The Wago key is only asked for by an addon that needs it.
 
-Updating keeps your login and settings.
+**DualSense:** after the controller reconnects, WoW gets its motion, light and
+trigger effects back. A rumble command that is lost while the PS5 keyboard or
+the launcher menu is open is sent again.
+
+Updating keeps your login, settings and addons.
 
 [Install guide and controls](https://github.com/dorupopacaliman/ps5-forever#readme)
