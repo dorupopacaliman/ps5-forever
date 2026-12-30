@@ -3,7 +3,7 @@
 #include <string.h>
 #include "forever-menu.h"
 
-#define ADDON_VISIBLE_ROWS 6
+#define ADDON_VISIBLE_ROWS (FOREVER_MENU_LINE_ADDON_LAST - FOREVER_MENU_LINE_ADDON_FIRST + 1)
 
 /* build.sh passes the release number from sce_sys/param.json; host tests don't. */
 #ifndef FOREVER_VERSION
@@ -167,8 +167,10 @@ void forever_menu_move(struct forever_menu_state *menu, int direction)
         size_t count = menu->addon_count + (wago_row(menu) ? 1 : 0);
         if (count) menu->addon_selected = (menu->addon_selected + (direction > 0 ? 1 : count - 1)) % count;
         skip_section(menu, direction);
+        menu->addon_updating[0] = 0;
+        menu->addon_typing = 0;
         addon_selection_visible(menu);
-        menu->status[0] = 0;
+        if (!menu->addon_loading) menu->status[0] = 0;
         return;
     }
     for (size_t i = 0; i < sizeof(selectable) / sizeof(selectable[0]); i++)
@@ -181,13 +183,15 @@ void forever_menu_move(struct forever_menu_state *menu, int direction)
     menu->selected = selectable[0];
 }
 
-int forever_menu_stick_step(struct forever_menu_stick *stick, int y, int active, unsigned long long now_us)
+int forever_menu_stick_step(struct forever_menu_stick *stick, enum forever_menu_page page, int y, int active,
+                            unsigned long long now_us)
 {
     enum { PUSHED = 64, LET_GO = 40, FIRST_REPEAT_US = 350000, REPEAT_US = 110000 };
     int tilt = y - 128, distance = tilt < 0 ? -tilt : tilt;
     int direction = distance < (stick->direction || stick->blocked ? LET_GO : PUSHED) ? 0 :
         tilt < 0 ? -1 : 1;
-    if (!active) stick->blocked = 1;
+    if (!active || page != stick->page) stick->blocked = 1;
+    stick->page = page;
     if (!direction) stick->blocked = 0;
     if (stick->blocked || !direction)
     {
@@ -216,11 +220,6 @@ static struct forever_addon_row *tab_rows(struct forever_menu_state *menu, enum 
     case FOREVER_ADDON_ZIPS: *capacity = FOREVER_ADDON_ZIP_ROWS; return menu->addon_zip_rows;
     default: *capacity = FOREVER_ADDON_INSTALLED_ROWS; return menu->addon_installed_rows;
     }
-}
-
-static enum forever_addon_tab list_of(enum forever_addon_tab tab)
-{
-    return tab == FOREVER_ADDON_UPDATES ? FOREVER_ADDON_INSTALLED : tab;
 }
 
 const struct forever_addon_row *forever_menu_addon_row(const struct forever_menu_state *menu, size_t index)
@@ -426,67 +425,108 @@ static void view_zips(struct forever_menu_state *menu)
     }
 }
 
-/* The rows of the open tab. The selection stays on its row, wherever that is
- * now, unless `first` asks for the first result. */
-static void rebuild_view(struct forever_menu_state *menu, int first)
+static void view_installed(struct forever_menu_state *menu)
 {
-    char key[FOREVER_ADDON_KEY_BYTES] = {0};
-    const struct forever_addon_row *selected = first ? NULL : selected_addon(menu);
-    int on_wago = !first && wago_row(menu) && !nothing_listed(menu) &&
-        menu->addon_selected == menu->addon_count;
-    if (selected) snprintf(key, sizeof(key), "%s", selected->key);
+    for (int updates = 1; updates >= 0; updates--)
+        for (size_t i = 0; i < menu->addon_lists[FOREVER_ADDON_INSTALLED].count; i++)
+            if (!menu->addon_installed_rows[i].update_available == !updates)
+                menu->addon_view[menu->addon_count++] = (unsigned short)i;
+}
+
+#define WAGO_ROW_KEY "menu:wago"
+
+/* The selection's key, to find it again after the rows have changed. */
+static const char *selected_key(const struct forever_menu_state *menu)
+{
+    const struct forever_addon_row *row = selected_addon(menu);
+    if (row) return row->key;
+    return wago_row(menu) && !nothing_listed(menu) ? WAGO_ROW_KEY : "";
+}
+
+/* The rows of the open tab, with the selection on `key`, wherever that is now.
+ * Without such a row it stays in its place in the list. */
+static void rebuild_view(struct forever_menu_state *menu, const char *key)
+{
+    if (nothing_listed(menu)) menu->addon_selected = 0;
     menu->addon_count = 0;
     if (menu->addon_tab == FOREVER_ADDON_FIND) view_find(menu);
     else if (menu->addon_tab == FOREVER_ADDON_ZIPS) view_zips(menu);
-    else
-        for (size_t i = 0; i < menu->addon_lists[list_of(menu->addon_tab)].count; i++)
-        {
-            const struct forever_addon_row *row = &tab_rows(menu, menu->addon_tab, NULL)[i];
-            if (menu->addon_tab != FOREVER_ADDON_UPDATES || row->update_available || row->check_failed)
-                menu->addon_view[menu->addon_count++] = (unsigned short)i;
-        }
-    if (on_wago) { menu->addon_selected = menu->addon_count; return; }
+    else view_installed(menu);
     if (menu->addon_selected >= menu->addon_count)
         menu->addon_selected = menu->addon_count ? menu->addon_count - 1 : 0;
-    if (first)
-        menu->addon_selected = menu->addon_tab == FOREVER_ADDON_FIND && menu->addon_query[0] &&
-            menu->addon_count > 1;
     for (size_t i = 0; key[0] && i < menu->addon_count; i++)
         if (!strcmp(forever_menu_addon_row(menu, i)->key, key)) { menu->addon_selected = i; break; }
     if (menu->addon_scroll + visible_rows(menu) > menu->addon_count)
         menu->addon_scroll = menu->addon_count > visible_rows(menu) ?
             menu->addon_count - visible_rows(menu) : 0;
-    settle_selection(menu);
+    if (wago_row(menu) && !strcmp(key, WAGO_ROW_KEY)) menu->addon_selected = menu->addon_count;
+    else settle_selection(menu);
     addon_selection_visible(menu);
 }
 
-/* Back to the results, on the addon whose modules were shown. */
-static void leave_suite(struct forever_menu_state *menu)
+static void refresh_view(struct forever_menu_state *menu)
 {
     char key[FOREVER_ADDON_KEY_BYTES];
-    memcpy(key, menu->addon_suite, sizeof(key));
-    menu->addon_suite[0] = 0;
+    snprintf(key, sizeof(key), "%s", selected_key(menu));
+    rebuild_view(menu, key);
+}
+
+/* From the top; a search begins on its first result. */
+static void first_view(struct forever_menu_state *menu)
+{
     menu->addon_selected = menu->addon_scroll = 0;
-    rebuild_view(menu, 1);
-    for (size_t i = 0; i < menu->addon_count; i++)
-        if (!strcmp(forever_menu_addon_row(menu, i)->key, key)) menu->addon_selected = i;
-    addon_selection_visible(menu);
+    rebuild_view(menu, "");
+    if (menu->addon_tab == FOREVER_ADDON_FIND && !menu->addon_suite[0] && menu->addon_query[0] &&
+        menu->addon_count > 1) menu->addon_selected = 1;
+}
+
+/* Each tab is found again as it was left, and Find also after a look at the
+ * modules of an addon. */
+static void save_place(struct forever_menu_state *menu)
+{
+    snprintf(menu->addon_lists[menu->addon_tab].place, FOREVER_ADDON_KEY_BYTES, "%s", selected_key(menu));
+    menu->addon_lists[menu->addon_tab].selected = menu->addon_selected;
+    menu->addon_lists[menu->addon_tab].scroll = menu->addon_scroll;
+}
+
+static void restore_place(struct forever_menu_state *menu)
+{
+    menu->addon_suite[0] = 0;
+    first_view(menu);
+    if (!menu->addon_lists[menu->addon_tab].place[0]) return;
+    menu->addon_selected = menu->addon_lists[menu->addon_tab].selected;
+    menu->addon_scroll = menu->addon_lists[menu->addon_tab].scroll;
+    rebuild_view(menu, menu->addon_lists[menu->addon_tab].place);
 }
 
 static void show_tab(struct forever_menu_state *menu, enum forever_addon_tab tab)
 {
+    if (!menu->addon_suite[0]) save_place(menu);
+    menu->addon_updating[0] = 0;
+    menu->addon_typing = 0;
     menu->addon_tab = tab;
-    menu->addon_suite[0] = 0;
     menu->addon_zip_asked[0] = 0;
-    menu->addon_selected = menu->addon_scroll = 0;
-    rebuild_view(menu, 1);
+    restore_place(menu);
+}
+
+static void forget_places(struct forever_menu_state *menu)
+{
+    for (int tab = 0; tab < FOREVER_ADDON_TAB_COUNT; tab++)
+    {
+        menu->addon_lists[tab].place[0] = 0;
+        menu->addon_lists[tab].selected = menu->addon_lists[tab].scroll = 0;
+    }
+    menu->addon_updating[0] = 0;
+    menu->addon_suite[0] = 0;
+    first_view(menu);
 }
 
 static void forget_lists(struct forever_menu_state *menu)
 {
     memset(menu->addon_lists, 0, sizeof(menu->addon_lists));
     menu->addon_lists_path[0] = 0;
-    show_tab(menu, menu->addon_tab);
+    menu->addon_zip_asked[0] = 0;
+    forget_places(menu);
 }
 
 static const char *no_updates(const struct forever_menu_state *menu)
@@ -521,9 +561,9 @@ static void ask(struct forever_menu_state *menu, enum forever_menu_command comma
     menu->addon_confirm = *row;
 }
 
-static void addon_working(struct forever_menu_state *menu, const char *status)
+static void addon_working(struct forever_menu_state *menu, enum forever_addon_loading loading, const char *status)
 {
-    menu->addon_loading = 1;
+    menu->addon_loading = loading;
     copy_status(menu, status);
 }
 
@@ -557,7 +597,8 @@ struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
             copy_status(menu, "Another addon change is still running.");
             return none();
         }
-        addon_working(menu, command == FOREVER_MENU_COMMAND_ADDONS_REMOVE ? "Removing addon..." :
+        addon_working(menu, FOREVER_ADDON_CHANGES,
+                      command == FOREVER_MENU_COMMAND_ADDONS_REMOVE ? "Removing addon..." :
                       command == FOREVER_MENU_COMMAND_ADDONS_DELETE_ZIP ? "Deleting ZIP file..." :
                       "Installing from ZIP...");
         return addon_result(menu, command, menu->addon_confirm.key);
@@ -582,10 +623,9 @@ struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
             return addon_result(menu, FOREVER_MENU_COMMAND_ADDONS_SEARCH_IME, NULL);
         if (row && menu->addon_tab == FOREVER_ADDON_FIND && row->modules && !menu->addon_suite[0])
         {
+            save_place(menu);
             snprintf(menu->addon_suite, sizeof(menu->addon_suite), "%s", row->key);
-            menu->addon_selected = menu->addon_scroll = 0;
-            rebuild_view(menu, 1);
-            menu->addon_selected = menu->addon_scroll = 0;
+            first_view(menu);
             if (!menu->addon_loading) copy_status(menu, "Choose what to install. Back returns to the list.");
             return none();
         }
@@ -601,7 +641,7 @@ struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
                     copy_status(menu, error);
                     return none();
                 }
-                addon_working(menu, "Installing from GitHub...");
+                addon_working(menu, FOREVER_ADDON_CHANGES, "Installing from GitHub...");
                 return addon_result(menu, FOREVER_MENU_COMMAND_ADDONS_INSTALL_GITHUB, repo);
             }
             if (row->curse_only)
@@ -611,7 +651,7 @@ struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
             }
             if (row->installable)
             {
-                addon_working(menu, "Installing addon...");
+                addon_working(menu, FOREVER_ADDON_CHANGES, "Installing addon...");
                 return addon_result(menu, FOREVER_MENU_COMMAND_ADDONS_INSTALL, row->key);
             }
             copy_status(menu, row->status[0] ? row->status :
@@ -620,12 +660,10 @@ struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
         }
         else if (menu->addon_tab == FOREVER_ADDON_ZIPS)
         {
-            addon_working(menu, "Reading the ZIP file...");
+            addon_working(menu, FOREVER_ADDON_READS, "Reading the ZIP file...");
             snprintf(menu->addon_zip_asked, sizeof(menu->addon_zip_asked), "%s", row->key);
             return addon_result(menu, FOREVER_MENU_COMMAND_ADDONS_INSPECT_ZIP, row->key);
         }
-        else
-            copy_status(menu, "Details for the selected addon are shown below.");
         return none();
     }
     if (menu->page != FOREVER_MENU_MAIN) return none();
@@ -661,8 +699,9 @@ struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
         menu->page = FOREVER_MENU_ADDON_PAGE;
         menu->addon_query[0] = 0;
         menu->addon_typing = 0;
-        show_tab(menu, FOREVER_ADDON_INSTALLED);
-        addon_working(menu, "Starting the addon service...");
+        menu->addon_tab = FOREVER_ADDON_INSTALLED;
+        forget_places(menu);
+        addon_working(menu, FOREVER_ADDON_READS, "Starting the addon service...");
         return addon_result(menu, FOREVER_MENU_COMMAND_ADDONS_OPEN, NULL);
     case FOREVER_MENU_CLOSE:
         return (struct forever_menu_result){.command = FOREVER_MENU_COMMAND_CLOSE};
@@ -678,6 +717,14 @@ struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
     return none();
 }
 
+static struct forever_menu_result open_tab(struct forever_menu_state *menu, enum forever_addon_tab tab)
+{
+    show_tab(menu, tab);
+    if (!menu->addon_loading) menu->status[0] = 0;
+    /* Files are copied while the console runs. */
+    return tab == FOREVER_ADDON_ZIPS ? addon_result(menu, FOREVER_MENU_COMMAND_ADDONS_LIST_ZIPS, NULL) : none();
+}
+
 struct forever_menu_result forever_menu_addon_button(
     struct forever_menu_state *menu, enum forever_addon_button button)
 {
@@ -685,20 +732,14 @@ struct forever_menu_result forever_menu_addon_button(
     if (menu->page != FOREVER_MENU_ADDON_PAGE) return none();
     row = selected_addon(menu);
     if (button == FOREVER_ADDON_LEFT || button == FOREVER_ADDON_RIGHT)
-    {
-        show_tab(menu, (enum forever_addon_tab)(
+        return open_tab(menu, (enum forever_addon_tab)(
             (menu->addon_tab + (button == FOREVER_ADDON_RIGHT ? 1 : FOREVER_ADDON_TAB_COUNT - 1)) %
             FOREVER_ADDON_TAB_COUNT));
-        if (!menu->addon_loading) menu->status[0] = 0;
-        /* Files are copied while the console runs. */
-        return menu->addon_tab == FOREVER_ADDON_ZIPS ?
-            addon_result(menu, FOREVER_MENU_COMMAND_ADDONS_LIST_ZIPS, NULL) : none();
-    }
     if (button == FOREVER_ADDON_SQUARE && menu->addon_tab == FOREVER_ADDON_FIND)
     {
         menu->addon_sort_downloads = !menu->addon_sort_downloads;
         sort_catalog(menu);
-        rebuild_view(menu, 0);
+        refresh_view(menu);
         if (!menu->addon_loading)
             copy_status(menu, menu->addon_sort_downloads ?
                         "Sorted by downloads." : "Sorted by name.");
@@ -715,24 +756,23 @@ struct forever_menu_result forever_menu_addon_button(
         menu->addon_channel = (menu->addon_channel +
             (button == FOREVER_ADDON_R2 ? 1 : count - 1)) % count;
         forget_lists(menu);
-        addon_working(menu, "Switching WoW version...");
+        addon_working(menu, FOREVER_ADDON_READS, "Switching WoW version...");
         return addon_result(menu, FOREVER_MENU_COMMAND_ADDONS_REFRESH, NULL);
     }
     case FOREVER_ADDON_SQUARE:
         if (menu->addon_tab == FOREVER_ADDON_ZIPS)
             return addon_result(menu, FOREVER_MENU_COMMAND_ADDONS_LIST_ZIPS, NULL);
-        if (row && (menu->addon_tab == FOREVER_ADDON_INSTALLED ||
-                    menu->addon_tab == FOREVER_ADDON_UPDATES) &&
-            row->update_available)
+        if (row && row->update_available)
         {
-            addon_working(menu, "Updating addon...");
+            addon_working(menu, FOREVER_ADDON_CHANGES, "Updating addon...");
+            snprintf(menu->addon_updating, sizeof(menu->addon_updating), "%s", row->key);
+            menu->addon_updated_at = menu->addon_selected;
             return addon_result(menu, FOREVER_MENU_COMMAND_ADDONS_UPDATE, row->key);
         }
         copy_status(menu, "No update is available for the selected addon.");
         return none();
     case FOREVER_ADDON_TRIANGLE:
-        if (menu->addon_tab == FOREVER_ADDON_INSTALLED ||
-            menu->addon_tab == FOREVER_ADDON_UPDATES)
+        if (menu->addon_tab == FOREVER_ADDON_INSTALLED)
         {
             int checking;
             if (!updates_count(menu, &checking) && !checking)
@@ -740,7 +780,7 @@ struct forever_menu_result forever_menu_addon_button(
                 copy_status(menu, no_updates(menu));
                 return none();
             }
-            addon_working(menu, "Updating all addons...");
+            addon_working(menu, FOREVER_ADDON_CHANGES, "Updating all addons...");
             return addon_result(menu, FOREVER_MENU_COMMAND_ADDONS_UPDATE_ALL, NULL);
         }
         return none();
@@ -767,12 +807,29 @@ static int on_addon_page(const struct forever_menu_state *menu)
            menu->page == FOREVER_MENU_WAGO_KEY;
 }
 
+/* After an update of one addon, which goes down the list: on to the next one
+ * that has an update. Not before all are checked, and only when it is known to be up to date. */
+static void next_update(struct forever_menu_state *menu, char *key)
+{
+    const struct forever_addon_row *rows = menu->addon_installed_rows;
+    int checking, updated = 0;
+    size_t updates = updates_count(menu, &checking);
+    if (checking) return;
+    for (size_t i = 0; i < menu->addon_lists[FOREVER_ADDON_INSTALLED].count; i++)
+        if (!strcmp(rows[i].key, menu->addon_updating)) updated = !rows[i].update_available && !rows[i].check_failed;
+    menu->addon_updating[0] = 0;
+    if (!updated || !updates) return;
+    key[0] = 0;
+    menu->addon_selected = menu->addon_updated_at < updates ? menu->addon_updated_at : updates - 1;
+}
+
 void forever_menu_addon_snapshot(
     struct forever_menu_state *menu, const struct forever_addon_snapshot *snapshot)
 {
     struct forever_addon_row *rows;
     enum forever_addon_tab tab;
     size_t capacity;
+    char key[FOREVER_ADDON_KEY_BYTES] = {0};
     if (!snapshot || !on_addon_page(menu)) return;
     menu->wago_status = snapshot->wago_status;
     if (snapshot->channel_count)
@@ -790,7 +847,7 @@ void forever_menu_addon_snapshot(
                      menu->addon_channels[menu->addon_channel].path);
         }
     }
-    tab = list_of(snapshot->tab);
+    tab = snapshot->tab;
     rows = tab_rows(menu, tab, &capacity);
     menu->addon_lists[tab].loaded = 1;
     /* Nothing may be done on the word of an earlier run. */
@@ -799,6 +856,7 @@ void forever_menu_addon_snapshot(
     if (snapshot->failed)
     {
         /* What is shown is still the best known. */
+        if (tab == FOREVER_ADDON_INSTALLED) menu->addon_updating[0] = 0;
         if (!menu->addon_lists[tab].count || tab == FOREVER_ADDON_INSTALLED)
             snprintf(menu->addon_lists[tab].notice, sizeof(menu->addon_lists[tab].notice),
                      "%s", snapshot->notice);
@@ -809,36 +867,20 @@ void forever_menu_addon_snapshot(
                 rows[i].check_failed = 1;
                 snprintf(rows[i].status, sizeof(rows[i].status), "check failed");
             }
-        rebuild_view(menu, 0);
+        refresh_view(menu);
         goto finish;
     }
+    /* The selection is found again by its key: read it before the copy. */
+    if (tab == menu->addon_tab) snprintf(key, sizeof(key), "%s", selected_key(menu));
     menu->addon_lists[tab].count = snapshot->count < capacity ? snapshot->count : capacity;
     snprintf(menu->addon_lists[tab].notice, sizeof(menu->addon_lists[tab].notice), "%s", snapshot->notice);
-    if (tab == list_of(menu->addon_tab))
+    memcpy(rows, snapshot->rows, menu->addon_lists[tab].count * sizeof(rows[0]));
+    if (tab == FOREVER_ADDON_FIND) sort_catalog(menu);
+    if (tab == menu->addon_tab)
     {
-        /* The selection is found again by its key: read it before the copy. */
-        static struct forever_addon_row kept;
-        const struct forever_addon_row *selected = selected_addon(menu);
-        size_t position = nothing_listed(menu) ? 0 : menu->addon_selected;
-        int on_wago = wago_row(menu) && !nothing_listed(menu) && position == menu->addon_count;
-        if (selected) kept = *selected;
-        memcpy(rows, snapshot->rows, menu->addon_lists[tab].count * sizeof(rows[0]));
-        if (tab == FOREVER_ADDON_FIND) sort_catalog(menu);
-        rebuild_view(menu, 1);
-        menu->addon_selected = on_wago ? menu->addon_count :
-            position < menu->addon_count ? position : menu->addon_count ? menu->addon_count - 1 : 0;
-        for (size_t i = 0; selected && i < menu->addon_count; i++)
-            if (!strcmp(forever_menu_addon_row(menu, i)->key, kept.key)) { menu->addon_selected = i; break; }
-        if (!on_wago)
-        {
-            settle_selection(menu);
-            addon_selection_visible(menu);
-        }
-    }
-    else
-    {
-        memcpy(rows, snapshot->rows, menu->addon_lists[tab].count * sizeof(rows[0]));
-        if (tab == FOREVER_ADDON_FIND) sort_catalog(menu);
+        if (tab == FOREVER_ADDON_INSTALLED && menu->addon_updating[0] &&
+            !(snapshot->partial && menu->addon_loading)) next_update(menu, key);
+        rebuild_view(menu, key);
     }
 finish:
     /* The row of the key may have come or gone, whichever list this is. */
@@ -846,7 +888,7 @@ finish:
     addon_selection_visible(menu);
     if (!snapshot->partial && menu->addon_loading)
     {
-        menu->addon_loading = 0;
+        menu->addon_loading = FOREVER_ADDON_IDLE;
         menu->status[0] = 0;
     }
     /* A list that loads by itself does not speak over what the user waits for. */
@@ -858,7 +900,7 @@ void forever_menu_addon_zip(struct forever_menu_state *menu, const struct foreve
     struct forever_addon_row row = {0};
     const char *file = strchr(zip->key, '|');
     if (!on_addon_page(menu)) return;
-    menu->addon_loading = 0;
+    menu->addon_loading = FOREVER_ADDON_IDLE;
     menu->status[0] = 0;
     if (menu->page != FOREVER_MENU_ADDON_PAGE || menu->addon_tab != FOREVER_ADDON_ZIPS ||
         !file || strcmp(file + 1, menu->addon_zip_asked)) return;
@@ -877,7 +919,8 @@ void forever_menu_addon_zip(struct forever_menu_state *menu, const struct foreve
 void forever_menu_addon_error(struct forever_menu_state *menu, const char *text)
 {
     if (!on_addon_page(menu)) return;
-    menu->addon_loading = 0;
+    menu->addon_loading = FOREVER_ADDON_IDLE;
+    menu->addon_updating[0] = 0;
     if (text && !strcmp(text, "Wago rejected this key."))
     {
         menu->wago_status = FOREVER_WAGO_REJECTED;
@@ -895,7 +938,8 @@ void forever_menu_addon_progress(struct forever_menu_state *menu, const char *te
 int forever_menu_addon_pause(struct forever_menu_state *menu, const char *text)
 {
     if (!on_addon_page(menu)) return 0;
-    menu->addon_loading = menu->addon_typing = 0;
+    menu->addon_loading = FOREVER_ADDON_IDLE;
+    menu->addon_typing = 0;
     forever_menu_notice(menu, text);
     return 1;
 }
@@ -940,8 +984,7 @@ int forever_menu_find_set_query(struct forever_menu_state *menu, const char *que
     if (!strcmp(menu->addon_query, normalized)) return 0;
     menu->addon_suite[0] = 0;
     memcpy(menu->addon_query, normalized, sizeof(menu->addon_query));
-    rebuild_view(menu, 1);
-    menu->addon_scroll = 0; /* the text being typed stays visible */
+    first_view(menu); /* the text being typed stays visible */
     if (!menu->addon_loading) menu->status[0] = 0;
     return 1;
 }
@@ -951,6 +994,7 @@ int forever_menu_find_append(struct forever_menu_state *menu, const char *text)
     char combined[FOREVER_ADDON_QUERY_BYTES * 2];
     if (!menu || !text) return 0;
     snprintf(combined, sizeof(combined), "%s%s", menu->addon_query, text);
+    menu->addon_typing = 1;
     return forever_menu_find_set_query(menu, combined);
 }
 
@@ -963,6 +1007,7 @@ int forever_menu_find_backspace(struct forever_menu_state *menu)
     length = strlen(query);
     do length--; while (length && ((unsigned char)query[length] & 0xc0) == 0x80);
     query[length] = 0;
+    menu->addon_typing = 1;
     return forever_menu_find_set_query(menu, query);
 }
 
@@ -1087,9 +1132,10 @@ struct forever_menu_result forever_menu_back(struct forever_menu_state *menu)
     }
     if (menu->page == FOREVER_MENU_ADDON_PAGE)
     {
+        menu->addon_typing = 0;
         if (menu->addon_suite[0])
         {
-            leave_suite(menu);
+            restore_place(menu);
             if (!menu->addon_loading) menu->status[0] = 0;
             return none();
         }
@@ -1098,8 +1144,9 @@ struct forever_menu_result forever_menu_back(struct forever_menu_state *menu)
             return none();
         menu->page = FOREVER_MENU_MAIN;
         menu->selected = FOREVER_MENU_ADDONS;
-        copy_status(menu, menu->addon_loading ? "Finishing addon changes..." : "");
-        menu->addon_loading = menu->addon_typing = 0;
+        copy_status(menu, menu->addon_loading == FOREVER_ADDON_CHANGES ?
+                    "Addon change in progress. Reopen Addons to check the result." : "");
+        menu->addon_loading = FOREVER_ADDON_IDLE;
         return addon_result(menu, FOREVER_MENU_COMMAND_ADDONS_CLOSE, NULL);
     }
     if (question)
@@ -1113,7 +1160,38 @@ struct forever_menu_result forever_menu_back(struct forever_menu_state *menu)
     return none();
 }
 
-struct forever_menu_result forever_menu_click_line(struct forever_menu_state *menu, int line)
+static const char *addon_tab_name(enum forever_addon_tab tab)
+{
+    static const char *const names[] = {"Installed", "Find", "ZIP files"};
+    return names[tab];
+}
+
+/* A tab as it is written: "[Installed (2 updates)]". Returns its length. */
+static int tab_label(const struct forever_menu_state *menu, enum forever_addon_tab tab, char *label, size_t size)
+{
+    size_t updates = tab == FOREVER_ADDON_INSTALLED ? updates_count(menu, NULL) : 0;
+    char count[40] = {0};
+    if (updates) snprintf(count, sizeof(count), " (%zu update%s)", updates, updates == 1 ? "" : "s");
+    return snprintf(label, size, menu->addon_tab == tab ? "[%s%s]" : "%s%s", addon_tab_name(tab), count);
+}
+
+#define TAB_GAP 3 /* spaces between two tabs, one before the first */
+
+static struct forever_menu_result click_tab(struct forever_menu_state *menu, int offset)
+{
+    char label[64];
+    int at = 1;
+    for (int tab = 0; tab < FOREVER_ADDON_TAB_COUNT; tab++)
+    {
+        int length = tab_label(menu, (enum forever_addon_tab)tab, label, sizeof(label));
+        if (offset >= at && offset < at + length)
+            return tab == (int)menu->addon_tab ? none() : open_tab(menu, (enum forever_addon_tab)tab);
+        at += length + TAB_GAP;
+    }
+    return none();
+}
+
+struct forever_menu_result forever_menu_click_line(struct forever_menu_state *menu, int line, int offset)
 {
     if (menu->page == FOREVER_MENU_WAGO_KEY)
     {
@@ -1147,10 +1225,11 @@ struct forever_menu_result forever_menu_click_line(struct forever_menu_state *me
         if (line == FOREVER_MENU_LINE_WAGO && wago_row(menu))
         {
             menu->addon_selected = menu->addon_count;
+            menu->addon_updating[0] = 0;
             return forever_menu_select(menu);
         }
         if (line == FOREVER_MENU_LINE_ADDON_TABS)
-            return forever_menu_addon_button(menu, FOREVER_ADDON_RIGHT);
+            return click_tab(menu, offset);
         if (line >= FOREVER_MENU_LINE_ADDON_FIRST &&
             line <= FOREVER_MENU_LINE_ADDON_LAST)
         {
@@ -1158,7 +1237,8 @@ struct forever_menu_result forever_menu_click_line(struct forever_menu_state *me
                 (size_t)(line - FOREVER_MENU_LINE_ADDON_FIRST);
             if (selected >= menu->addon_count || section_at(menu, selected)) return none();
             menu->addon_selected = selected;
-            menu->status[0] = 0;
+            menu->addon_updating[0] = 0;
+            if (!menu->addon_loading) menu->status[0] = 0;
             return forever_menu_select(menu);
         }
         return none();
@@ -1221,6 +1301,19 @@ void forever_menu_close(struct forever_menu_state *menu)
     menu->status[0] = 0;
 }
 
+/* Numbers with dots between them: more than zero when `left` is newer. What is
+ * not such a number is never newer. */
+static int newer_version(const char *left, const char *right)
+{
+    unsigned a[3] = {0}, b[3] = {0};
+    int left_end = 0, right_end = 0;
+    if (sscanf(left, "%4u.%4u%n.%4u%n", &a[0], &a[1], &left_end, &a[2], &left_end) < 2 || left[left_end] ||
+        sscanf(right, "%4u.%4u%n.%4u%n", &b[0], &b[1], &right_end, &b[2], &right_end) < 2 || right[right_end])
+        return 0;
+    for (int i = 0; i < 3; i++) if (a[i] != b[i]) return a[i] > b[i];
+    return 0;
+}
+
 static const char *mark(int selected)
 {
     return selected ? ">" : " ";
@@ -1254,12 +1347,6 @@ static void append(struct text_writer *writer, const char *format, ...)
         writer->used += (size_t)length;
 }
 
-static const char *addon_tab_name(enum forever_addon_tab tab)
-{
-    static const char *const names[] = {"Installed", "Updates", "Find", "ZIP files"};
-    return (unsigned)tab < FOREVER_ADDON_TAB_COUNT ? names[tab] : "Installed";
-}
-
 /* The end of the text, where the typing happens. */
 static const char *query_tail(const char *text, size_t characters)
 {
@@ -1272,11 +1359,11 @@ static const char *query_tail(const char *text, size_t characters)
     return at;
 }
 
-/* The keyboard covers the right half of the page: what is typed stays left. */
+/* The keyboard covers the right page: what is typed is on the left one. */
 static void render_search(const struct forever_menu_state *menu, struct text_writer *writer, int selected)
 {
     char found[32];
-    const char *tail = query_tail(menu->addon_query, menu->addon_typing ? 24 : 44);
+    const char *tail = query_tail(menu->addon_query, 24);
     snprintf(found, sizeof(found), "%zu found", menu->addon_match_count);
     if (!menu->addon_match_count && menu->addon_count > 1) snprintf(found, sizeof(found), "GitHub link");
     if (!menu->addon_query[0] && !menu->addon_typing)
@@ -1289,52 +1376,78 @@ static void render_search(const struct forever_menu_state *menu, struct text_wri
 
 static void render_empty(const struct forever_menu_state *menu, struct text_writer *writer)
 {
-    const char *notice = menu->addon_lists[list_of(menu->addon_tab)].notice;
-    if (!menu->addon_lists[list_of(menu->addon_tab)].loaded)
+    const char *notice = menu->addon_lists[menu->addon_tab].notice;
+    if (!menu->addon_lists[menu->addon_tab].loaded)
         append(writer, "Loading...");
+    else if (notice[0])
+    {
+        if (menu->addon_tab != FOREVER_ADDON_INSTALLED || !menu->addon_count) append(writer, "%s", notice);
+    }
     else if (menu->addon_tab == FOREVER_ADDON_FIND)
     {
-        if (menu->addon_suite[0]) return;
-        if (notice[0]) append(writer, "%s", notice);
-        else if (menu->addon_query[0] && menu->addon_count == 1)
+        if (!menu->addon_suite[0] && menu->addon_query[0] && menu->addon_count == 1)
             append(writer, "No addons match \"%s\"", query_tail(menu->addon_query, 48));
     }
     else if (menu->addon_tab == FOREVER_ADDON_ZIPS)
     {
-        if (notice[0]) append(writer, "%s", notice);
-        else if (nothing_listed(menu)) append(writer, "Press Square after copying or connecting the drive.");
+        if (nothing_listed(menu)) append(writer, "Press Square after copying or connecting the drive.");
     }
-    else if (menu->addon_count) return;
-    else if (menu->addon_tab == FOREVER_ADDON_UPDATES)
+    else if (!menu->addon_count) append(writer, "No addons are installed.");
+}
+
+static void render_field(struct text_writer *writer, const char *name, const char *value)
+{
+    append(writer, " %s\t%s\n", name, value[0] ? value : "Unknown");
+}
+
+/* The right page: the selected row in full. The description is last, because it
+ * is cut where the page ends. */
+static void render_details(const struct forever_menu_state *menu, struct text_writer *writer)
+{
+    static const char line[] = " ---------------------------------------------\n";
+    const struct forever_addon_row *row = selected_addon(menu);
+    char number[24];
+    if (find_special(row, "menu:search"))
+        append(writer, " Search or add from GitHub\n%s Type part of a name or description, or owner/repo "
+                       "or a GitHub link.\n", line);
+    else if (row)
     {
-        int checking;
-        updates_count(menu, &checking);
-        append(writer, "%s", notice[0] ? notice :
-               checking ? "Checking for updates..." : no_updates(menu));
+        append(writer, " %s\n%s", row->name, line);
+        if (menu->addon_tab != FOREVER_ADDON_ZIPS)
+        {
+            render_field(writer, "Version", row->version);
+            if (row->new_version[0]) render_field(writer, "New version", row->new_version);
+            render_field(writer, "Source", row->source);
+            render_field(writer, "Last update", row->updated);
+            snprintf(number, sizeof(number), "%llu", row->downloads);
+            if (row->downloads) render_field(writer, "Downloads", number);
+            snprintf(number, sizeof(number), "%u", row->modules);
+            if (row->modules) render_field(writer, "Modules", number);
+            append(writer, "%s", line);
+        }
+        append(writer, " %s\n", row->description[0] ? row->description : "No description is available.");
     }
-    else
-        append(writer, "%s", notice[0] ? notice : menu->addon_tab == FOREVER_ADDON_INSTALLED ?
-               "No addons are installed." : "There is nothing here.");
+    else if (wago_row(menu))
+        append(writer, " Wago key\n%s Press Cross to change or remove it.\n", line);
+    if (menu->addon_tab == FOREVER_ADDON_ZIPS)
+        append(writer, "%s Copy ZIP files by FTP to\n /data/forever/prefix/drive_c/Forever/Addons/ZIP\n"
+                       " or to the main folder of a USB drive, not a subfolder.\n", row ? line : "");
 }
 
 static void render_addons(const struct forever_menu_state *menu, char *text, size_t size)
 {
     struct text_writer writer = {text, size, 0};
-    const struct forever_addon_row *selected = selected_addon(menu);
     const char *channel = menu->addon_channel < menu->addon_channel_count ?
         menu->addon_channels[menu->addon_channel].label : "Detecting installed WoW channels";
-    size_t updates = updates_count(menu, NULL);
     append(&writer, " Addons \xe2\x80\x94 %s\n", channel);
     append(&writer, " ---------------------------------------------\n ");
     for (int tab = 0; tab < FOREVER_ADDON_TAB_COUNT; tab++)
     {
-        int open = (unsigned)menu->addon_tab == (unsigned)tab;
-        append(&writer, "%s%s%s", tab ? "   " : "", open ? "[" : "",
-               addon_tab_name((enum forever_addon_tab)tab));
-        if (tab == FOREVER_ADDON_UPDATES && updates) append(&writer, " (%zu)", updates);
-        append(&writer, "%s", open ? "]" : "");
+        char label[64];
+        tab_label(menu, (enum forever_addon_tab)tab, label, sizeof(label));
+        append(&writer, "%*s%s", tab ? TAB_GAP : 0, "", label);
     }
-    append(&writer, "\tL1/R1\n ---------------------------------------------\n");
+    append(&writer, "\tL1/R1\n" FOREVER_MENU_PAGE_MARK "\n");
     for (size_t visible = 0; visible < visible_rows(menu); visible++)
     {
         size_t index = menu->addon_scroll + visible;
@@ -1345,18 +1458,18 @@ static void render_addons(const struct forever_menu_state *menu, char *text, siz
             append(&writer, "= %s\t%s\n", row->name, row->status);
         else if (row)
         {
-            char downloads[48];
+            char number[48];
             const char *status = row->curse_only ? "CurseForge only" : row->status;
             if (menu->addon_tab == FOREVER_ADDON_FIND && row->installable &&
                 !row->curse_only && row->downloads)
             {
-                snprintf(downloads, sizeof(downloads), "%llu downloads", row->downloads);
-                status = downloads;
+                snprintf(number, sizeof(number), "%llu downloads", row->downloads);
+                status = number;
             }
             if (menu->addon_tab == FOREVER_ADDON_FIND && row->modules && !menu->addon_suite[0])
             {
-                snprintf(downloads, sizeof(downloads), "%u modules", row->modules);
-                status = downloads;
+                snprintf(number, sizeof(number), "%u modules", row->modules);
+                status = number;
             }
             append(&writer, "%s %s\t%s\n", mark(index == menu->addon_selected),
                    row->name, status);
@@ -1371,28 +1484,12 @@ static void render_addons(const struct forever_menu_state *menu, char *text, siz
         append(&writer, "%s Wago key\t%s\n", mark(menu->addon_selected == menu->addon_count),
                state < sizeof(states) / sizeof(states[0]) ? states[state] : states[0]);
     }
-    if (selected && !find_special(selected, "menu:search"))
-    {
-        append(&writer, " ---------------------------------------------\n");
-        append(&writer, " %s\n", selected->description[0] ?
-               selected->description : "No description is available.");
-        if (menu->addon_tab != FOREVER_ADDON_ZIPS)
-        {
-            append(&writer, " Version\t%s\n", selected->version[0] ? selected->version : "Unknown");
-            append(&writer, " Source\t%s\n", selected->source[0] ? selected->source : "Unknown");
-            append(&writer, " Last update\t%s\n",
-                   selected->updated[0] ? selected->updated : "Unknown");
-        }
-    }
-    if (menu->addon_tab == FOREVER_ADDON_ZIPS)
-    {
-        if (!selected) append(&writer, " ---------------------------------------------\n");
-        append(&writer, " Copy ZIPs by FTP to\t/data/forever/prefix/drive_c/Forever/Addons/ZIP\n"
-                        " Or to a USB drive\tMain folder, not a subfolder\n");
-    }
-    append(&writer, " \n ");
+    append(&writer, FOREVER_MENU_PAGE_MARK "\n");
+    render_details(menu, &writer);
+    append(&writer, FOREVER_MENU_PAGE_MARK "\n ");
     if (menu->status[0]) append(&writer, "%s", menu->status);
     else render_empty(menu, &writer);
+    append(&writer, " "); /* the row is there also when it is empty */
 }
 
 /* A file name in which nothing looks like something else: the font has little
@@ -1430,8 +1527,9 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
     if (menu->page == FOREVER_MENU_CLOSED) return;
     if (menu->page == FOREVER_MENU_MAIN)
     {
+        int newer = newer_version(menu->values.latest, FOREVER_VERSION);
         snprintf(text, size,
-                 " Forever Launcher " FOREVER_VERSION "\n"
+                 " Forever Launcher " FOREVER_VERSION "%s%s%s\n"
                  " ---------------------------------------------\n"
                  "%s Addons\tManage\n"
                  " ---------------------------------------------\n"
@@ -1450,6 +1548,8 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
                  "%s Close\n"
                  "%s Exit Battle.net\n"
                  "\n%s",
+                 newer ? " \xe2\x80\x94 " : "", newer ? menu->values.latest : "",
+                 newer ? " is available" : "",
                  mark(menu->selected == FOREVER_MENU_ADDONS),
                  mark(menu->selected == FOREVER_MENU_FRAME_GENERATION),
                  frame_generation_name(menu->values.frame_generation),
@@ -1584,4 +1684,21 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
     }
     snprintf(text, size, " Forever Launcher\n ---------------------------------------------\n\n %s",
              menu->status);
+}
+
+const char *forever_menu_footer(const struct forever_menu_state *menu)
+{
+    static const char key[] = "\xe2\x9c\x95 Wago key   L2/R2 WoW version   \xe2\x97\x8b Back";
+    const struct forever_addon_row *row;
+    if (menu->page != FOREVER_MENU_ADDON_PAGE)
+        return "\xe2\x9c\x95 Select   \xe2\x97\x8b Back   OPTIONS Close";
+    row = selected_addon(menu);
+    if (row ? row->needs_key : wago_row(menu)) return key;
+    if (menu->addon_tab == FOREVER_ADDON_FIND)
+        return "\xe2\x9c\x95 Select   \xe2\x96\xa1 Sort   L2/R2 WoW version   \xe2\x97\x8b Back";
+    if (menu->addon_tab == FOREVER_ADDON_ZIPS)
+        return "\xe2\x9c\x95 Install   \xe2\x96\xa1 Look again   R3 Delete   L2/R2 WoW version   "
+               "\xe2\x97\x8b Back";
+    return "\xe2\x96\xa1 Update   \xe2\x96\xb3 Update all   R3 Remove   L2/R2 WoW version   "
+           "\xe2\x97\x8b Back";
 }

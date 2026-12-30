@@ -3,7 +3,7 @@
 
 #include <stddef.h>
 
-#define FOREVER_MENU_TEXT_BYTES 4096
+#define FOREVER_MENU_TEXT_BYTES 8192
 #define FOREVER_MENU_STATUS_BYTES 256
 #define FOREVER_ADDON_ROWS 4096
 #define FOREVER_ADDON_INSTALLED_ROWS 1024
@@ -34,8 +34,13 @@
 #define FOREVER_MENU_LINE_CONFIRM 8
 #define FOREVER_MENU_LINE_ADDON_TABS 2
 #define FOREVER_MENU_LINE_ADDON_FIRST 4
-#define FOREVER_MENU_LINE_ADDON_LAST 9
-#define FOREVER_MENU_LINE_WAGO 9 /* instead of the last addon, once there is a key */
+#define FOREVER_MENU_LINE_ADDON_LAST 16
+#define FOREVER_MENU_LINE_WAGO 16 /* instead of the last addon, once there is a key */
+
+/* The Addons page is an open book: a line with only this begins the left page
+ * (the list), the next one the right page (what is selected), and the third
+ * ends both. */
+#define FOREVER_MENU_PAGE_MARK "\f"
 
 enum forever_menu_page
 {
@@ -119,8 +124,7 @@ struct forever_addon_install
 
 enum forever_addon_tab
 {
-    FOREVER_ADDON_INSTALLED,
-    FOREVER_ADDON_UPDATES,
+    FOREVER_ADDON_INSTALLED, /* those with an update first */
     FOREVER_ADDON_FIND,
     FOREVER_ADDON_ZIPS,
     FOREVER_ADDON_TAB_COUNT,
@@ -147,7 +151,8 @@ struct forever_addon_row
     char filter_description[FOREVER_ADDON_DETAIL_BYTES];
     char source[FOREVER_ADDON_SOURCE_BYTES];
     char updated[FOREVER_ADDON_DATE_BYTES];
-    char version[64];
+    char version[48];
+    char new_version[48]; /* with an update */
     unsigned long long downloads;
     int installable;
     int update_available;
@@ -170,7 +175,7 @@ enum forever_wago_key_status
     FOREVER_WAGO_REJECTED,
 };
 
-/* One list. Updates has none: it is a part of Installed. */
+/* One list. */
 struct forever_addon_snapshot
 {
     enum forever_addon_tab tab;
@@ -199,6 +204,8 @@ struct forever_addon_zip
     char note[FOREVER_MENU_STATUS_BYTES];
 };
 
+#define FOREVER_VERSION_BYTES 24
+
 struct forever_menu_values
 {
     enum forever_frame_generation frame_generation;
@@ -208,6 +215,7 @@ struct forever_menu_values
     int voice;
     int voice_english; /* 0: Auto (detect per hold), 1: English */
     int touchpad_mouse; /* 1: the touchpad moves and clicks the mouse in WoW */
+    char latest[FOREVER_VERSION_BYTES]; /* the newest release on GitHub, as last seen */
 };
 
 struct forever_menu_result
@@ -217,6 +225,13 @@ struct forever_menu_result
     unsigned channel;
     enum forever_addon_tab tab;
     char key[FOREVER_ADDON_KEY_BYTES];
+};
+
+enum forever_addon_loading
+{
+    FOREVER_ADDON_IDLE,
+    FOREVER_ADDON_READS,
+    FOREVER_ADDON_CHANGES, /* goes on when the page is closed */
 };
 
 struct forever_menu_state
@@ -234,8 +249,10 @@ struct forever_menu_state
     char addon_suite[FOREVER_ADDON_KEY_BYTES]; /* Find shows this addon and its modules only */
     size_t addon_selected;
     size_t addon_scroll;
-    int addon_loading; /* the service starts or changes something: look, but do not act */
-    int addon_typing; /* the on-screen keyboard edits the query */
+    char addon_updating[FOREVER_ADDON_KEY_BYTES]; /* once it is done, on to the next update */
+    size_t addon_updated_at; /* where it was in the list */
+    enum forever_addon_loading addon_loading; /* the service is at work: look, but do not act */
+    int addon_typing; /* the query is being typed: with a caret */
     enum forever_menu_command addon_confirmation;
     struct forever_addon_row addon_confirm; /* a copy: the lists change underneath */
     struct forever_addon_zip addon_zip;
@@ -249,6 +266,8 @@ struct forever_menu_state
         int loaded;
         int saved;
         char notice[FOREVER_MENU_STATUS_BYTES];
+        char place[FOREVER_ADDON_KEY_BYTES]; /* what was selected when the tab was left */
+        size_t selected, scroll;
     } addon_lists[FOREVER_ADDON_TAB_COUNT];
     struct forever_addon_row addon_installed_rows[FOREVER_ADDON_INSTALLED_ROWS];
     struct forever_addon_row addon_catalog_rows[FOREVER_ADDON_ROWS];
@@ -287,15 +306,19 @@ void forever_menu_addon_error(struct forever_menu_state *menu, const char *text)
 int forever_menu_addon_pause(struct forever_menu_state *menu, const char *text);
 struct forever_menu_result forever_menu_back(struct forever_menu_state *menu);
 /* The right stick as up and down: -1, 1, or 0 for no step now. `y` is 0-255.
- * Without `active` nothing moves, and the stick has to be let go first. */
+ * Without `active` nothing moves, and the stick has to be let go first; also on
+ * another page, so that a held stick cannot move a new question off Cancel. */
 struct forever_menu_stick
 {
+    enum forever_menu_page page;
     int direction;
     int blocked;
     unsigned long long next_us;
 };
-int forever_menu_stick_step(struct forever_menu_stick *stick, int y, int active, unsigned long long now_us);
-struct forever_menu_result forever_menu_click_line(struct forever_menu_state *menu, int line);
+int forever_menu_stick_step(struct forever_menu_stick *stick, enum forever_menu_page page, int y, int active,
+                            unsigned long long now_us);
+/* `offset`: the byte of the line under the pointer, or -1. */
+struct forever_menu_result forever_menu_click_line(struct forever_menu_state *menu, int line, int offset);
 /* Longer than a double click, whose second half must not answer the question
  * that the first one opened: Confirm can appear right under the pointer. */
 #define FOREVER_MENU_CLICK_GUARD_US 700000
@@ -313,5 +336,7 @@ void forever_menu_addon_progress(struct forever_menu_state *menu, const char *te
 void forever_menu_notice(struct forever_menu_state *menu, const char *text);
 void forever_menu_close(struct forever_menu_state *menu);
 void forever_menu_render(const struct forever_menu_state *menu, char *text, size_t size);
+/* What the buttons do on this page. */
+const char *forever_menu_footer(const struct forever_menu_state *menu);
 
 #endif

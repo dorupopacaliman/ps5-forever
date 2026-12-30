@@ -34,7 +34,7 @@ TITLE_DESKTOP := ../../title/main.c ../../title/hub.c ../../title/compositor.c \
 	../../title/input.c ../../title/pointer.c ../../title/ime.c
 TITLE_VOICE := ../../title/voice.cpp ../../title/voice.h ../../title/voice-state.c \
 	../../title/voice-state.h ../../title/stubs/libSceAudioIn_stub.c
-TITLE_VOICE += ../../title/voice-model.h ../../title/voice-file.h forever-download.h
+TITLE_VOICE += ../../title/voice-model.h ../../title/voice-file.h forever-download.h forever-update.h
 TITLE_VOICE += ../../title/mic.c ../../title/mic.h
 TITLE_VOICE += ../../title/voice-transcribe.cpp ../../title/voice-transcribe.h
 TITLE_VOICE += ../../title/voice-overlay-raster.c ../../title/voice-overlay-raster.h \
@@ -327,7 +327,7 @@ $(HOST_OUT)/test-forever-exit: test-forever-exit.c build-forever-exit-test.py \
 		build-desktop-surface-test.py native-entry.c ../../title/forever-menu.h
 	python3 build-forever-exit-test.py --output "$@" --cc "$(HOST_CC)"
 
-$(HOST_OUT)/test-forever-menu: test-forever-menu.c forever-menu-settings.h forever-download.h ../../title/voice-model.h writebroker-menu.h \
+$(HOST_OUT)/test-forever-menu: test-forever-menu.c forever-menu-settings.h forever-download.h forever-update.h ../../title/voice-model.h writebroker-menu.h \
 		forever-setup.h $(PREFIX_INIT_HEADER) wow-channels.h sha256.h ../../title/forever-menu.c ../../title/forever-menu.h
 	mkdir -p $(HOST_OUT)
 	$(HOST_CC) -std=gnu11 -O2 -g -Wall -Wextra -Werror $(PREFIX_INIT_INCLUDES) \

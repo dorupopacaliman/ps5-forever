@@ -679,7 +679,8 @@ static void on_pointer(const struct pointer_event *event, void *context)
             {
                 if (forever_menu_click_guarded(&menu, now_us() - menu_page_shown_at)) return;
                 pointer_position(&x, &y);
-                apply_menu_result(forever_menu_click_line(&menu, compositor_menu_line_at(x, y)));
+                int line = compositor_menu_line_at(x, y);
+                apply_menu_result(forever_menu_click_line(&menu, line, compositor_menu_offset_at(line, x)));
             }
             else if (event->code == MOUSE_RIGHT)
                 apply_menu_result(forever_menu_back(&menu));
@@ -978,7 +979,7 @@ static void menu_diag_step(uint64_t now)
             if (selected < menu.addon_count)
             {
                 menu.addon_selected = selected;
-                menu.addon_scroll = selected >= 5 ? selected - 4 : 0;
+                menu.addon_scroll = selected >= 12 ? selected - 11 : 0;
                 render_menu();
             }
             io_log("menu diag addon key=%.48s found=%d index=%zu",
@@ -1047,7 +1048,7 @@ static void render_menu(void)
         menu_page_shown_at = now_us();
     }
     forever_menu_render(&menu, text, sizeof(text));
-    compositor_menu(text);
+    compositor_menu(text, forever_menu_footer(&menu));
 }
 
 static int physical_input_neutral(void)
@@ -1097,7 +1098,7 @@ static void close_menu(void)
     menu_ime_command = FOREVER_MENU_COMMAND_NONE;
     release_forwarded_input();
     forever_menu_close(&menu);
-    compositor_menu(NULL);
+    compositor_menu(NULL, NULL);
     pointer_cancel();
     menu_pad = 0;
     input_draining = !physical_input_neutral();
@@ -1108,7 +1109,7 @@ static void close_menu(void)
 
 static void open_menu(void)
 {
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, ""};
     int error;
     compositor_hint_stop();
     menu_hint_started = 1;
@@ -1195,7 +1196,7 @@ static void apply_menu_result(struct forever_menu_result result)
         else if (result.command == FOREVER_MENU_COMMAND_WAGO_FILE ||
                  result.command == FOREVER_MENU_COMMAND_WAGO_REMOVE)
         {
-            menu.addon_loading = 1;
+            menu.addon_loading = FOREVER_ADDON_CHANGES;
             forever_menu_status(&menu, result.command == FOREVER_MENU_COMMAND_WAGO_REMOVE ?
                 "Removing Wago key..." : "Saving Wago key...");
         }
@@ -1289,7 +1290,7 @@ static void menu_ime_finish(const char *text, int accepted)
                     "Wago key is too long (maximum 256 characters)." : "Could not save the Wago key.");
             else
             {
-                menu.addon_loading = 1;
+                menu.addon_loading = FOREVER_ADDON_CHANGES;
                 forever_menu_status(&menu, "Saving Wago key...");
             }
         }
@@ -1453,7 +1454,7 @@ static int desktop_open(void)
     fprintf(stderr, "input user=%d status=%#x %s\n", user, result, input_describe());
     pointer_init(DISPLAY_WIDTH, DISPLAY_HEIGHT);
 #ifdef PS5_TITLE_EMBEDDED
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, ""};
     forever_title_menu_load(&values);
     pointer_set_invert_scroll(values.invert_scroll);
     forever_menu_init(&menu);
@@ -1485,7 +1486,7 @@ static void menu_stick(uint64_t now)
 {
     static struct forever_menu_stick stick;
     /* Pressing the stick is R3: it must not move on to another addon. */
-    int step = forever_menu_stick_step(&stick, physical_stick,
+    int step = forever_menu_stick_step(&stick, menu.page, physical_stick,
         forever_menu_is_open(&menu) && !menu_ime_command && !input_draining &&
         !(physical_pad & PAD_R3), now);
     if (!step) return;

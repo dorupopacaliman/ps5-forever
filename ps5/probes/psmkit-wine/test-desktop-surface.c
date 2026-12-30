@@ -327,12 +327,12 @@ static void test_cursor_idle(void)
     check(image[20 * DISPLAY_WIDTH + 10] == BACKGROUND,
           "three seconds without position change repaints idle cursor");
     compositor_hint_start(3000000);
-    compositor_menu("Forever menu\n> Frame generation");
+    compositor_menu("Forever menu\n> Frame generation", "");
     compositor_cursor_tick(4000000);
     compositor_compose();
     check(image[20 * DISPLAY_WIDTH + 10] == BACKGROUND,
           "menu and start-up hint do not resurrect idle cursor");
-    compositor_menu("");
+    compositor_menu("", "");
     compositor_hint_stop();
     compositor_cursor(12, 20);
     compositor_cursor_tick(4000001);
@@ -392,11 +392,11 @@ static void test_cursor_idle(void)
     compositor_compose();
     check(image[20 * DISPLAY_WIDTH + 14] == BACKGROUND,
           "click never overrides app-hidden cursor");
-    compositor_menu("Forever menu\n> Frame generation");
+    compositor_menu("Forever menu\n> Frame generation", "");
     compositor_compose();
     check(image[20 * DISPLAY_WIDTH + 14] == BACKGROUND,
           "menu never overrides app-hidden cursor");
-    compositor_menu("");
+    compositor_menu("", "");
     *shape = (struct ps5_desktop_cursor_shape){
         .header = {PS5_DESKTOP_CURSOR_SHAPE, sizeof(*shape) + 4},
         .width = 1, .height = 1, .visible = 1};
@@ -453,7 +453,7 @@ static void write_addon_preview(const char *name)
 static void test_menu_overlay(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1};
+    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1, "99.99.99"};
     static struct forever_addon_snapshot snapshot = {0};
     struct display_rect panel, title = {0}, selected = {0}, hdr = {0};
     struct display_rect fg_value = {0}, hdr_value = {0}, hud_value = {0}, addons_value = {0};
@@ -508,7 +508,7 @@ static void test_menu_overlay(void)
           "a subsequent app start shows the same hint again");
     compositor_hint_stop();
     compositor_message("");
-    compositor_menu(text);
+    compositor_menu(text, forever_menu_footer(&menu));
     compositor_compose();
     panel = menu_rect;
     check(menu_rect.right - menu_rect.left == MENU_PANEL_WIDTH,
@@ -549,6 +549,8 @@ static void test_menu_overlay(void)
             if (pixel != MENU_PANEL && pixel != MENU_BORDER) title_pixels++;
             if (pixel != MENU_PANEL && pixel != MENU_TEXT && pixel != MENU_BORDER) antialiased++;
         }
+    check(compositor_menu_title_fits() && strstr(text, "99.99.99 is available"),
+          "the title has room for a new version");
     check(title_pixels > 100, "pre-rasterized title text is drawn inside the panel");
     check(antialiased > 20, "glyph coverage is alpha blended");
     check(image[(size_t)panel.top * DISPLAY_WIDTH + panel.left - 1] == BACKGROUND,
@@ -557,7 +559,7 @@ static void test_menu_overlay(void)
     menu.selected = FOREVER_MENU_RESET_SETTINGS;
     forever_menu_status(&menu, FOREVER_MENU_VOICE_UPDATE_TEXT);
     forever_menu_render(&menu, text, sizeof(text));
-    compositor_menu(text);
+    compositor_menu(text, forever_menu_footer(&menu));
     compositor_compose();
     check(menu_rect.top >= 0 && menu_rect.bottom <= DISPLAY_HEIGHT,
           "main menu with its longest message fits on screen");
@@ -565,7 +567,7 @@ static void test_menu_overlay(void)
     forever_menu_status(&menu, "");
     assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_NONE);
     forever_menu_render(&menu, text, sizeof(text));
-    compositor_menu(text);
+    compositor_menu(text, forever_menu_footer(&menu));
     compositor_compose();
     check(compositor_menu_text_supported(text) && compositor_menu_title_fits() &&
           menu_rect.top >= 0 && menu_rect.bottom <= DISPLAY_HEIGHT,
@@ -579,13 +581,13 @@ static void test_menu_overlay(void)
     forever_menu_back(&menu);
     menu.selected = FOREVER_MENU_EXIT;
     forever_menu_render(&menu, text, sizeof(text));
-    compositor_menu(text);
+    compositor_menu(text, forever_menu_footer(&menu));
     compositor_compose();
     check(image[(size_t)(exit_row.top + 2) * DISPLAY_WIDTH + exit_row.left + 2] ==
           MENU_SELECTION, "Exit Battle.net has a full-width selection highlight");
     assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_NONE);
     forever_menu_render(&menu, text, sizeof(text));
-    compositor_menu(text);
+    compositor_menu(text, forever_menu_footer(&menu));
     compositor_compose();
     check(compositor_menu_text_supported(text) && compositor_menu_title_fits() &&
           menu_rect.top >= 0 && menu_rect.bottom <= DISPLAY_HEIGHT,
@@ -605,7 +607,7 @@ static void test_menu_overlay(void)
     menu.selected = FOREVER_MENU_INVERT_SCROLL;
     forever_menu_commit(&menu, FOREVER_MENU_COMMAND_SET_INVERT_SCROLL, 1);
     forever_menu_render(&menu, text, sizeof(text));
-    compositor_menu(text);
+    compositor_menu(text, forever_menu_footer(&menu));
     compositor_compose();
     check(compositor_menu_line_at((mouse_value.left + mouse_value.right) / 2,
                                   (mouse_value.top + mouse_value.bottom) / 2) ==
@@ -615,9 +617,9 @@ static void test_menu_overlay(void)
     write_addon_preview("invert-mouse-scroll");
     menu.selected = FOREVER_MENU_VOICE;
     menu.voice_downloading = 1;
-    forever_menu_status(&menu, "Downloading voice model\xe2\x80\xa6 37%");
+    forever_menu_status(&menu, "Downloading voice model\xe2\x80\xa6 100%. Closing this menu cancels it.");
     forever_menu_render(&menu, text, sizeof(text));
-    compositor_menu(text);
+    compositor_menu(text, forever_menu_footer(&menu));
     compositor_compose();
     check(menu_rect.top >= 0 && menu_rect.bottom <= DISPLAY_HEIGHT,
           "voice download status fits on screen with all menu rows");
@@ -625,7 +627,7 @@ static void test_menu_overlay(void)
     menu.voice_downloading = 0;
     forever_menu_status(&menu, "Voice model failed: voice model SHA-256 mismatch (0x16). Voice-to-Text is off.");
     forever_menu_render(&menu, text, sizeof(text));
-    compositor_menu(text);
+    compositor_menu(text, forever_menu_footer(&menu));
     compositor_compose();
     check(menu_rect.top >= 0 && menu_rect.bottom <= DISPLAY_HEIGHT,
           "voice failure status wraps without leaving the screen");
@@ -633,24 +635,38 @@ static void test_menu_overlay(void)
     forever_menu_status(&menu, "");
     menu.selected = FOREVER_MENU_ADDONS;
     assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_ADDONS_OPEN);
-    for (int tab = 0; tab < FOREVER_ADDON_TAB_COUNT; tab++)
+    for (int i = 0; i <= FOREVER_ADDON_TAB_COUNT; i++)
     {
-        static const char *const names[] = {"installed", "updates", "find", "zip-files"};
+        static const char *const names[] = {"updates", "installed", "find", "zip-files"};
+        int tab = i ? i - 1 : FOREVER_ADDON_INSTALLED, update = !i;
         memset(&snapshot, 0, sizeof(snapshot));
         snapshot.tab = (enum forever_addon_tab)tab;
         snapshot.count = 1;
         snprintf(snapshot.rows[0].key, sizeof(snapshot.rows[0].key), "cat:fixture");
         snprintf(snapshot.rows[0].name, sizeof(snapshot.rows[0].name), "Fixture Addon");
         snprintf(snapshot.rows[0].status, sizeof(snapshot.rows[0].status), "%s",
-                 tab == FOREVER_ADDON_UPDATES ? "update available" : "up to date");
+                 update ? "update available" : "up to date");
         snprintf(snapshot.rows[0].description, sizeof(snapshot.rows[0].description),
                  "A small fixture used to verify the addon page layout.");
         snprintf(snapshot.rows[0].source, sizeof(snapshot.rows[0].source), "GitHub");
         snprintf(snapshot.rows[0].updated, sizeof(snapshot.rows[0].updated), "2026-10-17");
         snprintf(snapshot.rows[0].version, sizeof(snapshot.rows[0].version), "%s",
-                 tab == FOREVER_ADDON_UPDATES ? "v20260812.01-release-can (new: v20260812.02-release)" : "v0.5.1");
+                 update ? "v20260812.01-release-can" : "v0.5.1");
+        if (update) snprintf(snapshot.rows[0].new_version, sizeof(snapshot.rows[0].new_version),
+                             "v20260812.02-release-can");
+        for (; tab != FOREVER_ADDON_ZIPS && snapshot.count < 20; snapshot.count++)
+        {
+            struct forever_addon_row *row = &snapshot.rows[snapshot.count];
+            *row = snapshot.rows[0];
+            snprintf(row->key, sizeof(row->key), "cat:%zu", snapshot.count);
+            snprintf(row->name, sizeof(row->name), snapshot.count % 5 ? "Addon %zu" :
+                     "Addon %zu with a name far too long for the page that it is on", snapshot.count);
+            snprintf(row->status, sizeof(row->status), "up to date");
+        }
         snapshot.rows[0].installable = 1;
-        snapshot.rows[0].update_available = tab == FOREVER_ADDON_UPDATES;
+        snapshot.rows[0].update_available = update;
+        snapshot.rows[0].downloads = 1234567;
+        snapshot.rows[0].modules = 7;
         if (tab == FOREVER_ADDON_ZIPS)
         {
             /* Longer than the room that there is, below the other heading. */
@@ -663,7 +679,7 @@ static void test_menu_overlay(void)
         forever_menu_addon_snapshot(&menu, &snapshot);
         if (tab == FOREVER_ADDON_FIND) menu.addon_selected = 1;
         forever_menu_render(&menu, text, sizeof(text));
-        compositor_menu(text);
+        compositor_menu(text, forever_menu_footer(&menu));
         compositor_compose();
         check(compositor_menu_text_supported(text),
               "rendered addon page has no fallback glyphs");
@@ -680,9 +696,36 @@ static void test_menu_overlay(void)
                                       (addon_row.top + addon_row.bottom) / 2) ==
               FOREVER_MENU_LINE_ADDON_FIRST,
               "mouse hit testing follows the selected addon row");
-        check(addon_value.right == addons_value.right,
-              "addon statuses use the main menu's right-aligned value column");
-        write_addon_preview(names[tab]);
+        check(menu_rect.right - menu_rect.left == MENU_BOOK_WIDTH && addon_row.right == DISPLAY_WIDTH / 2 &&
+              addon_value.right == addon_row.right - MENU_TEXT_MARGIN,
+              "the list is the left page, with its statuses at its edge");
+        check(compositor_menu_line_bounds(FOREVER_MENU_LINE_ADDON_LAST, &addon_row) &&
+              addon_row.right == DISPLAY_WIDTH / 2, "the last row of the list is on the left page");
+        for (int y = addon_row.top; y > menu_rect.top; y--)
+        {
+            int line = compositor_menu_line_at(DISPLAY_WIDTH - 300, y);
+            check(line < FOREVER_MENU_LINE_ADDON_FIRST || line > FOREVER_MENU_LINE_ADDON_LAST,
+                  "the right page is none of the list's rows");
+        }
+        for (unsigned line = 1; line < menu_line_count; line++)
+            check(menu_lines[line].page != 2 || menu_lines[line].rect.bottom <= menu_spine.bottom,
+                  "the right page ends with the list");
+        {
+            /* What is drawn at a place is what is clicked there. */
+            const char *line = text, *found;
+            for (int n = 0; n < FOREVER_MENU_LINE_ADDON_TABS; n++) line = strchr(line, '\n') + 1;
+            found = strstr(line, "Find");
+            int x = 0;
+            while (x < DISPLAY_WIDTH &&
+                   compositor_menu_offset_at(FOREVER_MENU_LINE_ADDON_TABS, x) != found - line) x++;
+            check(x < DISPLAY_WIDTH / 2 && x == menu_lines[FOREVER_MENU_LINE_ADDON_TABS].rect.left +
+                  MENU_TEXT_MARGIN + menu_text_width(line + 1, (size_t)(found - line) - 1, 0),
+                  "a click on a tab finds its label");
+            check(compositor_menu_offset_at(FOREVER_MENU_LINE_ADDON_TABS, 0) == -1 &&
+                  compositor_menu_offset_at(FOREVER_MENU_LINE_ADDON_TABS, DISPLAY_WIDTH - 200) == -1,
+                  "beside the tabs there is no label");
+        }
+        write_addon_preview(names[i]);
     }
     memset(&snapshot, 0, sizeof(snapshot));
     snapshot.tab = FOREVER_ADDON_FIND;
@@ -698,7 +741,7 @@ static void test_menu_overlay(void)
     forever_menu_addon_snapshot(&menu, &snapshot);
     assert(forever_menu_find_set_query(&menu, "bags"));
     forever_menu_render(&menu, text, sizeof(text));
-    compositor_menu(text);
+    compositor_menu(text, forever_menu_footer(&menu));
     compositor_compose();
     check(!strncmp(text, " Addons ", 8), "Find keeps the page title");
     check(compositor_menu_text_supported(text),
@@ -707,7 +750,7 @@ static void test_menu_overlay(void)
 
     assert(forever_menu_find_set_query(&menu, "nothing"));
     forever_menu_render(&menu, text, sizeof(text));
-    compositor_menu(text);
+    compositor_menu(text, forever_menu_footer(&menu));
     compositor_compose();
     check(strstr(text, "No addons match \"nothing\"") != NULL,
           "empty Find result has the plain no-match message");
@@ -720,16 +763,39 @@ static void test_menu_overlay(void)
     menu.addon_typing = 1;
     menu.addon_selected = 0;
     forever_menu_render(&menu, text, sizeof(text));
-    compositor_menu(text);
+    compositor_menu(text, forever_menu_footer(&menu));
     compositor_compose();
     {
         /* The system keyboard covers the screen from about x=1080. */
         const char *line = strstr(text, "Search: "), *end = strchr(line, '\t');
         check(end && end[-1] == '|' && compositor_menu_line_bounds(FOREVER_MENU_LINE_ADDON_FIRST, &addon_row) &&
-              addon_row.left + 24 + menu_text_width(line - 2, (size_t)(end - line) + 2, 0) < 1080,
+              addon_row.right < 1080,
               "the end of the long typed link stays left of the keyboard");
     }
     write_addon_preview("find-typing");
+    {
+        /* From a USB keyboard, the widest letters: each new one is drawn. */
+        static uint32_t before[MENU_ROW_HEIGHT][DISPLAY_WIDTH / 2];
+        int changed = 0;
+        assert(forever_menu_find_set_query(&menu, "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"));
+        menu.addon_typing = 0;
+        for (int i = 0; i < 2; i++)
+        {
+            assert(forever_menu_find_append(&menu, i ? "I" : "W"));
+            forever_menu_render(&menu, text, sizeof(text));
+            compositor_menu(text, forever_menu_footer(&menu));
+            compositor_compose();
+            for (int y = 0; y < MENU_ROW_HEIGHT; y++)
+                for (int x = 0; x < addon_row.right - addon_row.left; x++)
+                {
+                    uint32_t pixel = image[(size_t)(addon_row.top + y) * DISPLAY_WIDTH + addon_row.left + x];
+                    if (i) changed += pixel != before[y][x];
+                    before[y][x] = pixel;
+                }
+        }
+        check(changed > 100, "the newest letter of a wide search is drawn");
+        write_addon_preview("find-wide");
+    }
     menu.addon_typing = 0;
     forever_menu_find_set_query(&menu, "");
     menu.wago_status = FOREVER_WAGO_NOT_CHECKED;
@@ -738,17 +804,17 @@ static void test_menu_overlay(void)
     menu.addon_loading = 0;
     menu.addon_selected = menu.addon_count;
     forever_menu_render(&menu, text, sizeof(text));
-    compositor_menu(text);
+    compositor_menu(text, forever_menu_footer(&menu));
     compositor_compose();
-    check(compositor_menu_line_bounds(9, &addon_row) &&
-          compositor_menu_value_bounds(9, &addon_value),
+    check(compositor_menu_line_bounds(FOREVER_MENU_LINE_WAGO, &addon_row) &&
+          compositor_menu_value_bounds(FOREVER_MENU_LINE_WAGO, &addon_value),
           "Wago key row publishes hit and status geometry");
     check(strstr(text, "Wago key\tset (not checked)") != NULL,
           "Wago row shows stored but unchecked status without key text");
     write_addon_preview("wago-key-row");
     forever_menu_select(&menu);
     forever_menu_render(&menu, text, sizeof(text));
-    compositor_menu(text);
+    compositor_menu(text, forever_menu_footer(&menu));
     compositor_compose();
     check(compositor_menu_text_supported(text) && compositor_menu_title_fits(),
           "Wago choice has supported text and a fitting title");
@@ -759,12 +825,12 @@ static void test_menu_overlay(void)
         &menu,
         "Could not remove all Battle.net files (error 13). Your games were not touched.");
     forever_menu_render(&menu, text, sizeof(text));
-    compositor_menu(text);
+    compositor_menu(text, forever_menu_footer(&menu));
     compositor_compose();
     check(compositor_menu_line_bounds(3, &hdr) &&
           hdr.bottom - hdr.top >= 2 * MENU_ROW_HEIGHT,
           "long status notices wrap into additional measured rows");
-    compositor_menu(NULL);
+    compositor_menu(NULL, NULL);
     compositor_compose();
     check(image[(size_t)panel.top * DISPLAY_WIDTH + panel.left] == BACKGROUND,
           "closing menu repaints its old bounds");

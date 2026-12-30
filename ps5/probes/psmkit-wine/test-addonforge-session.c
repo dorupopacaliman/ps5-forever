@@ -231,7 +231,7 @@ static void open_page(void)
     LOCKED(
         requests[0] = 0;
         forever_menu_open(&menu, &(struct forever_menu_values){0});
-        result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_ADDONS));
+        result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_ADDONS, -1));
     assert(result.command == FOREVER_MENU_COMMAND_ADDONS_OPEN && !apply(result));
 }
 
@@ -321,7 +321,7 @@ int main(void)
         assert(menu.addon_installed_rows[0].checking);
         assert(menu.addon_lists[FOREVER_ADDON_FIND].count == 1));
     /* A tab change asks for nothing, and the ZIP tab looks again at once. */
-    assert(!apply(button(FOREVER_ADDON_RIGHT)) && !apply(button(FOREVER_ADDON_RIGHT)));
+    assert(!apply(button(FOREVER_ADDON_RIGHT)));
     result = button(FOREVER_ADDON_RIGHT);
     assert(result.command == FOREVER_MENU_COMMAND_ADDONS_LIST_ZIPS && !apply(result));
     UNTIL(strstr(requests, "check_updates;list_archives;check_updates;"));

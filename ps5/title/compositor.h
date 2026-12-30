@@ -34,8 +34,10 @@ int compositor_hint_bounds(struct display_rect *rect);
 int compositor_message_bounds(struct display_rect *rect);
 /* The interactive Forever menu uses the build-time Noto glyph table and its
  * own large-screen geometry above compositor_message. */
-void compositor_menu(const char *text);
+void compositor_menu(const char *text, const char *footer);
 int compositor_menu_line_at(int x, int y);
+/* The byte of the line's text that is drawn at x, or -1. */
+int compositor_menu_offset_at(int line, int x);
 int compositor_menu_line_bounds(int line, struct display_rect *rect);
 int compositor_menu_value_bounds(int line, struct display_rect *rect);
 int compositor_menu_text_supported(const char *text);

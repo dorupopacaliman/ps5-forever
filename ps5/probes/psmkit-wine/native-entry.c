@@ -24,6 +24,7 @@ static void forever_addon_trash_start(void);
 static void forever_addon_trash_shutdown(void);
 #if !PW_RUNTIME_HEADLESS
 static void forever_title_voice_shutdown(void);
+static void forever_update_shutdown(void);
 #endif
 #include "title-icon.h"
 #endif
@@ -48,6 +49,7 @@ int sceSystemServiceGetHdrToneMapLuminance(struct wine_ps5_hdr_luminance *);
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
@@ -1466,6 +1468,7 @@ void __attribute__((noreturn)) pw_native_exit(int status)
     pw_mic_shutdown();
 #elif !PW_RUNTIME_HEADLESS
     forever_title_voice_shutdown();
+    forever_update_shutdown();
 #endif
 #endif
     /* Every queued line first; the exit lines below are written synchronously. */
@@ -1575,6 +1578,7 @@ void __attribute__((noreturn)) pw_native_exit(int status)
 
 #if defined(PW_PARENT_ROLE)
 #include "forever-download.h"
+#include "forever-update.h"
 #if !PW_RUNTIME_HEADLESS
 void title_desktop_message(const char *);
 void title_desktop_starting(const char *);
@@ -1995,6 +1999,8 @@ static void *pw_forever_init_watch(void *unused)
 #if !PW_RUNTIME_HEADLESS
 void title_desktop_menu_status(const char *, int);
 
+#define FOREVER_UPDATE_PATH FOREVER_STATE "/latest-release.txt"
+
 int forever_title_menu_load(struct forever_menu_values *values)
 {
     int error = forever_menu_read_settings(
@@ -2010,6 +2016,9 @@ int forever_title_menu_load(struct forever_menu_values *values)
     int touchpad = forever_menu_read_switch(
         FOREVER_DRIVE_C "/wineps5-mouse.txt", "touchpad_mouse", 1, &values->touchpad_mouse);
     struct stat model;
+    struct forever_update update;
+    forever_update_load(FOREVER_UPDATE_PATH, &update);
+    snprintf(values->latest, sizeof(values->latest), "%s", update.latest);
     if (error || language || touchpad) return error ? error : language ? language : touchpad;
     /* On, but still served by the previous pin: offer the new model. */
     if (values->voice && (stat(FOREVER_VOICE_MODEL_PATH, &model) ||
@@ -2057,7 +2066,8 @@ static void forever_voice_download_progress(void *unused, uint64_t total, uint64
     if (!forever_voice_download.canceled && progress != forever_voice_download.progress)
     {
         forever_voice_download.progress = progress;
-        snprintf(message, sizeof(message), "Downloading voice model\xe2\x80\xa6 %d%%", progress);
+        snprintf(message, sizeof(message), "Downloading voice model\xe2\x80\xa6 %d%%. "
+                 "Closing this menu cancels it.", progress);
         title_desktop_voice_status(message, 0, 1);
     }
     pthread_mutex_unlock(&forever_voice_download.lock);
@@ -2188,6 +2198,68 @@ static void forever_title_voice_shutdown(void)
         forever_voice_download.joinable = 0;
     }
     pthread_mutex_unlock(&forever_voice_download.lifecycle);
+}
+
+/* One request at the start of the launcher, on a thread of its own. The menu
+ * reads the answer from the file whenever it opens. */
+static struct
+{
+    pthread_mutex_t lock;
+    pthread_t thread;
+    int started, canceled, request;
+} forever_update_worker_state = {.lock = PTHREAD_MUTEX_INITIALIZER, .request = -1};
+
+static int forever_update_canceled(void *unused)
+{
+    int canceled;
+    (void)unused;
+    pthread_mutex_lock(&forever_update_worker_state.lock);
+    canceled = forever_update_worker_state.canceled;
+    pthread_mutex_unlock(&forever_update_worker_state.lock);
+    return canceled;
+}
+
+static void forever_update_request(void *unused, int request)
+{
+    (void)unused;
+    pthread_mutex_lock(&forever_update_worker_state.lock);
+    forever_update_worker_state.request = request;
+    if (request >= 0 && forever_update_worker_state.canceled) sceHttp2AbortRequest(request);
+    pthread_mutex_unlock(&forever_update_worker_state.lock);
+}
+
+static void *forever_update_worker(void *unused)
+{
+    struct forever_download_info info = {0};
+    struct forever_download download = {
+        .info = &info, .canceled = forever_update_canceled, .request = forever_update_request};
+    const char *step = "creating state directory";
+    struct forever_update update;
+    int result = forever_mkdirs(FOREVER_STATE);
+    (void)unused;
+    if (!result) result = forever_update_check(FOREVER_UPDATE_PATH, (long long)time(NULL), &download, &step);
+    forever_update_load(FOREVER_UPDATE_PATH, &update);
+    io_log("forever: newest release version=%s result=%#x status=%d%s%s", update.latest, result,
+           info.status, result ? " step=" : "", result ? step : "");
+    return NULL;
+}
+
+static void forever_update_start(void)
+{
+    if (!pthread_create(&forever_update_worker_state.thread, NULL, forever_update_worker, NULL))
+        forever_update_worker_state.started = 1;
+}
+
+static void forever_update_shutdown(void)
+{
+    if (!forever_update_worker_state.started) return;
+    pthread_mutex_lock(&forever_update_worker_state.lock);
+    forever_update_worker_state.canceled = 1;
+    if (forever_update_worker_state.request >= 0)
+        sceHttp2AbortRequest(forever_update_worker_state.request);
+    pthread_mutex_unlock(&forever_update_worker_state.lock);
+    pthread_join(forever_update_worker_state.thread, NULL);
+    forever_update_worker_state.started = 0;
 }
 
 static int forever_title_voice_enable(void)
@@ -3905,6 +3977,7 @@ int main(int argc, char **argv)
         if (installer)
             io_log("b1 parent installer command=%s cwd=%s", PW_RUNTIME_INSTALLER_DOS, cwd);
 #if !PW_RUNTIME_HEADLESS
+        if (!installer) forever_update_start();
         title_desktop_starting(installer ? "Starting the Battle.net installer..." : "Starting Battle.net...");
 #endif
         io_log("b1 maintenance parent command=%s argc=%d cwd=%s runtime_root=%s headless=%d", args[1],

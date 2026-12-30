@@ -154,7 +154,7 @@ static void test_installed_statuses_and_plain_errors(void)
     assert(!strcmp(snapshot.rows[0].source, "GitHub: owner/update"));
     assert(!strcmp(snapshot.rows[0].updated, "2026-09-29"));
     assert(snapshot.rows[0].update_available);
-    assert(!strcmp(snapshot.rows[0].version, "v1.0 (new: v1.1)"));
+    assert(!strcmp(snapshot.rows[0].version, "v1.0") && !strcmp(snapshot.rows[0].new_version, "v1.1"));
     assert(!strcmp(snapshot.rows[1].status, "pinned"));
     assert(!strcmp(snapshot.rows[1].version, "2.0") && !snapshot.rows[2].version[0]);
     assert(!strcmp(snapshot.rows[2].status, "missing dependency"));
@@ -205,9 +205,6 @@ static void test_installed_statuses_and_plain_errors(void)
     assert(snapshot.rows[0].check_failed);
     assert(!strcmp(snapshot.rows[0].status, "update unknown"));
     assert(!strcmp(snapshot.rows[0].description, "network unavailable"));
-    assert(!addonforge_parse_snapshot(FOREVER_ADDON_UPDATES, nested_package, &snapshot,
-                                     error, sizeof(error)));
-    assert(snapshot.count == 1);
 
     static const char needing[] =
         "{\"ok\":true,\"result\":[{\"key\":\"cat:s\",\"name\":\"S\",\"status\":\"ok\","
@@ -216,11 +213,19 @@ static void test_installed_statuses_and_plain_errors(void)
     assert(!strcmp(snapshot.rows[0].status, "needs Other"));
     assert(!strcmp(snapshot.rows[0].description, "S: A needs it."));
 
+    /* Versions that differ only at their end stay apart. */
+    static const char long_versions[] =
+        "{\"ok\":true,\"result\":[{\"key\":\"cat:p\",\"name\":\"P\",\"status\":\"update\","
+        "\"installed_version\":\"PeaversBestInSlotData-0.0.1175\",\"remote_version\":\"PeaversBestInSlotData-0.0.1176\"}]}";
+    assert(!addonforge_parse_snapshot(FOREVER_ADDON_INSTALLED, long_versions, &snapshot, error, sizeof(error)));
+    assert(!strcmp(snapshot.rows[0].version, "PeaversBestInSlotData-0.0.1175") &&
+           !strcmp(snapshot.rows[0].new_version, "PeaversBestInSlotData-0.0.1176"));
+
     static const char failed_update[] =
         "{\"ok\":true,\"result\":[{\"key\":\"cat:limited\",\"name\":\"Limited\","
         "\"status\":\"error\",\"note\":\"GitHub API returned 429 rate limit\","
         "\"missing_deps\":[]}]}";
-    assert(!addonforge_parse_snapshot(FOREVER_ADDON_UPDATES, failed_update, &snapshot,
+    assert(!addonforge_parse_snapshot(FOREVER_ADDON_INSTALLED, failed_update, &snapshot,
                                      error, sizeof(error)));
     assert(snapshot.count == 1 && snapshot.rows[0].check_failed);
     assert(!strcmp(snapshot.rows[0].status, "check failed"));

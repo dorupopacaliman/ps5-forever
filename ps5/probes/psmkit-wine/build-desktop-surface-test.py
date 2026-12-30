@@ -76,6 +76,7 @@ def main():
     (args.output.parent / 'desktop-surface-callbacks.inc').write_text(callbacks)
     command = shlex.split(args.cc) + ['-std=gnu11', '-O2', '-g', '-Wall', '-Wextra', '-Werror',
                                     '-Wno-unused-parameter', '-Wno-sign-compare', '-pthread', '-D__PROSPERO__',
+                                    '-DFOREVER_VERSION="12.34.56"',
                                     '-I' + str(args.output.parent), '-I' + str(args.wine / 'include'),
                                     str(here / 'test-desktop-surface.c'),
                                     str(here / '../../title/forever-menu.c'), '-o', str(args.output)]

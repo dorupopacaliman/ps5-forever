@@ -594,7 +594,7 @@ static int parse_row(enum forever_addon_tab tab, const char *begin, const char *
     copy_date(row->updated, sizeof(row->updated), updated);
     if (json_string(begin, end, tab == FOREVER_ADDON_FIND ? "version" : "installed_version",
                     version, sizeof(version)))
-        snprintf(row->version, sizeof(row->version), "%.24s", short_version(version));
+        snprintf(row->version, sizeof(row->version), "%.47s", short_version(version));
     row->downloads = json_u64(begin, end, "downloads");
     row->update_available = json_bool(begin, end, "update_available");
     row->modules = (unsigned)json_u64(begin, end, "modules");
@@ -632,12 +632,8 @@ static int parse_row(enum forever_addon_tab tab, const char *begin, const char *
         if (row->update_available)
         {
             snprintf(row->status, sizeof(row->status), "update available");
-            if (json_string(begin, end, "remote_version", version, sizeof(version)) && version[0])
-            {
-                size_t used = strlen(row->version);
-                snprintf(row->version + used, sizeof(row->version) - used, "%s(new: %.20s)",
-                         used ? " " : "", short_version(version));
-            }
+            if (json_string(begin, end, "remote_version", version, sizeof(version)))
+                snprintf(row->new_version, sizeof(row->new_version), "%.47s", short_version(version));
         }
         else if (!strcmp(raw_status, "error") || !strcmp(raw_status, "unknown"))
         {

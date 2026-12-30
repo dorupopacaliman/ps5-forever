@@ -24,6 +24,7 @@ static int download_test_rename(const char *from, const char *to)
 #define fsync download_test_fsync
 #define rename download_test_rename
 #include "forever-download.h"
+#include "forever-update.h"
 #undef rename
 #undef fsync
 
@@ -645,7 +646,7 @@ static void test_download_redirects(void)
 static void test_mouse_scroll_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 0, 0, 1};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 0, 0, 1, ""};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
     forever_menu_init(&menu);
@@ -658,7 +659,7 @@ static void test_mouse_scroll_menu(void)
     assert(FOREVER_MENU_LINE_INVERT_SCROLL == FOREVER_MENU_LINE_HUD + 1);
     assert(FOREVER_MENU_LINE_TOUCHPAD_MOUSE == FOREVER_MENU_LINE_INVERT_SCROLL + 1);
     assert(FOREVER_MENU_LINE_VOICE == FOREVER_MENU_LINE_TOUCHPAD_MOUSE + 1);
-    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_INVERT_SCROLL);
+    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_INVERT_SCROLL, -1);
     assert(result.command == FOREVER_MENU_COMMAND_SET_INVERT_SCROLL && result.enabled);
     assert(!menu.values.invert_scroll); /* commit only after a successful save */
     forever_menu_status(&menu, "Could not save the setting (error 13).");
@@ -685,7 +686,7 @@ static void test_mouse_scroll_menu(void)
 static void test_touchpad_mouse_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, ""};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
     forever_menu_init(&menu);
@@ -700,11 +701,11 @@ static void test_touchpad_mouse_menu(void)
     for (const char *at = text; at < touchpad; at++) line += *at == '\n';
     assert(line == FOREVER_MENU_LINE_TOUCHPAD_MOUSE);
     assert(!strstr(text, "Controller in WoW") && !strstr(text, "XInput"));
-    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_TOUCHPAD_MOUSE).command == FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE);
+    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_TOUCHPAD_MOUSE, -1).command == FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE);
     line = 0;
     for (const char *at = text; at < strstr(text, "Exit Battle.net"); at++) line += *at == '\n';
     assert(line == FOREVER_MENU_LINE_EXIT);
-    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_TOUCHPAD_MOUSE);
+    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_TOUCHPAD_MOUSE, -1);
     assert(menu.selected == FOREVER_MENU_TOUCHPAD_MOUSE);
     assert(result.command == FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE && !result.enabled);
     assert(menu.values.touchpad_mouse); /* commit only after a successful save */
@@ -716,13 +717,13 @@ static void test_touchpad_mouse_menu(void)
     assert(result.command == FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE && result.enabled);
     forever_menu_commit(&menu, result.command, result.enabled);
     assert(menu.values.touchpad_mouse);
-    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_ADDONS).command == FOREVER_MENU_COMMAND_ADDONS_OPEN);
+    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_ADDONS, -1).command == FOREVER_MENU_COMMAND_ADDONS_OPEN);
 }
 
 static void test_voice_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 0, 0, 1};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 0, 0, 1, ""};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
     forever_menu_init(&menu);
@@ -730,7 +731,7 @@ static void test_voice_menu(void)
     forever_menu_render(&menu, text, sizeof(text));
     assert(strstr(text, "Voice-to-Text\tOff"));
     assert(!strstr(text, "Proximity") && !strstr(text, "oming later"));
-    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_VOICE);
+    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_VOICE, -1);
     assert(result.command == FOREVER_MENU_COMMAND_SET_VOICE && result.enabled);
     assert(!menu.values.voice); /* no optimistic on before the verified download */
     menu.voice_downloading = 1;
@@ -738,14 +739,14 @@ static void test_voice_menu(void)
     forever_menu_render(&menu, text, sizeof(text));
     assert(strstr(text, "Downloading voice model\xe2\x80\xa6 37%"));
     assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_NONE);
-    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_REINSTALL).command ==
+    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_REINSTALL, -1).command ==
            FOREVER_MENU_COMMAND_NONE && menu.page == FOREVER_MENU_MAIN);
     assert(forever_menu_back(&menu).command == FOREVER_MENU_COMMAND_CLOSE);
     menu.voice_downloading = 0;
     forever_menu_commit(&menu, FOREVER_MENU_COMMAND_SET_VOICE, 1);
     forever_menu_render(&menu, text, sizeof(text));
     assert(strstr(text, "Voice-to-Text\tOn"));
-    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_VOICE);
+    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_VOICE, -1);
     assert(result.command == FOREVER_MENU_COMMAND_SET_VOICE && !result.enabled);
     forever_menu_commit(&menu, result.command, result.enabled);
     assert(!menu.values.voice);
@@ -764,7 +765,7 @@ static void test_voice_menu(void)
 static void test_voice_language_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 1, 0, 1};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 1, 0, 1, ""};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
     forever_menu_init(&menu);
@@ -784,7 +785,7 @@ static void test_voice_language_menu(void)
     line = 0;
     for (const char *at = text; at < strstr(text, "Exit Battle.net"); at++) line += *at == '\n';
     assert(line == FOREVER_MENU_LINE_EXIT);
-    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_VOICE_LANGUAGE);
+    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_VOICE_LANGUAGE, -1);
     assert(result.command == FOREVER_MENU_COMMAND_SET_VOICE_LANGUAGE && result.enabled);
     assert(!menu.values.voice_english); /* commit only after a successful save */
     forever_menu_commit(&menu, result.command, result.enabled);
@@ -797,7 +798,7 @@ static void test_voice_language_menu(void)
     menu.voice_downloading = 0;
     forever_menu_move(&menu, -1);
     assert(menu.selected == FOREVER_MENU_VOICE);
-    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_ADDONS).command == FOREVER_MENU_COMMAND_ADDONS_OPEN);
+    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_ADDONS, -1).command == FOREVER_MENU_COMMAND_ADDONS_OPEN);
 }
 
 static void test_key_rewrite(void)
@@ -1028,7 +1029,7 @@ static void test_reset_settings(void)
 static void test_reset_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 1, 0, 1};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 1, 0, 1, ""};
     char text[FOREVER_MENU_TEXT_BYTES];
     unsigned line = 0;
     forever_menu_init(&menu);
@@ -1041,7 +1042,7 @@ static void test_reset_menu(void)
     assert(!forever_menu_click_guarded(&menu, 0)); /* only questions are guarded */
 
     /* Pressing the row, and pressing it twice, changes nothing. */
-    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_RESET_SETTINGS).command == FOREVER_MENU_COMMAND_NONE);
+    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_RESET_SETTINGS, -1).command == FOREVER_MENU_COMMAND_NONE);
     assert(menu.page == FOREVER_MENU_CONFIRM_RESET_SETTINGS && !menu.confirmation_selected);
     forever_menu_render(&menu, text, sizeof(text));
     assert(strstr(text, "Reset all settings?") && strstr(text, "This cannot be undone.") &&
@@ -1068,10 +1069,10 @@ static void test_reset_menu(void)
     assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_RESET_SETTINGS);
     assert(menu.page == FOREVER_MENU_MAIN && menu.selected == FOREVER_MENU_RESET_SETTINGS);
     forever_menu_select(&menu);
-    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_CONFIRM).command == FOREVER_MENU_COMMAND_RESET_SETTINGS);
+    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_CONFIRM, -1).command == FOREVER_MENU_COMMAND_RESET_SETTINGS);
 
     menu.voice_downloading = 1; /* like every setting, waits for the model download */
-    forever_menu_click_line(&menu, FOREVER_MENU_LINE_RESET_SETTINGS);
+    forever_menu_click_line(&menu, FOREVER_MENU_LINE_RESET_SETTINGS, -1);
     assert(menu.page == FOREVER_MENU_MAIN);
 }
 
@@ -1116,7 +1117,7 @@ static struct forever_addon_row *add_row(struct forever_addon_snapshot *snapshot
 
 static void open_find(struct forever_menu_state *menu, struct forever_addon_snapshot *snapshot)
 {
-    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1};
+    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1, ""};
     forever_menu_init(menu);
     forever_menu_open(menu, &values);
     menu->page = FOREVER_MENU_ADDON_PAGE;
@@ -1299,7 +1300,7 @@ static void test_find_search_and_github(void)
 static void test_exit_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, ""};
     char text[FOREVER_MENU_TEXT_BYTES];
     const char *close_row, *exit_row;
 
@@ -1321,7 +1322,7 @@ static void test_exit_menu(void)
     forever_menu_move(&menu, 1);
     assert(menu.selected == FOREVER_MENU_ADDONS);
 
-    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_EXIT).command ==
+    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_EXIT, -1).command ==
            FOREVER_MENU_COMMAND_NONE);
     assert(menu.selected == FOREVER_MENU_EXIT && menu.page == FOREVER_MENU_CONFIRM_EXIT);
     assert(!menu.confirmation_selected);
@@ -1338,7 +1339,7 @@ static void test_exit_menu(void)
     assert(menu.page == FOREVER_MENU_MAIN && menu.selected == FOREVER_MENU_EXIT);
     forever_menu_select(&menu);
     assert(!menu.confirmation_selected);
-    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_CANCEL).command ==
+    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_CANCEL, -1).command ==
            FOREVER_MENU_COMMAND_NONE);
     assert(menu.page == FOREVER_MENU_MAIN && menu.selected == FOREVER_MENU_EXIT);
     forever_menu_select(&menu);
@@ -1346,21 +1347,21 @@ static void test_exit_menu(void)
     assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_EXIT);
     forever_menu_back(&menu);
     forever_menu_select(&menu);
-    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_CONFIRM).command ==
+    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_CONFIRM, -1).command ==
            FOREVER_MENU_COMMAND_EXIT);
 
     forever_menu_open(&menu, &values);
     menu.voice_downloading = 1;
-    forever_menu_click_line(&menu, FOREVER_MENU_LINE_EXIT);
+    forever_menu_click_line(&menu, FOREVER_MENU_LINE_EXIT, -1);
     assert(menu.page == FOREVER_MENU_CONFIRM_EXIT);
-    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_CONFIRM).command ==
+    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_CONFIRM, -1).command ==
            FOREVER_MENU_COMMAND_EXIT); /* the native lifetime guard refuses a busy exit */
 }
 
 static void test_state_machine(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1};
+    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1, ""};
     static struct forever_addon_snapshot snapshot = {.tab = FOREVER_ADDON_FIND};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
@@ -1420,11 +1421,9 @@ static void test_state_machine(void)
     assert(!menu.addon_installed_rows[1].check_failed);
 
     /* Changing tabs asks the service for nothing, and never waits. */
-    result = forever_menu_addon_button(&menu, FOREVER_ADDON_RIGHT);
-    assert(result.command == FOREVER_MENU_COMMAND_NONE && menu.addon_tab == FOREVER_ADDON_UPDATES);
-    assert(menu.addon_count == 1 && !strcmp(row_name(&menu, 0), "Beta"));
+    assert(!strcmp(row_name(&menu, 0), "Beta"));
     forever_menu_render(&menu, text, sizeof(text));
-    assert(strstr(text, "[Updates (1)]"));
+    assert(strstr(text, "[Installed (1 update)]"));
     menu.addon_loading = 1;
     assert(forever_menu_addon_button(&menu, FOREVER_ADDON_RIGHT).command == FOREVER_MENU_COMMAND_NONE);
     assert(menu.addon_tab == FOREVER_ADDON_FIND);
@@ -1496,7 +1495,7 @@ static void test_state_machine(void)
     assert(strstr(text, "/data/forever/prefix/drive_c/Forever/Addons/ZIP") && strstr(text, "My addon.zip\tInstalled"));
     /* The PS5's files and those on a USB drive are listed apart. */
     assert(strstr(text, "= PS5 folder\t\n> My addon.zip\tInstalled\n= USB drive\tNo ZIP files\n"));
-    assert(strstr(text, " Or to a USB drive\t"));
+    assert(strstr(text, "main folder of a USB drive"));
     {
         static struct forever_addon_snapshot both;
         static struct forever_menu_state copy;
@@ -1515,11 +1514,11 @@ static void test_state_machine(void)
         /* A heading is neither chosen nor clicked. */
         forever_menu_move(&copy, 1);
         assert(!strcmp(forever_menu_addon_row(&copy, copy.addon_selected)->key, "usb0:0.zip"));
-        assert(forever_menu_click_line(&copy, FOREVER_MENU_LINE_ADDON_FIRST).command == FOREVER_MENU_COMMAND_NONE);
+        assert(forever_menu_click_line(&copy, FOREVER_MENU_LINE_ADDON_FIRST, -1).command == FOREVER_MENU_COMMAND_NONE);
         assert(copy.addon_selected == 3);
         forever_menu_move(&copy, 1);
         forever_menu_move(&copy, 1);
-        assert(copy.addon_selected == 5 && !copy.addon_scroll); /* six rows fit */
+        assert(copy.addon_selected == 5 && !copy.addon_scroll); /* all rows fit */
         forever_menu_move(&copy, 1);
         assert(copy.addon_selected == 1 && !copy.addon_scroll); /* with its heading */
         forever_menu_move(&copy, -1);
@@ -1691,22 +1690,33 @@ static void test_state_machine(void)
     assert(result.command == FOREVER_MENU_COMMAND_ADDONS_OPEN && result.channel == 1);
     assert(menu.addon_count == 1 && menu.addon_loading);
     assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_NONE); /* look, do not act */
-    result = forever_menu_back(&menu);
-    assert(strstr(menu.status, "Finishing addon changes"));
+    {
+        static struct forever_menu_state changing;
+        changing = menu;
+        changing.addon_loading = FOREVER_ADDON_CHANGES;
+        snprintf(changing.status, sizeof(changing.status), "Updating addon... 40%%");
+        forever_menu_move(&changing, 1); /* looking around hides no progress */
+        forever_menu_click_line(&changing, FOREVER_MENU_LINE_ADDON_FIRST, -1);
+        assert(!strcmp(changing.status, "Updating addon... 40%"));
+        forever_menu_back(&changing);
+        assert(strstr(changing.status, "Addon change in progress."));
+    }
+    result = forever_menu_back(&menu); /* only the lists were read */
+    assert(!menu.status[0]);
     result = forever_menu_back(&menu);
     assert(result.command == FOREVER_MENU_COMMAND_CLOSE);
 
     forever_menu_open(&menu, &values);
-    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_UNINSTALL);
+    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_UNINSTALL, -1);
     assert(result.command == FOREVER_MENU_COMMAND_NONE);
     assert(menu.page == FOREVER_MENU_CONFIRM_UNINSTALL && menu.confirmation_selected == 0);
     result = forever_menu_back(&menu);
     assert(result.command == FOREVER_MENU_COMMAND_NONE && menu.page == FOREVER_MENU_MAIN);
-    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_ADDONS);
+    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_ADDONS, -1);
     assert(result.command == FOREVER_MENU_COMMAND_ADDONS_OPEN);
 
     forever_menu_open(&menu, &values);
-    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_FRAME_GENERATION);
+    result = forever_menu_click_line(&menu, FOREVER_MENU_LINE_FRAME_GENERATION, -1);
     assert(result.command == FOREVER_MENU_COMMAND_SET_FRAME_GENERATION && !result.enabled);
     forever_menu_commit(&menu, result.command, result.enabled);
     assert(menu.values.frame_generation == FOREVER_FG_OFF);
@@ -1715,21 +1725,31 @@ static void test_state_machine(void)
 static void test_right_stick(void)
 {
     struct forever_menu_stick stick = {0};
-    assert(!forever_menu_stick_step(&stick, 128, 1, 0));
-    assert(!forever_menu_stick_step(&stick, 180, 1, 0)); /* not far enough */
-    assert(forever_menu_stick_step(&stick, 255, 1, 1000) == 1);
-    assert(!forever_menu_stick_step(&stick, 255, 1, 350999));
-    assert(forever_menu_stick_step(&stick, 255, 1, 351000) == 1);
-    assert(!forever_menu_stick_step(&stick, 180, 1, 460999)); /* still held */
-    assert(forever_menu_stick_step(&stick, 180, 1, 461000) == 1);
-    assert(forever_menu_stick_step(&stick, 0, 1, 462000) == -1);
-    assert(!forever_menu_stick_step(&stick, 128, 1, 463000));
-    assert(forever_menu_stick_step(&stick, 0, 1, 464000) == -1);
+    assert(!forever_menu_stick_step(&stick, FOREVER_MENU_MAIN, 128, 1, 0));
+    assert(!forever_menu_stick_step(&stick, FOREVER_MENU_MAIN, 180, 1, 0)); /* not far enough */
+    assert(forever_menu_stick_step(&stick, FOREVER_MENU_MAIN, 255, 1, 1000) == 1);
+    assert(!forever_menu_stick_step(&stick, FOREVER_MENU_MAIN, 255, 1, 350999));
+    assert(forever_menu_stick_step(&stick, FOREVER_MENU_MAIN, 255, 1, 351000) == 1);
+    assert(!forever_menu_stick_step(&stick, FOREVER_MENU_MAIN, 180, 1, 460999)); /* still held */
+    assert(forever_menu_stick_step(&stick, FOREVER_MENU_MAIN, 180, 1, 461000) == 1);
+    assert(forever_menu_stick_step(&stick, FOREVER_MENU_MAIN, 0, 1, 462000) == -1);
+    assert(!forever_menu_stick_step(&stick, FOREVER_MENU_MAIN, 128, 1, 463000));
+    assert(forever_menu_stick_step(&stick, FOREVER_MENU_MAIN, 0, 1, 464000) == -1);
     /* R3, the keyboard or a closed menu: only after it was let go. */
-    assert(!forever_menu_stick_step(&stick, 0, 0, 465000));
-    assert(!forever_menu_stick_step(&stick, 0, 1, 9000000));
-    assert(!forever_menu_stick_step(&stick, 128, 1, 9000001));
-    assert(forever_menu_stick_step(&stick, 0, 1, 9000002) == -1);
+    assert(!forever_menu_stick_step(&stick, FOREVER_MENU_MAIN, 0, 0, 465000));
+    assert(!forever_menu_stick_step(&stick, FOREVER_MENU_MAIN, 0, 1, 9000000));
+    assert(!forever_menu_stick_step(&stick, FOREVER_MENU_MAIN, 128, 1, 9000001));
+    assert(forever_menu_stick_step(&stick, FOREVER_MENU_MAIN, 0, 1, 9000002) == -1);
+    /* Held while a question opens: it stays on Cancel, and so on the way back. */
+    static const enum forever_menu_page pages[] = {
+        FOREVER_MENU_CONFIRM_RESET_SETTINGS, FOREVER_MENU_ADDON_CONFIRM, FOREVER_MENU_MAIN};
+    for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++)
+    {
+        assert(!forever_menu_stick_step(&stick, pages[i], 0, 1, 20000000));
+        assert(!forever_menu_stick_step(&stick, pages[i], 0, 1, 30000000));
+        assert(!forever_menu_stick_step(&stick, pages[i], 128, 1, 30000001));
+        assert(forever_menu_stick_step(&stick, pages[i], 0, 1, 30000002) == -1);
+    }
 }
 
 static void test_wago_menu(void)
@@ -1749,7 +1769,7 @@ static void test_wago_menu(void)
         assert(!strstr(text, "Wago key") == (status == FOREVER_WAGO_NOT_SET));
         assert(status == FOREVER_WAGO_NOT_SET || strstr(text, labels[status]));
     }
-    for (int tab = FOREVER_ADDON_UPDATES; tab < FOREVER_ADDON_TAB_COUNT; tab++)
+    for (int tab = FOREVER_ADDON_INSTALLED + 1; tab < FOREVER_ADDON_TAB_COUNT; tab++)
     {
         forever_menu_addon_button(&menu, FOREVER_ADDON_RIGHT);
         forever_menu_render(&menu, text, sizeof(text));
@@ -1790,11 +1810,11 @@ static void test_wago_menu(void)
     forever_menu_move(&menu, 1);
     forever_menu_move(&menu, -1);
     forever_menu_select(&menu);
-    forever_menu_click_line(&menu, 9);
+    forever_menu_click_line(&menu, FOREVER_MENU_LINE_WAGO, -1);
     assert(menu.page == FOREVER_MENU_ADDON_PAGE && !menu.addon_selected);
     /* The key goes while its row is selected; the list has more than a page. */
     snapshot.message[0] = 0;
-    for (int i = 0; i < 8; i++)
+    for (int i = 0; i < 15; i++)
     {
         char key[16];
         snprintf(key, sizeof(key), "addon%d", i);
@@ -1804,14 +1824,14 @@ static void test_wago_menu(void)
     forever_menu_addon_snapshot(&menu, &snapshot);
     menu.addon_selected = menu.addon_scroll = 0;
     forever_menu_move(&menu, -1);
-    assert(menu.addon_selected == 8);
+    assert(menu.addon_selected == 15);
     forever_menu_move(&menu, -1);
-    assert(menu.addon_selected == 7 && menu.addon_scroll == 3); /* five rows and the key */
+    assert(menu.addon_selected == 14 && menu.addon_scroll == 3); /* twelve rows and the key */
     forever_menu_move(&menu, 1);
     {
         static struct forever_addon_snapshot find = {.tab = FOREVER_ADDON_FIND};
         forever_menu_addon_snapshot(&menu, &find); /* another list says so */
-        assert(menu.addon_selected == 7);
+        assert(menu.addon_selected == 14);
     }
     forever_menu_move(&menu, 1);
     assert(menu.addon_selected == 0);
@@ -1821,21 +1841,275 @@ static void test_wago_menu(void)
     forever_menu_addon_snapshot(&menu, &snapshot);
     assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_NONE);
     assert(menu.page == FOREVER_MENU_WAGO_KEY);
-    forever_menu_back(&menu);
-    forever_menu_addon_button(&menu, FOREVER_ADDON_RIGHT);
-    assert(menu.addon_tab == FOREVER_ADDON_UPDATES && menu.addon_count == 1);
+    assert(forever_menu_click_line(&menu, 5, -1).command == FOREVER_MENU_COMMAND_WAGO_FILE);
+}
+
+/* The byte of the tab line at which `label` begins, and which line that is. */
+static int tab_offset(const struct forever_menu_state *menu, const char *label)
+{
+    char text[FOREVER_MENU_TEXT_BYTES], *line = text, *end;
+    forever_menu_render(menu, text, sizeof(text));
+    for (int i = 0; i < FOREVER_MENU_LINE_ADDON_TABS; i++) line = strchr(line, '\n') + 1;
+    end = strchr(line, '\n');
+    *end = 0;
+    assert(strstr(line, label));
+    return (int)(strstr(line, label) - line);
+}
+
+static void click(struct forever_menu_state *menu, const char *label, enum forever_addon_tab tab)
+{
+    int begin = tab_offset(menu, label), length = (int)strlen(label);
+    static struct forever_menu_state copy;
+    copy = *menu;
+    forever_menu_click_line(&copy, FOREVER_MENU_LINE_ADDON_TABS, begin + length - 1);
+    assert(copy.addon_tab == tab);
+    copy = *menu;
+    forever_menu_click_line(&copy, FOREVER_MENU_LINE_ADDON_TABS, begin + length);
+    assert(copy.addon_tab == menu->addon_tab); /* the gap */
+    forever_menu_click_line(&copy, FOREVER_MENU_LINE_ADDON_TABS, begin - 1);
+    forever_menu_click_line(&copy, FOREVER_MENU_LINE_ADDON_TABS, -1);
+    assert(copy.addon_tab == menu->addon_tab);
+    struct forever_menu_result result = forever_menu_click_line(menu, FOREVER_MENU_LINE_ADDON_TABS, begin);
+    assert((result.command == FOREVER_MENU_COMMAND_ADDONS_LIST_ZIPS) == (tab == FOREVER_ADDON_ZIPS));
+}
+
+static void installed(struct forever_addon_snapshot *snapshot, int count, unsigned updates, int checking)
+{
+    memset(snapshot, 0, sizeof(*snapshot));
+    for (int i = 0; i < count; i++)
+    {
+        char key[16];
+        struct forever_addon_row *row;
+        snprintf(key, sizeof(key), "a%02d", i);
+        row = add_row(snapshot, key, key, "");
+        row->update_available = updates >> i & 1;
+        row->checking = i == checking;
+    }
+}
+
+static void test_addon_book(void)
+{
+    static struct forever_menu_state menu;
+    static struct forever_addon_snapshot snapshot, find;
+    char text[FOREVER_MENU_TEXT_BYTES];
+    struct forever_menu_result result;
+    forever_menu_init(&menu);
+    menu.page = FOREVER_MENU_ADDON_PAGE;
+    installed(&snapshot, 20, 1u << 3 | 1u << 7 | 1u << 9, -1);
+    snprintf(snapshot.rows[3].version, sizeof(snapshot.rows[3].version), "1.0");
+    snprintf(snapshot.rows[3].new_version, sizeof(snapshot.rows[3].new_version), "1.1");
+    forever_menu_addon_snapshot(&menu, &snapshot);
+    /* Those with an update first, each part in the service's order. */
+    assert(!strcmp(row_name(&menu, 0), "a03") && !strcmp(row_name(&menu, 1), "a07") &&
+           !strcmp(row_name(&menu, 2), "a09") && !strcmp(row_name(&menu, 3), "a00") &&
+           !strcmp(row_name(&menu, 6), "a04") && !strcmp(row_name(&menu, 19), "a19"));
+    forever_menu_render(&menu, text, sizeof(text));
+    assert(strstr(text, "[Installed (3 updates)]"));
+    {
+        /* Everything about the selected one is on the right page. */
+        const char *left = strstr(text, "\n\f\n"), *right = strstr(left + 1, "\n\f\n"),
+                   *end = strstr(right + 1, "\n\f\n");
+        assert(left && right && end);
+        assert(strstr(left, "> a03\t") < right && strstr(right, " a03\n") < end);
+        assert(strstr(right, " Version\t1.0\n New version\t1.1\n Source\t"));
+    }
+
+    /* Updated one after the other: always on to the next. */
+    menu.addon_selected = 1;
+    result = forever_menu_addon_button(&menu, FOREVER_ADDON_SQUARE);
+    assert(result.command == FOREVER_MENU_COMMAND_ADDONS_UPDATE && !strcmp(result.key, "a07"));
+    installed(&snapshot, 20, 1u << 3 | 1u << 9, 7); /* what it is now is not known yet */
+    forever_menu_addon_snapshot(&menu, &snapshot);
+    assert(!strcmp(forever_menu_addon_row(&menu, menu.addon_selected)->key, "a07"));
+    installed(&snapshot, 20, 1u << 3 | 1u << 9, -1);
+    snapshot.partial = 1;
+    forever_menu_addon_snapshot(&menu, &snapshot);
+    assert(!strcmp(forever_menu_addon_row(&menu, menu.addon_selected)->key, "a09"));
+    forever_menu_addon_button(&menu, FOREVER_ADDON_SQUARE);
+    installed(&snapshot, 20, 1u << 3, -1);
+    forever_menu_addon_snapshot(&menu, &snapshot);
+    assert(!strcmp(forever_menu_addon_row(&menu, menu.addon_selected)->key, "a03") && !menu.addon_scroll);
+    /* Not after a failure. */
+    installed(&snapshot, 20, 1u << 3 | 1u << 9, -1);
+    forever_menu_addon_snapshot(&menu, &snapshot);
+    forever_menu_addon_button(&menu, FOREVER_ADDON_SQUARE);
+    forever_menu_addon_error(&menu, "Failed.");
+    assert(!menu.addon_updating[0]);
+    forever_menu_addon_snapshot(&menu, &snapshot);
+    assert(!strcmp(forever_menu_addon_row(&menu, menu.addon_selected)->key, "a03"));
+    /* Nor when the addon is gone, or what it is now could not be found out. */
+    for (int i = 0; i < 2; i++)
+    {
+        static struct forever_menu_state copy;
+        copy = menu;
+        forever_menu_addon_button(&copy, FOREVER_ADDON_SQUARE);
+        installed(&snapshot, 20, 1u << 9, -1);
+        if (i) snprintf(snapshot.rows[3].key, sizeof(snapshot.rows[3].key), "other");
+        else snapshot.rows[3].check_failed = 1;
+        forever_menu_addon_snapshot(&copy, &snapshot);
+        assert(!copy.addon_updating[0]);
+        assert(!strcmp(forever_menu_addon_row(&copy, copy.addon_selected)->key, i ? "a09" : "a03"));
+        /* The Wago key was clicked meanwhile. */
+        installed(&snapshot, 20, 1u << 9, -1);
+        copy = menu;
+        copy.wago_status = snapshot.wago_status = FOREVER_WAGO_SET;
+        forever_menu_addon_button(&copy, FOREVER_ADDON_SQUARE);
+        forever_menu_click_line(&copy, FOREVER_MENU_LINE_WAGO, -1);
+        assert(!copy.addon_updating[0]);
+        forever_menu_addon_snapshot(&copy, &snapshot);
+        assert(copy.addon_selected == copy.addon_count);
+    }
+    /* Not when the user went elsewhere meanwhile. */
+    forever_menu_addon_button(&menu, FOREVER_ADDON_SQUARE);
+    for (int i = 0; i < 4; i++) forever_menu_move(&menu, 1);
+    snprintf(text, sizeof(text), "%s", forever_menu_addon_row(&menu, menu.addon_selected)->key);
+    installed(&snapshot, 20, 1u << 9, -1);
+    forever_menu_addon_snapshot(&menu, &snapshot);
+    assert(!strcmp(forever_menu_addon_row(&menu, menu.addon_selected)->key, text));
+    /* The last one: it stays selected. */
+    menu.addon_selected = 0;
+    forever_menu_addon_button(&menu, FOREVER_ADDON_SQUARE);
+    installed(&snapshot, 20, 0, -1);
+    forever_menu_addon_snapshot(&menu, &snapshot);
+    assert(!strcmp(forever_menu_addon_row(&menu, menu.addon_selected)->key, "a09"));
+
+    /* Every tab is found again as it was left, whatever changed meanwhile. */
+    menu.addon_selected = 16;
+    menu.addon_scroll = 5;
+    find.tab = FOREVER_ADDON_FIND;
+    for (int i = 0; i < 30; i++)
+    {
+        char key[16];
+        snprintf(key, sizeof(key), "f%02d", i);
+        add_row(&find, key, key, "")->modules = i == 20 ? 2 : 0;
+    }
+    add_row(&find, "f20:part", "part", "")->part = 1;
+    click(&menu, "Find", FOREVER_ADDON_FIND);
+    forever_menu_addon_snapshot(&menu, &find);
+    menu.addon_selected = 21;
+    menu.addon_scroll = 15;
+    assert(!strcmp(row_name(&menu, 21), "f20"));
     forever_menu_select(&menu);
-    assert(menu.page == FOREVER_MENU_WAGO_KEY);
-    assert(forever_menu_click_line(&menu, 5).command == FOREVER_MENU_COMMAND_WAGO_FILE);
+    assert(menu.addon_suite[0]);
+    click(&menu, "Installed", FOREVER_ADDON_INSTALLED);
+    assert(menu.addon_selected == 16 && menu.addon_scroll == 5 && !menu.addon_suite[0]);
+    installed(&snapshot, 20, 1u << 18, -1);
+    click(&menu, "ZIP files", FOREVER_ADDON_ZIPS);
+    forever_menu_addon_snapshot(&menu, &snapshot);
+    click(&menu, "Find", FOREVER_ADDON_FIND);
+    assert(!strcmp(row_name(&menu, menu.addon_selected), "f20") && menu.addon_scroll == 15);
+    forever_menu_select(&menu);
+    menu.addon_typing = 1;
+    forever_menu_back(&menu);
+    assert(!menu.addon_typing);
+    assert(menu.addon_selected == 21 && menu.addon_scroll == 15 && !menu.addon_suite[0]);
+    click(&menu, "Installed (1 update)", FOREVER_ADDON_INSTALLED);
+    assert(!strcmp(row_name(&menu, menu.addon_selected), "a16"));
+    click(&menu, "Find", FOREVER_ADDON_FIND);
+    installed(&snapshot, 10, 0, -1); /* its addon is gone: near where it was */
+    forever_menu_addon_snapshot(&menu, &snapshot);
+    forever_menu_addon_button(&menu, FOREVER_ADDON_LEFT);
+    assert(menu.addon_selected == 9 && !menu.addon_scroll);
+    /* The open tab is no other tab. */
+    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_ADDON_TABS, 1).command ==
+           FOREVER_MENU_COMMAND_NONE && menu.addon_selected == 9);
+
+    /* The buttons are those of the page. */
+    assert(strstr(forever_menu_footer(&menu), "Update all") && !strstr(forever_menu_footer(&menu), "Details"));
+    forever_menu_addon_button(&menu, FOREVER_ADDON_LEFT);
+    assert(strstr(forever_menu_footer(&menu), "Look again"));
+    menu.page = FOREVER_MENU_CONFIRM_EXIT;
+    assert(strstr(forever_menu_footer(&menu), "Select"));
+    menu.page = FOREVER_MENU_ADDON_PAGE;
+}
+
+/* One request to GitHub: `body` with `status`, or no answer at all. */
+static int update_check(const char *body, int status, long long now, int *asked)
+{
+    const char *step;
+    char path[1024], other[1100];
+    struct forever_download observe = download_case(body);
+    struct forever_download download = {.canceled = observe.canceled, .request = observe.request};
+    download_http.length = strlen(body);
+    download_http.chunk = 7;
+    download_http.status = status;
+    make_path(path, sizeof(path), "state/latest-release.txt");
+    int result = forever_update_check(path, now, &download, &step);
+    *asked = download_http.created;
+    if (*asked) assert(!strcmp(download_http.urls[0], FOREVER_UPDATE_URL));
+    snprintf(other, sizeof(other), "%s.reply", path);
+    assert(access(other, F_OK));
+    snprintf(other, sizeof(other), "%s.part", path);
+    assert(access(other, F_OK));
+    return result;
+}
+
+static void test_update_check(void)
+{
+    static const char answer[] = "{\"url\":\"x\",\"body\":\"\\\"tag_name\\\":\\\"9.9\\\"\",\"author\":{\"tag_name\":\"8.8\"},\"tag_name\" : \"2.0.4\",\"name\":\"n\"}";
+    static const char *const bad[] = {"", "{}", "{\"tag_name\"}", "{\"tag_name\":null}", "{\"tag_name\":\"2.0",
+        "{\"tag_name\":\"\"}", "{\"tag_name\":\"2.0 now\"}", "{\"tag_name\":\"9.9\"", "{\"tag_name\":\"...\"}", "{\"tag_name\":\"2\"}",
+        "{\"a\":{\"tag_name\":\"9.9\"}}", "[{\"tag_name\":\"9.9\"}]", "{\"a\":\"tag_name\"}", "{\"tag_name\":\"9.9\"]", "{\"tag_name\":\"9.9\"}x", "{\"tag_name\":\"1.11111111111111111111111\"}"};
+    const long long day = FOREVER_UPDATE_SECONDS, start = 1798000000;
+    struct forever_update update;
+    char path[1024], version[24];
+    int asked;
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) assert(forever_update_parse(bad[i], version));
+    make_path(path, sizeof(path), "state/latest-release.txt");
+    forever_update_load(path, &update);
+    assert(!update.asked && !update.latest[0]);
+    put("state/other", "");
+    assert(!update_check(answer, 200, start, &asked) && asked == 1);
+    assert(text_is("state/latest-release.txt", "1798000000 2.0.4\n"));
+    forever_update_load(path, &update);
+    assert(update.asked == start && !strcmp(update.latest, "2.0.4"));
+    /* Once a day. */
+    assert(!update_check(answer, 200, start + day - 1, &asked) && !asked);
+    /* No answer: what is known stays, and it is not asked again at once. */
+    assert(update_check("{}", 403, start + day, &asked) && asked == 1);
+    assert(!update_check(answer, 200, start + day + 60, &asked) && !asked);
+    assert(update_check("{}", 200, start + 2 * day, &asked) && asked == 1);
+    assert(text_is("state/latest-release.txt", "1798172800 2.0.4\n"));
+    /* The clock was set back, or the file is damaged. */
+    assert(!update_check(answer, 200, start, &asked) && asked == 1);
+    put("state/latest-release.txt", "what?");
+    assert(!update_check(answer, 200, start, &asked) && asked == 1);
+    put("state/latest-release.txt", "1798000000 <b>");
+    forever_update_load(path, &update);
+    assert(!update.latest[0]);
+}
+
+static void test_new_version(void)
+{
+    /* This test is built as 12.34.56. */
+    static const struct { const char *latest; int shown; } cases[] = {
+        {"", 0}, {"12.34.56", 0}, {"12.34.57", 1}, {"12.35", 1}, {"13.0", 1}, {"12.34.6", 0}, {"12.4.99", 0},
+        {"9.99.99", 0}, {"12.34", 0}, {"12.34.100", 1}, {"dev", 0}, {"13", 0}, {"13.0-rc1", 0}, {"v13.0", 0},
+        {"13.0.1.2", 0}};
+    static struct forever_menu_state menu;
+    char text[FOREVER_MENU_TEXT_BYTES];
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+    {
+        struct forever_menu_values values = {0};
+        snprintf(values.latest, sizeof(values.latest), "%s", cases[i].latest);
+        forever_menu_init(&menu);
+        forever_menu_open(&menu, &values);
+        forever_menu_render(&menu, text, sizeof(text));
+        assert(!strncmp(text, " Forever Launcher 12.34.56", 26));
+        assert(!strstr(text, " is available\n") == !cases[i].shown);
+    }
 }
 
 int main(void)
 {
+    test_addon_book();
+    test_new_version();
     test_voice_language_menu();
     test_reset_menu();
     char command[320];
     snprintf(root, sizeof(root), "/tmp/forever-menu-test-%ld", (long)getpid());
     test_key_rewrite();
+    test_update_check();
     test_voice_download();
     test_voice_resume();
     test_download_redirects();

@@ -99,7 +99,9 @@ or comma-separated; `#` starts a comment).
 
 Open it over Battle.net with **Options** or **F12**. Its title shows the
 launcher's version; the PS5's own Information screen can keep showing the first
-one you installed. From the menu you can:
+one you installed. When a newer release is on GitHub, the title says so. The
+launcher asks GitHub for this at most once a day, when it starts, and never
+installs anything by itself. From the menu you can:
 
 - manage **Addons** (below);
 - turn **frame generation**, **HDR** and the **performance overlay** on or off;
@@ -108,8 +110,9 @@ one you installed. From the menu you can:
   for addons that use the touchpad themselves: WoW and addons then get both
   touch contacts and every touchpad press. Battle.net keeps its mouse controls
   either way. Applies the next time WoW starts;
-- turn **Voice-to-Text** on (first use downloads a 574 MB speech model) and set
-  its **language**: **Auto**, or **English** (most accurate for English);
+- turn **Voice-to-Text** on (first use downloads a 574 MB speech model; closing
+  the menu cancels the download) and set its **language**: **Auto**, or
+  **English** (most accurate for English);
 - **Reset all settings** to the launcher's defaults, after a question: the
   settings in this menu (Voice-to-Text turns off) and WoW's graphics, sound,
   controller and accessibility settings, in every installed WoW version. Key
@@ -125,11 +128,13 @@ desktop. Click it to bring Battle.net back.
 
 ### Addons
 
-Open **Addons** before pressing Play. **L1/R1** or **Left/Right** switch between
-Installed, Updates, Find and ZIP files, **Up/Down** or the **right stick** move
-through the list, **L2/R2** pick the WoW version. **Cross** opens or installs,
-**Square** updates, **Triangle** updates all, **R3** removes. Changes load the
-next time WoW starts, or after `/reload`.
+Open **Addons** before pressing Play. The list is on the left; the version,
+source, last update and description of the selected addon are on the right.
+**L1/R1**, **Left/Right** or a click switch between Installed, Find and ZIP
+files, **Up/Down** or the **right stick** move through the list, **L2/R2** pick
+the WoW version. **Cross** opens or installs, **Square** updates, **Triangle**
+updates all, **R3** removes. Addons with an update are at the top of Installed.
+Changes load the next time WoW starts, or after `/reload`.
 
 What an addon from Find requires is installed with it when Find has exactly one
 addon for it and nothing is replaced. With a ZIP file or a GitHub link you install it
@@ -267,7 +272,7 @@ The release is built by
 [`ps5/release/build-linux.sh`](ps5/release/build-linux.sh) in a pinned Docker
 container, from the sources pinned in
 [`ps5/release/deps.json`](ps5/release/deps.json), and published to GitHub by
-hand. See [BUILDING.md](BUILDING.md).
+hand. See [BUILDING.md](ps5/release/BUILDING.md).
 
 ## Credits
 

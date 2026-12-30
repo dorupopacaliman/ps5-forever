@@ -70,14 +70,15 @@ static uint64_t cursor_active_us;
 static struct ps5_desktop_cursor_shape *desktop_cursor, *cursor_selected;
 static uint64_t cursor_owner = UINT64_MAX;
 #define MENU_PANEL_WIDTH 1100
+#define MENU_BOOK_WIDTH 1720
 #define MENU_PANEL_PADDING 40
 #define MENU_TITLE_HEIGHT 72
 #define MENU_ROW_HEIGHT 47
 #define MENU_SEPARATOR_HEIGHT 16
 #define MENU_BLANK_HEIGHT 14
 #define MENU_FOOTER_HEIGHT 58
-#define MENU_MAX_LINES 40
-#define MENU_ADDONS_HEIGHT 900 /* so that the list stays in place while typing */
+#define MENU_MAX_LINES 48
+#define MENU_TEXT_MARGIN 24 /* of a line, on both sides */
 #define MENU_PANEL 0xff12151cu
 #define MENU_BORDER 0xff666a74u
 #define MENU_SELECTION 0xff34405cu
@@ -89,14 +90,17 @@ struct menu_layout_line
     size_t begin, length;
     struct display_rect rect;
     int separator, blank, selected, section;
+    int page; /* of the open book: 0 across both, 1 left, 2 right */
     unsigned rows;
 };
-static char menu_text[FOREVER_MENU_TEXT_BYTES];
+static char menu_text[FOREVER_MENU_TEXT_BYTES], menu_footer[160];
+static struct display_rect menu_spine; /* between the pages */
 static struct display_rect menu_rect;
 static struct menu_layout_line menu_lines[MENU_MAX_LINES];
 static unsigned menu_line_count;
 static unsigned menu_wrapped_rows(const char *text, size_t length, int bold, int max_width);
 static int menu_text_width(const char *text, size_t length, int bold);
+#define MENU_MORE "\xe2\x80\xa6"
 
 static struct display_rect cursor_rect(void)
 {
@@ -319,15 +323,18 @@ static int menu_line_height(const struct menu_layout_line *line)
     return MENU_ROW_HEIGHT * (int)line->rows;
 }
 
-static int menu_shows_addons(void)
+static int menu_page_mark(const char *text, size_t length)
 {
-    return !strncmp(menu_text, " Addons \xe2\x80\x94", 11);
+    return length == 1 && !memcmp(text, FOREVER_MENU_PAGE_MARK, 1);
 }
 
 static void layout_menu(void)
 {
     const char *at = menu_text;
-    int content_height = 0;
+    int book = strstr(menu_text, "\n" FOREVER_MENU_PAGE_MARK "\n") != NULL;
+    int width = book ? MENU_BOOK_WIDTH : MENU_PANEL_WIDTH;
+    int left = (DISPLAY_WIDTH - width) / 2, right = left + width, middle = DISPLAY_WIDTH / 2;
+    int page = 0, y = MENU_PANEL_PADDING, page_top = 0, page_bottom = 0;
 
     menu_line_count = 0;
     while (*at && menu_line_count < MENU_MAX_LINES)
@@ -335,15 +342,32 @@ static void layout_menu(void)
         const char *end = strchr(at, '\n');
         size_t length = end ? (size_t)(end - at) : strlen(at);
         struct menu_layout_line *line = &menu_lines[menu_line_count];
+        int height;
         *line = (struct menu_layout_line){
             .begin = (size_t)(at - menu_text), .length = length,
             .separator = menu_line_separator(at, length),
             .blank = menu_line_blank(at, length),
             .selected = length && at[0] == '>',
             .section = length && at[0] == '=', /* the heading of a part of a list */
+            .page = page,
             .rows = 1,
         };
-        if (!menu_line_count) content_height += MENU_TITLE_HEIGHT;
+        line->rect.left = page == 2 ? middle : left + MENU_PANEL_PADDING / 2;
+        line->rect.right = page == 1 ? middle : right - MENU_PANEL_PADDING / 2;
+        if (menu_page_mark(at, length))
+        {
+            page = (page + 1) % 3;
+            line->page = 0;
+            line->rect.left = left + MENU_PANEL_PADDING / 2;
+            line->rect.right = right - MENU_PANEL_PADDING / 2;
+            line->separator = page != 2;
+            line->blank = 1;
+            height = page == 2 ? 0 : MENU_SEPARATOR_HEIGHT;
+            if (page == 1) page_top = y + height;
+            else if (page == 2) page_bottom = y;
+            else y = page_bottom;
+        }
+        else if (!menu_line_count) height = MENU_TITLE_HEIGHT;
         else
         {
             const char *visible = at;
@@ -355,40 +379,47 @@ static void layout_menu(void)
             }
             /* A name beside a value is cut; only plain text continues below. */
             if (visible_length && !line->separator && !memchr(visible, '\t', visible_length))
-                line->rows = menu_wrapped_rows(
-                    visible, visible_length, 0,
-                    MENU_PANEL_WIDTH - MENU_PANEL_PADDING - 48);
-            content_height += menu_line_height(line);
+                line->rows = menu_wrapped_rows(visible, visible_length, 0,
+                    line->rect.right - line->rect.left - 2 * MENU_TEXT_MARGIN);
+            height = menu_line_height(line);
+            /* The right page is as high as the list beside it. */
+            if (page == 2 && y + height > page_bottom)
+            {
+                line->rows = line->separator ? 0 : (unsigned)((page_bottom - y) / MENU_ROW_HEIGHT);
+                height = (int)line->rows * MENU_ROW_HEIGHT;
+                if (!height) line->separator = !(line->blank = 1);
+            }
         }
+        line->rect.top = y;
+        y = line->rect.bottom = y + height;
+        if (page == 2 && !line->page) y = page_top;
         menu_line_count++;
         if (!end || !end[1]) break;
         at = end + 1;
     }
-    int height = 2 * MENU_PANEL_PADDING + content_height + MENU_FOOTER_HEIGHT;
-    if (menu_shows_addons() && height < MENU_ADDONS_HEIGHT) height = MENU_ADDONS_HEIGHT;
-    int left = (DISPLAY_WIDTH - MENU_PANEL_WIDTH) / 2;
+    int height = y + MENU_FOOTER_HEIGHT + MENU_PANEL_PADDING;
     int top = (DISPLAY_HEIGHT - height) / 2;
-    int y = top + MENU_PANEL_PADDING;
-    menu_rect = (struct display_rect){left, top, left + MENU_PANEL_WIDTH, top + height};
+    menu_rect = (struct display_rect){left, top, right, top + height};
+    menu_spine = (struct display_rect){middle, top + page_top, middle + book, top + page_bottom};
     for (unsigned i = 0; i < menu_line_count; i++)
     {
-        struct menu_layout_line *line = &menu_lines[i];
-        int line_height = !i ? MENU_TITLE_HEIGHT : menu_line_height(line);
-        line->rect = (struct display_rect){
-            menu_rect.left + MENU_PANEL_PADDING / 2, y,
-            menu_rect.right - MENU_PANEL_PADDING / 2, y + line_height};
-        y += line_height;
+        menu_lines[i].rect.top += top;
+        menu_lines[i].rect.bottom += top;
     }
 }
 
-void compositor_menu(const char *text)
+void compositor_menu(const char *text, const char *footer)
 {
     if (!text) text = "";
-    if (!strncmp(menu_text, text, sizeof(menu_text) - 1)) return;
+    if (!footer) footer = "";
+    if (!strncmp(menu_text, text, sizeof(menu_text) - 1) &&
+        !strncmp(menu_footer, footer, sizeof(menu_footer) - 1)) return;
     add_damage(cursor_rect());
     add_damage(menu_rect);
     strncpy(menu_text, text, sizeof(menu_text) - 1);
     menu_text[sizeof(menu_text) - 1] = 0;
+    strncpy(menu_footer, footer, sizeof(menu_footer) - 1);
+    menu_footer[sizeof(menu_footer) - 1] = 0;
     if (!menu_text[0])
     {
         menu_rect = (struct display_rect){0};
@@ -418,21 +449,74 @@ int compositor_menu_line_bounds(int line, struct display_rect *rect)
     return 1;
 }
 
+/* The text of a line up to its value, without the marks in front. */
+static const char *menu_line_name(const struct menu_layout_line *line, size_t *length)
+{
+    const char *text = menu_text + line->begin, *end = text + line->length;
+    const char *tab = memchr(text, '\t', line->length);
+    while (text < end && (*text == ' ' || *text == '>' || (line->section && *text == '='))) text++;
+    *length = (size_t)((tab ? tab : end) - text);
+    return text;
+}
+
+int compositor_menu_offset_at(int line, int x)
+{
+    const struct menu_layout_line *layout;
+    const char *text;
+    size_t length, at = 0;
+    int left;
+    if (line < 1 || (unsigned)line >= menu_line_count) return -1;
+    layout = &menu_lines[line];
+    text = menu_line_name(layout, &length);
+    left = layout->rect.left + MENU_TEXT_MARGIN;
+    if (x < left) return -1;
+    while (at < length)
+    {
+        size_t next = at + 1;
+        while (next < length && ((unsigned char)text[next] & 0xc0) == 0x80) next++;
+        left += menu_text_width(text + at, next - at, 0);
+        if (x < left) return (int)(text + at - (menu_text + layout->begin));
+        at = next;
+    }
+    return -1;
+}
+
+/* Shortens a text that is too wide, for an ellipsis behind it. Returns how wide
+ * both are. */
+static int menu_cut(const char *text, size_t *length, int room)
+{
+    int width = menu_text_width(text, *length, 0), more;
+    if (width <= room) return width;
+    more = menu_text_width(MENU_MORE, sizeof(MENU_MORE) - 1, 0);
+    while (*length && (width = menu_text_width(text, *length, 0)) > room - more)
+        do --*length; while (*length && ((unsigned char)text[*length] & 0xc0) == 0x80);
+    return (*length ? width : 0) + more;
+}
+
+/* A value may take what the name leaves, and half of the line in any case. */
+static int menu_value(const struct menu_layout_line *line, const char **value, size_t *length)
+{
+    size_t name_length;
+    const char *name = menu_line_name(line, &name_length), *end = menu_text + line->begin + line->length;
+    int room = line->rect.right - line->rect.left - 3 * MENU_TEXT_MARGIN;
+    int left = room - menu_text_width(name, name_length, 0);
+    *value = name + name_length + 1;
+    *length = (size_t)(end - *value);
+    return menu_cut(*value, length, left > room / 2 ? left : room / 2);
+}
+
 int compositor_menu_value_bounds(int line, struct display_rect *rect)
 {
     const struct menu_layout_line *layout;
-    const char *text, *tab;
-    size_t value_length;
+    const char *value;
+    size_t length;
     int right;
     if (!rect || line < 0 || (unsigned)line >= menu_line_count) return 0;
     layout = &menu_lines[line];
-    text = menu_text + layout->begin;
-    tab = memchr(text, '\t', layout->length);
-    if (!tab) return 0;
-    value_length = layout->length - (size_t)(tab + 1 - text);
-    right = layout->rect.right - 24;
+    if (!memchr(menu_text + layout->begin, '\t', layout->length)) return 0;
+    right = layout->rect.right - MENU_TEXT_MARGIN;
     *rect = (struct display_rect){
-        right - menu_text_width(tab + 1, value_length, 0),
+        right - menu_value(layout, &value, &length),
         layout->rect.top, right, layout->rect.top + MENU_ROW_HEIGHT};
     return 1;
 }
@@ -618,7 +702,7 @@ void compositor_init(int x, int y)
     cursor_active_us = 0;
     cursor_selected = NULL;
     cursor_owner = UINT64_MAX;
-    message[0] = menu_text[0] = 0;
+    message[0] = menu_text[0] = menu_footer[0] = 0;
     message_rect = menu_rect = hint_rect = (struct display_rect){0};
     hint_active = 0;
     hint_deadline = 0;
@@ -986,21 +1070,6 @@ static int menu_text_width(const char *text, size_t length, int bold)
     return width;
 }
 
-static const char *menu_footer_text(void)
-{
-    static const char main_footer[] = "\xe2\x9c\x95 Select   \xe2\x97\x8b Back   OPTIONS Close";
-    static const char addon_footer[] =
-        "\xe2\x9c\x95 Details   \xe2\x96\xa1 Update   \xe2\x96\xb3 All   R3 Remove   \xe2\x97\x8b Back";
-    static const char find_footer[] =
-        "\xe2\x9c\x95 Select   \xe2\x96\xa1 Sort   L2/R2 WoW version   \xe2\x97\x8b Back";
-    static const char zips_footer[] =
-        "\xe2\x9c\x95 Install   \xe2\x96\xa1 Look again   R3 Delete   L2/R2 WoW   \xe2\x97\x8b Back";
-    if (!menu_shows_addons()) return main_footer;
-    if (strstr(menu_text, "[Find]")) return find_footer;
-    if (strstr(menu_text, "[ZIP files]")) return zips_footer;
-    return addon_footer;
-}
-
 int compositor_menu_text_supported(const char *text)
 {
     const unsigned char *at = (const unsigned char *)(text ? text : "");
@@ -1008,7 +1077,8 @@ int compositor_menu_text_supported(const char *text)
     while (at < end)
     {
         uint32_t codepoint = menu_utf8(&at, end);
-        if (codepoint == '\n' || codepoint == '\r' || codepoint == '\t') continue;
+        if (codepoint == '\n' || codepoint == '\r' || codepoint == '\t' ||
+            codepoint == FOREVER_MENU_PAGE_MARK[0]) continue;
         const struct forever_raster_glyph *regular = menu_glyph(codepoint, 0);
         const struct forever_raster_glyph *bold = menu_glyph(codepoint, 1);
         if (!regular || regular->codepoint != codepoint ||
@@ -1019,9 +1089,8 @@ int compositor_menu_text_supported(const char *text)
 
 int compositor_menu_footer_fits(void)
 {
-    const char *footer = menu_footer_text();
-    return menu_text_width(footer, strlen(footer), 0) <=
-        MENU_PANEL_WIDTH - 2 * MENU_PANEL_PADDING;
+    return menu_text_width(menu_footer, strlen(menu_footer), 0) <=
+        menu_rect.right - menu_rect.left - 2 * MENU_PANEL_PADDING;
 }
 
 int compositor_menu_title_fits(void)
@@ -1029,7 +1098,7 @@ int compositor_menu_title_fits(void)
     const char *end = strchr(menu_text, '\n');
     size_t length = end ? (size_t)(end - menu_text) : strlen(menu_text);
     return menu_text_width(menu_text, length, 1) <=
-        MENU_PANEL_WIDTH - 2 * MENU_PANEL_PADDING;
+        menu_rect.right - menu_rect.left - 2 * MENU_PANEL_PADDING;
 }
 
 static size_t menu_wrap_length(const char *text, size_t length, int bold, int max_width)
@@ -1105,26 +1174,39 @@ static void draw_menu_text(const char *text, size_t length, int bold, int x, int
     }
 }
 
+static int menu_baseline(int top)
+{
+    return top + (MENU_ROW_HEIGHT - FOREVER_FONT_REGULAR_ASCENT -
+                  FOREVER_FONT_REGULAR_DESCENT) / 2 + FOREVER_FONT_REGULAR_ASCENT;
+}
+
+/* One row of text, with an ellipsis where it is cut. */
+static void draw_menu_cut(const char *text, size_t length, int left, int top, int room, uint32_t color,
+                          const struct display_rect *damage, uint32_t *image)
+{
+    size_t shown = length;
+    int width = menu_cut(text, &shown, room);
+    if (shown < length)
+        draw_menu_text(MENU_MORE, sizeof(MENU_MORE) - 1, 0,
+                       left + width - menu_text_width(MENU_MORE, sizeof(MENU_MORE) - 1, 0),
+                       menu_baseline(top), color, &menu_rect, damage, image);
+    draw_menu_text(text, shown, 0, left, menu_baseline(top), color, &menu_rect, damage, image);
+}
+
 static void draw_menu_wrapped_text(
-    const char *text, size_t length, const struct display_rect *line,
+    const char *text, size_t length, const struct menu_layout_line *line,
     uint32_t color, const struct display_rect *damage, uint32_t *image)
 {
-    unsigned row = 0;
-    int max_width = line->right - line->left - 48;
-    while (length)
+    int left = line->rect.left + MENU_TEXT_MARGIN, room = line->rect.right - MENU_TEXT_MARGIN - left;
+    for (unsigned row = 0; row < line->rows; row++)
     {
+        size_t part;
         while (length && *text == ' ') { text++; length--; }
-        if (!length) break;
-        size_t part = menu_wrap_length(text, length, 0, max_width);
-        if (!part) break;
-        int baseline = line->top + (int)row * MENU_ROW_HEIGHT +
-            (MENU_ROW_HEIGHT - FOREVER_FONT_REGULAR_ASCENT -
-             FOREVER_FONT_REGULAR_DESCENT) / 2 + FOREVER_FONT_REGULAR_ASCENT;
-        draw_menu_text(text, part, 0, line->left + 24, baseline, color,
-                       &menu_rect, damage, image);
+        /* The last row that there is takes the rest, cut. */
+        part = row + 1 == line->rows ? length : menu_wrap_length(text, length, 0, room);
+        draw_menu_cut(text, part, left, line->rect.top + (int)row * MENU_ROW_HEIGHT, room, color, damage, image);
         text += part;
         length -= part;
-        row++;
     }
 }
 
@@ -1132,19 +1214,11 @@ static void draw_menu_wrapped_text(
 static void draw_menu_name(const char *text, size_t length, const struct display_rect *line, int right,
                            uint32_t color, const struct display_rect *damage, uint32_t *image)
 {
-    static const char more[] = "\xe2\x80\xa6";
-    int left = line->left + 24, room = right - left;
-    int baseline = line->top + (MENU_ROW_HEIGHT - FOREVER_FONT_REGULAR_ASCENT -
-        FOREVER_FONT_REGULAR_DESCENT) / 2 + FOREVER_FONT_REGULAR_ASCENT;
-    if (menu_text_width(text, length, 0) > room)
-    {
-        room -= menu_text_width(more, sizeof(more) - 1, 0);
-        while (length && menu_text_width(text, length, 0) > room)
-            do length--; while (length && ((unsigned char)text[length] & 0xc0) == 0x80);
-        draw_menu_text(more, sizeof(more) - 1, 0, left + menu_text_width(text, length, 0), baseline,
-                       color, &menu_rect, damage, image);
-    }
-    draw_menu_text(text, length, 0, left, baseline, color, &menu_rect, damage, image);
+    int left = line->left + MENU_TEXT_MARGIN;
+    /* Text that is being typed keeps its end, where the caret is. */
+    while (length > 1 && text[length - 1] == '|' && menu_text_width(text, length, 0) > right - left)
+        do { text++; length--; } while (((unsigned char)*text & 0xc0) == 0x80);
+    draw_menu_cut(text, length, left, line->top, right - left, color, damage, image);
 }
 
 static int menu_line_contains(const struct menu_layout_line *line, const char *needle)
@@ -1159,8 +1233,7 @@ static int menu_line_contains(const struct menu_layout_line *line, const char *n
 
 static void draw_menu(const struct display_rect *damage, uint32_t *image)
 {
-    const char *footer = menu_footer_text();
-    size_t footer_length = strlen(footer);
+    size_t footer_length = strlen(menu_footer);
     struct display_rect panel = menu_rect;
     if (!menu_text[0] || !intersect(&panel, damage)) return;
 
@@ -1171,6 +1244,9 @@ static void draw_menu(const struct display_rect *damage, uint32_t *image)
                          y < menu_rect.top + 2 || y >= menu_rect.bottom - 2;
             image[(size_t)y * DISPLAY_WIDTH + x] = border ? MENU_BORDER : MENU_PANEL;
         }
+    panel = menu_spine;
+    if (intersect(&panel, damage))
+        for (int y = panel.top; y < panel.bottom; y++) image[(size_t)y * DISPLAY_WIDTH + panel.left] = MENU_BORDER;
     for (unsigned i = 0; i < menu_line_count; i++)
     {
         const struct menu_layout_line *line = &menu_lines[i];
@@ -1192,25 +1268,15 @@ static void draw_menu(const struct display_rect *damage, uint32_t *image)
             continue;
         }
         if (line->blank) continue;
-        const char *text = menu_text + line->begin;
-        size_t length = line->length, value_length = 0;
         const char *value = NULL;
-        while (length && (*text == ' ' || *text == '>' || (line->section && *text == '=')))
-        {
-            text++;
-            length--;
-        }
-        const char *tab = memchr(text, '\t', length);
-        if (tab)
-        {
-            value = tab + 1;
-            value_length = length - (size_t)(value - text);
-            length = (size_t)(tab - text);
-        }
+        size_t length, value_length = 0;
+        const char *text = menu_line_name(line, &length);
+        if (memchr(menu_text + line->begin, '\t', line->length)) menu_value(line, &value, &value_length);
         int bold = i == 0;
-        uint32_t color = menu_line_contains(line, "Coming soon") ||
-                         menu_line_contains(line, "CurseForge only") || line->section ?
-            MENU_MUTED : MENU_TEXT;
+        int muted = line->section || (line->page != 2 && menu_line_contains(line, "CurseForge only"));
+        /* On the right page: the addon's name, the names of its values, its text. */
+        uint32_t color = line->page == 2 && !menu_lines[i - 1].page ? MENU_ACCENT :
+            muted || (line->page == 2 && value) ? MENU_MUTED : MENU_TEXT;
         if (bold)
         {
             int baseline = line->rect.top +
@@ -1222,21 +1288,15 @@ static void draw_menu(const struct display_rect *damage, uint32_t *image)
                            &menu_rect, damage, image);
         }
         else if (!value)
-            draw_menu_wrapped_text(text, length, &line->rect, color, damage, image);
+            draw_menu_wrapped_text(text, length, line, color, damage, image);
         if (value)
         {
-            struct display_rect bounds = {.left = line->rect.right - 24, .top = line->rect.top};
+            struct display_rect bounds;
             compositor_menu_value_bounds((int)i, &bounds);
-            draw_menu_name(text, length, &line->rect, bounds.left - 24, color, damage, image);
-            int baseline = bounds.top +
-                (MENU_ROW_HEIGHT - FOREVER_FONT_REGULAR_ASCENT -
-                 FOREVER_FONT_REGULAR_DESCENT) / 2 + FOREVER_FONT_REGULAR_ASCENT;
-            uint32_t value_color = menu_line_contains(line, "Coming soon") ||
-                                   menu_line_contains(line, "CurseForge only") ?
-                MENU_MUTED : MENU_ACCENT;
-            if (line->section) value_color = MENU_MUTED;
-            draw_menu_text(value, value_length, 0, bounds.left, baseline,
-                           value_color, &menu_rect, damage, image);
+            draw_menu_name(text, length, &line->rect, bounds.left - MENU_TEXT_MARGIN, color, damage, image);
+            draw_menu_cut(value, line->length - (size_t)(value - (menu_text + line->begin)), bounds.left,
+                          bounds.top, bounds.right - bounds.left, muted ? MENU_MUTED : line->page == 2 ? MENU_TEXT :
+                          MENU_ACCENT, damage, image);
             /* The divider runs from the heading to its value. */
             int y = (bounds.top + bounds.bottom) / 2;
             if (line->section && y >= damage->top && y < damage->bottom)
@@ -1251,11 +1311,11 @@ static void draw_menu(const struct display_rect *damage, uint32_t *image)
         for (int x = menu_rect.left + MENU_PANEL_PADDING; x < menu_rect.right - MENU_PANEL_PADDING; x++)
             if (x >= damage->left && x < damage->right)
                 image[(size_t)footer_top * DISPLAY_WIDTH + x] = MENU_BORDER;
-    int footer_width = menu_text_width(footer, footer_length, 0);
+    int footer_width = menu_text_width(menu_footer, footer_length, 0);
     int footer_baseline = footer_top +
         (MENU_FOOTER_HEIGHT - FOREVER_FONT_REGULAR_ASCENT -
          FOREVER_FONT_REGULAR_DESCENT) / 2 + FOREVER_FONT_REGULAR_ASCENT;
-    draw_menu_text(footer, footer_length, 0,
+    draw_menu_text(menu_footer, footer_length, 0,
                    (menu_rect.left + menu_rect.right - footer_width) / 2,
                    footer_baseline, MENU_MUTED, &menu_rect, damage, image);
 }
