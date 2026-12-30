@@ -197,8 +197,16 @@ int exists(int directory, const char *name)
     return errno == ENOENT ? 0 : -errno;
 }
 
-// The eboot.bin that it is for, one line for each file, and the number of them
-// last: never half a plan.
+std::string last_line(std::size_t files, const std::string &lines)
+{
+    char text[64];
+    std::snprintf(text, sizeof(text), "end %zu %08x\n", files, static_cast<unsigned>(
+        mz_crc32(MZ_CRC32_INIT, reinterpret_cast<const unsigned char *>(lines.data()), lines.size())));
+    return text;
+}
+
+// The eboot.bin that it is for, one line for each file, and last the number of
+// them and the CRC of all lines before: never half a plan, nor a damaged one.
 int read_plan(int directory, File &from, std::vector<File> &files)
 {
     Fd file(openat(directory, AW_UPDATE_PLAN, O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
@@ -221,8 +229,11 @@ int read_plan(int directory, File &from, std::vector<File> &files)
         if (end == text.npos) return -EBADMSG;
         const std::string line = text.substr(at, end - at);
         unsigned long long size;
-        unsigned crc, count;
+        unsigned crc;
         int used = 0;
+        if (line.starts_with("end "))
+            return end + 1 == text.size() && !files.empty() && line + "\n" == last_line(files.size(), text.substr(0, at)) ?
+                       0 : -EBADMSG;
         at = end + 1;
         if (from.path.empty())
         {
@@ -233,8 +244,6 @@ int read_plan(int directory, File &from, std::vector<File> &files)
             from.crc = crc;
             continue;
         }
-        if (std::sscanf(line.c_str(), "end %u%n", &count, &used) == 1 && static_cast<std::size_t>(used) == line.size())
-            return at == text.size() && count && count == files.size() ? 0 : -EBADMSG;
         if (std::sscanf(line.c_str(), "%8x %20llu %n", &crc, &size, &used) != 2 || !used) return -EBADMSG;
         File entry;
         entry.path = line.substr(static_cast<std::size_t>(used));
@@ -471,7 +480,7 @@ int update_stage(const std::string &app, int archive, std::uint64_t size, const 
                 result = result ? 0 : -EIO;
             plan += plan_line(changed[i]) + " " + changed[i].path + "\n";
         }
-        plan += "end " + std::to_string(changed.size()) + "\n";
+        plan += last_line(changed.size(), plan);
         if (!result && !(result = sync_directory(staging.get())) && !(result = sync_directory(folder.get())) &&
             !(result = progress(total * 2, total * 2) ? 0 : -ECANCELED))
             result = write_file(staging.get(), AW_UPDATE_PLAN, plan);
@@ -510,10 +519,13 @@ int update_apply(const std::string &app, std::string &error)
         if (result > 0) result = 0;
     }
     if (result < 0 && result != -ENOENT && result != -EBADMSG) return fail(error, "reading eboot.bin", result);
-    /* Each file is still to come, or already there. */
+    /* Each file is still to come, or already there. Only what is whole is moved. */
+    std::vector<bool> whole(files.size());
     for (std::size_t i = 0; !result && i < files.size(); i++)
     {
-        if ((result = same_file(staging.get(), std::to_string(i), files[i], buffer)) == 0 && applying)
+        result = same_file(staging.get(), std::to_string(i), files[i], buffer);
+        whole[i] = result > 0;
+        if (result == 0 && applying)
             result = same_installed(folder.get(), files[i], buffer);
         if (result == 0) result = -EBADMSG;
         if (result < 0 && applying) return fail(error, "checking " + files[i].path, result);
@@ -533,8 +545,7 @@ int update_apply(const std::string &app, std::string &error)
     {
         std::string name;
         const auto staged = std::to_string(i);
-        if ((result = exists(staging.get(), staged.c_str())) < 0) return fail(error, "reading a prepared file", result);
-        if (!result) continue;
+        if (!whole[i]) continue;
         const Fd parent(open_parent(folder.get(), files[i].path, true, name));
         if (parent.get() < 0 || renameat(staging.get(), staged.c_str(), parent.get(), name.c_str()))
             return fail(error, "replacing " + files[i].path, errno);

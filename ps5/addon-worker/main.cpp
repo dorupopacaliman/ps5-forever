@@ -238,17 +238,19 @@ bool read_startup(Startup &startup)
            transfer(STDIN_FILENO, startup.data(), startup.size(), false, monotonic_ms() + kHandshakeMs);
 }
 
-// Every file system has this lock, and it ends with the process.
-int only_update()
+// Every file system has this lock, and it ends with the process. Not to get it,
+// for whatever reason, is no proof that nobody else is at work.
+bool only_update()
 {
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_port = htons(AW_UPDATE_PORT);
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     const int lock = socket(AF_INET, SOCK_STREAM, 0);
-    if (lock < 0 || bind(lock, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0)
-        return errno == EADDRINUSE ? -EBUSY : -errno;
-    return 0;
+    if (lock >= 0 && bind(lock, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0)
+        return true;
+    log_line("update lock errno=%d", errno);
+    return false;
 }
 
 bool is_update(const Startup &startup)
@@ -266,11 +268,11 @@ int run_update(const Startup &startup, const std::string &link, const std::strin
     int result = -EINVAL;
     std::uint64_t shown = ~0ull;
     std::memcpy(digest.data(), startup.data() + 24, digest.size());
-    const int busy = only_update();
-    const auto app = busy ? std::string() : update_find_app(link, mounted, error);
-    if (busy)
+    const bool only = only_update();
+    const auto app = only ? update_find_app(link, mounted, error) : std::string();
+    if (!only)
     {
-        result = busy;
+        result = -EBUSY;
         error = "another update is running";
     }
     else if (app.empty())

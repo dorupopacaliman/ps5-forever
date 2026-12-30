@@ -330,6 +330,22 @@ static void test_damaged()
     put(app + "/.forever-update/1", "damaged");
     assert(apply(error) == -EBADMSG && tree_of(app) == before()); // forgotten
     assert(!stage(zip, error));
+    /* One wrong character anywhere, also one that still reads as a plan. */
+    {
+        std::ifstream file(app + "/.forever-update/plan", std::ios::binary);
+        const std::string plan(std::istreambuf_iterator<char>(file), {});
+        for (std::size_t i = 0; i < plan.size(); i++)
+            for (const char wrong : {'0', '1', ' ', 'a'})
+            {
+                if (plan[i] == wrong) continue;
+                auto damaged = plan;
+                damaged[i] = wrong;
+                put(app + "/.forever-update/plan", damaged);
+                put(app + "/.forever-update/applying", "");
+                assert(apply(error) == -EBADMSG && begun() && without_staging() == before());
+            }
+        assert(!unlink((app + "/.forever-update/applying").c_str()));
+    }
     for (const char *plan : {"", "end 0\n", "end 1\n", "00000000 1 a\n", "00000000 1 ../a\nend 1\n", "00000000 1 a\nend 1\nx", "x",
                              "from 00000000 1\n", "from 00000000 1\nend 0\n", "from 00000000 1 a\n00000000 1 a\nend 1\n"})
     {
@@ -367,6 +383,9 @@ static void test_other_version()
         assert(!stage(zip, error));
         if (applying) put(app + "/.forever-update/applying", "");
         for (const auto &[path, text] : release()) put(app + "/" + path, text);
+        /* What was prepared got damaged: it must not replace what is right. */
+        if (applying)
+            for (int i = 0; i < 6; i += 2) put(app + "/.forever-update/" + std::to_string(i), "damaged");
         assert(!apply(error) && tree_of(app) == after());
     }
 }
