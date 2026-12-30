@@ -8,8 +8,11 @@ Battle.net launcher for World of Warcraft (Retail, Classic and Forever) with a b
 
 ### Forever Launcher 2.0.4
 
-**More room for your addons, and easier typing in Battle.net.**
+**The launcher updates itself, and there is more room for your addons.**
 
+- **Update from the menu:** when a newer version is out, the Forever menu shows
+  **Update to …**. It downloads the new version, restarts the launcher and keeps
+  your login, settings and addons. Install 2.0.4 itself by hand one last time.
 - **Addons page:** the list shows 13 addons at once instead of 6, with the
   details of the selected one beside it.
 - The Updates tab is gone: addons with an update are at the top of
@@ -19,9 +22,5 @@ Battle.net launcher for World of Warcraft (Retail, Classic and Forever) with a b
   The page waits and tries again.
 - **Battle.net:** press on a text box, such as the friend search or the login
   code, and the PS5 keyboard opens.
-- The Forever menu's title tells you when a newer version is on GitHub. It checks
-  at most once a day and installs nothing.
-
-Updating keeps your login, settings and addons.
 
 [Install guide and controls](https://github.com/dorupopacaliman/ps5-forever#readme)

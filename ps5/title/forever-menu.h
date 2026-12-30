@@ -18,6 +18,7 @@
 
 /* Text rows used by the compositor and mouse hit testing. */
 #define FOREVER_MENU_LINE_ADDONS 2
+#define FOREVER_MENU_LINE_UPDATE 3 /* a rule, unless there is a newer version */
 #define FOREVER_MENU_LINE_FRAME_GENERATION 4
 #define FOREVER_MENU_LINE_HDR 5
 #define FOREVER_MENU_LINE_HUD 6
@@ -46,6 +47,7 @@ enum forever_menu_page
 {
     FOREVER_MENU_CLOSED,
     FOREVER_MENU_MAIN,
+    FOREVER_MENU_CONFIRM_UPDATE,
     FOREVER_MENU_CONFIRM_RESET_SETTINGS,
     FOREVER_MENU_CONFIRM_REINSTALL,
     FOREVER_MENU_CONFIRM_UNINSTALL,
@@ -67,6 +69,7 @@ enum forever_menu_item
     FOREVER_MENU_VOICE,
     FOREVER_MENU_VOICE_LANGUAGE,
     FOREVER_MENU_ADDONS,
+    FOREVER_MENU_UPDATE,
     FOREVER_MENU_RESET_SETTINGS,
     FOREVER_MENU_REINSTALL,
     FOREVER_MENU_UNINSTALL,
@@ -106,6 +109,8 @@ enum forever_menu_command
     FOREVER_MENU_COMMAND_SET_VOICE_LANGUAGE,
     FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE,
     FOREVER_MENU_COMMAND_RESET_SETTINGS,
+    FOREVER_MENU_COMMAND_UPDATE,
+    FOREVER_MENU_COMMAND_UPDATE_CANCEL,
 };
 
 enum forever_frame_generation
@@ -241,6 +246,7 @@ struct forever_menu_state
     int confirmation_selected; /* zero is Cancel, deliberately the default */
     struct forever_menu_values values;
     int voice_downloading;
+    int updating; /* the progress page is that of an update, which Back cancels */
     unsigned addon_channel;
     struct forever_addon_install addon_channels[FOREVER_ADDON_CHANNELS];
     size_t addon_channel_count;
@@ -290,6 +296,8 @@ struct forever_menu_state
 #define FOREVER_MENU_VOICE_UPDATE_TEXT \
     "A more accurate speech model is available: turn Voice-to-Text Off, then On, to download it (574 MB)."
 
+/* A release with this number is newer than this launcher. */
+int forever_menu_newer(const char *version);
 void forever_menu_init(struct forever_menu_state *menu);
 void forever_menu_open(struct forever_menu_state *menu, const struct forever_menu_values *values);
 int forever_menu_is_open(const struct forever_menu_state *menu);

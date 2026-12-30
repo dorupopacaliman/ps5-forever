@@ -12,6 +12,7 @@
 
 static const enum forever_menu_item selectable[] = {
     FOREVER_MENU_ADDONS,
+    FOREVER_MENU_UPDATE,
     FOREVER_MENU_FRAME_GENERATION,
     FOREVER_MENU_HDR,
     FOREVER_MENU_HUD,
@@ -33,6 +34,7 @@ static const struct confirmation
     enum forever_menu_item item;
     enum forever_menu_command command;
 } confirmations[] = {
+    {FOREVER_MENU_CONFIRM_UPDATE, FOREVER_MENU_UPDATE, FOREVER_MENU_COMMAND_UPDATE},
     {FOREVER_MENU_CONFIRM_RESET_SETTINGS, FOREVER_MENU_RESET_SETTINGS, FOREVER_MENU_COMMAND_RESET_SETTINGS},
     {FOREVER_MENU_CONFIRM_REINSTALL, FOREVER_MENU_REINSTALL, FOREVER_MENU_COMMAND_REINSTALL},
     {FOREVER_MENU_CONFIRM_UNINSTALL, FOREVER_MENU_UNINSTALL, FOREVER_MENU_COMMAND_UNINSTALL},
@@ -77,6 +79,7 @@ void forever_menu_open(struct forever_menu_state *menu, const struct forever_men
     menu->confirmation_selected = 0;
     menu->addon_confirmation = FOREVER_MENU_COMMAND_NONE;
     menu->voice_downloading = 0;
+    menu->updating = 0;
     if (values) menu->values = *values;
     menu->status[0] = 0;
 }
@@ -177,7 +180,9 @@ void forever_menu_move(struct forever_menu_state *menu, int direction)
         if (selectable[i] == menu->selected)
         {
             size_t count = sizeof(selectable) / sizeof(selectable[0]);
-            menu->selected = selectable[(i + (direction > 0 ? 1 : count - 1)) % count];
+            do i = (i + (direction > 0 ? 1 : count - 1)) % count;
+            while (selectable[i] == FOREVER_MENU_UPDATE && !forever_menu_newer(menu->values.latest));
+            menu->selected = selectable[i];
             return;
         }
     menu->selected = selectable[0];
@@ -705,6 +710,7 @@ struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
         return addon_result(menu, FOREVER_MENU_COMMAND_ADDONS_OPEN, NULL);
     case FOREVER_MENU_CLOSE:
         return (struct forever_menu_result){.command = FOREVER_MENU_COMMAND_CLOSE};
+    case FOREVER_MENU_UPDATE:
     case FOREVER_MENU_RESET_SETTINGS:
     case FOREVER_MENU_REINSTALL:
     case FOREVER_MENU_UNINSTALL:
@@ -1157,6 +1163,8 @@ struct forever_menu_result forever_menu_back(struct forever_menu_state *menu)
     }
     if (menu->page == FOREVER_MENU_MAIN || menu->page == FOREVER_MENU_NOTICE)
         return (struct forever_menu_result){.command = FOREVER_MENU_COMMAND_CLOSE};
+    if (menu->page == FOREVER_MENU_PROGRESS && menu->updating)
+        return (struct forever_menu_result){.command = FOREVER_MENU_COMMAND_UPDATE_CANCEL};
     return none();
 }
 
@@ -1211,6 +1219,10 @@ struct forever_menu_result forever_menu_click_line(struct forever_menu_state *me
         case FOREVER_MENU_LINE_VOICE: menu->selected = FOREVER_MENU_VOICE; break;
         case FOREVER_MENU_LINE_VOICE_LANGUAGE: menu->selected = FOREVER_MENU_VOICE_LANGUAGE; break;
         case FOREVER_MENU_LINE_ADDONS: menu->selected = FOREVER_MENU_ADDONS; break;
+        case FOREVER_MENU_LINE_UPDATE:
+            if (!forever_menu_newer(menu->values.latest)) return none();
+            menu->selected = FOREVER_MENU_UPDATE;
+            break;
         case FOREVER_MENU_LINE_RESET_SETTINGS: menu->selected = FOREVER_MENU_RESET_SETTINGS; break;
         case FOREVER_MENU_LINE_REINSTALL: menu->selected = FOREVER_MENU_REINSTALL; break;
         case FOREVER_MENU_LINE_UNINSTALL: menu->selected = FOREVER_MENU_UNINSTALL; break;
@@ -1292,6 +1304,7 @@ void forever_menu_progress(struct forever_menu_state *menu, const char *text)
 void forever_menu_notice(struct forever_menu_state *menu, const char *text)
 {
     menu->page = FOREVER_MENU_NOTICE;
+    menu->updating = 0;
     copy_status(menu, text);
 }
 
@@ -1312,6 +1325,11 @@ static int newer_version(const char *left, const char *right)
         return 0;
     for (int i = 0; i < 3; i++) if (a[i] != b[i]) return a[i] > b[i];
     return 0;
+}
+
+int forever_menu_newer(const char *version)
+{
+    return newer_version(version, FOREVER_VERSION);
 }
 
 static const char *mark(int selected)
@@ -1527,12 +1545,15 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
     if (menu->page == FOREVER_MENU_CLOSED) return;
     if (menu->page == FOREVER_MENU_MAIN)
     {
-        int newer = newer_version(menu->values.latest, FOREVER_VERSION);
+        char update[96] = " ---------------------------------------------";
+        if (forever_menu_newer(menu->values.latest))
+            snprintf(update, sizeof(update), "%s Update to %s\tInstall",
+                     mark(menu->selected == FOREVER_MENU_UPDATE), menu->values.latest);
         snprintf(text, size,
-                 " Forever Launcher " FOREVER_VERSION "%s%s%s\n"
+                 " Forever Launcher " FOREVER_VERSION "\n"
                  " ---------------------------------------------\n"
                  "%s Addons\tManage\n"
-                 " ---------------------------------------------\n"
+                 "%s\n"
                  "%s Frame generation\t%s\n"
                  "%s HDR\t%s\n"
                  "%s Performance overlay\t%s\n"
@@ -1548,9 +1569,7 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
                  "%s Close\n"
                  "%s Exit Battle.net\n"
                  "\n%s",
-                 newer ? " \xe2\x80\x94 " : "", newer ? menu->values.latest : "",
-                 newer ? " is available" : "",
-                 mark(menu->selected == FOREVER_MENU_ADDONS),
+                 mark(menu->selected == FOREVER_MENU_ADDONS), update,
                  mark(menu->selected == FOREVER_MENU_FRAME_GENERATION),
                  frame_generation_name(menu->values.frame_generation),
                  mark(menu->selected == FOREVER_MENU_HDR), menu->values.hdr ? "On" : "Off",
@@ -1630,6 +1649,19 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
                  removing ? "Remove" : file ? "Delete" : "Install");
         return;
     }
+    if (menu->page == FOREVER_MENU_CONFIRM_UPDATE)
+    {
+        snprintf(text, size,
+                 " Update Forever Launcher to %s?\n"
+                 " ---------------------------------------------\n"
+                 " Downloads about 400 MB, closes Battle.net and restarts\n"
+                 " the launcher. Your login, settings, games and addons stay.\n"
+                 " Do not turn off the PS5 while it restarts.\n"
+                 "\n"
+                 "\n%s Cancel\n%s Update\n", menu->values.latest,
+                 mark(!menu->confirmation_selected), mark(menu->confirmation_selected));
+        return;
+    }
     if (menu->page == FOREVER_MENU_CONFIRM_RESET_SETTINGS)
     {
         snprintf(text, size,
@@ -1690,6 +1722,7 @@ const char *forever_menu_footer(const struct forever_menu_state *menu)
 {
     static const char key[] = "\xe2\x9c\x95 Wago key   L2/R2 WoW version   \xe2\x97\x8b Back";
     const struct forever_addon_row *row;
+    if (menu->page == FOREVER_MENU_PROGRESS && menu->updating) return "\xe2\x97\x8b Cancel";
     if (menu->page != FOREVER_MENU_ADDON_PAGE)
         return "\xe2\x9c\x95 Select   \xe2\x97\x8b Back   OPTIONS Close";
     row = selected_addon(menu);

@@ -45,4 +45,20 @@
 #define AW_USB_NAME_BYTES 255u
 #define AW_RELATIVE_ELF "addon-worker.elf"
 
+/* The same program with another startup frame, of the same size, replaces the
+ * launcher's own files and ends: no port, no staging root, no token. The frame
+ * is {u32 magic, u32 version, u32 command, u32 0, u64 size, sha256[32]}, the
+ * rest zero. It is answered on the same connection with replies as above:
+ * PROGRESS, then one COMPLETE whose path is the reason of a failure. An older or
+ * newer launcher may finish the update, so the frame and the files stay as is. */
+#define AW_UPDATE_MAGIC 0x31505546u /* "FUP1" little-endian */
+#define AW_UPDATE_VERSION 1u
+#define AW_UPDATE_STAGE 1u
+#define AW_UPDATE_APPLY 2u
+#define AW_UPDATE_ARCHIVE "/data/forever/update/PPSA99030.zip"
+#define AW_UPDATE_DIRECTORY ".forever-update" /* in the launcher's folder */
+#define AW_UPDATE_PLAN "plan"
+#define AW_UPDATE_APPLYING "applying"
+#define AW_TITLE_ID "PPSA99030"
+
 #endif

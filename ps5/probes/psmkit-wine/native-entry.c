@@ -435,6 +435,7 @@ static pthread_mutex_t forever_menu_lifetime_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t forever_menu_lifetime_changed = PTHREAD_COND_INITIALIZER;
 static int forever_menu_operation;
 static atomic_int forever_menu_relaunch_pending;
+static atomic_int forever_update_pending; /* the restart is to finish an update */
 static atomic_int forever_menu_exit_pending;
 #endif
 /* This start found no initialized Wine prefix in /data/forever: it runs
@@ -447,6 +448,8 @@ static int pw_forever_restart_broker(const char *);
 static void pw_forever_permission_stop(const char *, const char *);
 #if !PW_RUNTIME_HEADLESS
 static int pw_writebroker_remove_path(const char *path);
+struct forever_release;
+static int pw_update_run(uint32_t command, const struct forever_release *release, char *reason, size_t size);
 #endif
 
 #if !PW_RUNTIME_HEADLESS
@@ -1521,11 +1524,14 @@ void __attribute__((noreturn)) pw_native_exit(int status)
     }
     if (atomic_load(&forever_menu_relaunch_pending))
     {
-        io_log("forever: Battle.net reinstall restart; LoadExec path=/app0/eboot.bin");
+        int update = atomic_load(&forever_update_pending);
+        io_log("forever: %s restart; LoadExec path=/app0/eboot.bin", update ? "update" : "Battle.net reinstall");
         fflush(NULL);
         int result = sceSystemServiceLoadExec("/app0/eboot.bin", NULL);
-        io_log("forever: Battle.net reinstall LoadExec returned result=%d", result);
-        forever_say("Battle.net was removed, but Forever Launcher could not restart itself.\n"
+        io_log("forever: restart LoadExec returned result=%d", result);
+        forever_say(update ? "The update is ready, but Forever Launcher could not restart itself.\n"
+                             "Close Forever Launcher and start it again to finish the update." :
+                    "Battle.net was removed, but Forever Launcher could not restart itself.\n"
                     "Close Forever Launcher and start it again to reinstall Battle.net.");
         b1_wait();
     }
@@ -2200,39 +2206,53 @@ static void forever_title_voice_shutdown(void)
     pthread_mutex_unlock(&forever_voice_download.lifecycle);
 }
 
-/* One request at the start of the launcher, on a thread of its own. The menu
- * reads the answer from the file whenever it opens. */
-static struct
+/* A request that another thread may cancel. */
+struct forever_request
 {
     pthread_mutex_t lock;
-    pthread_t thread;
-    int started, canceled, request;
-} forever_update_worker_state = {.lock = PTHREAD_MUTEX_INITIALIZER, .request = -1};
+    int canceled, request;
+};
 
-static int forever_update_canceled(void *unused)
+static int forever_request_canceled(void *opaque)
 {
+    struct forever_request *state = opaque;
     int canceled;
-    (void)unused;
-    pthread_mutex_lock(&forever_update_worker_state.lock);
-    canceled = forever_update_worker_state.canceled;
-    pthread_mutex_unlock(&forever_update_worker_state.lock);
+    pthread_mutex_lock(&state->lock);
+    canceled = state->canceled;
+    pthread_mutex_unlock(&state->lock);
     return canceled;
 }
 
-static void forever_update_request(void *unused, int request)
+static void forever_request_active(void *opaque, int request)
 {
-    (void)unused;
-    pthread_mutex_lock(&forever_update_worker_state.lock);
-    forever_update_worker_state.request = request;
-    if (request >= 0 && forever_update_worker_state.canceled) sceHttp2AbortRequest(request);
-    pthread_mutex_unlock(&forever_update_worker_state.lock);
+    struct forever_request *state = opaque;
+    pthread_mutex_lock(&state->lock);
+    state->request = request;
+    if (request >= 0 && state->canceled) sceHttp2AbortRequest(request);
+    pthread_mutex_unlock(&state->lock);
 }
+
+static void forever_request_cancel(struct forever_request *state)
+{
+    pthread_mutex_lock(&state->lock);
+    state->canceled = 1;
+    if (state->request >= 0) sceHttp2AbortRequest(state->request);
+    pthread_mutex_unlock(&state->lock);
+}
+
+/* One request at the start of the launcher, on a thread of its own. The menu
+ * reads the answer from the file whenever it opens. */
+static struct forever_request forever_update_asking = {PTHREAD_MUTEX_INITIALIZER, 0, -1};
+static struct forever_request forever_update_installing = {PTHREAD_MUTEX_INITIALIZER, 0, -1};
+static pthread_t forever_update_thread;
+static int forever_update_started;
 
 static void *forever_update_worker(void *unused)
 {
     struct forever_download_info info = {0};
     struct forever_download download = {
-        .info = &info, .canceled = forever_update_canceled, .request = forever_update_request};
+        .info = &info, .canceled = forever_request_canceled, .request = forever_request_active,
+        .opaque = &forever_update_asking};
     const char *step = "creating state directory";
     struct forever_update update;
     int result = forever_mkdirs(FOREVER_STATE);
@@ -2246,20 +2266,26 @@ static void *forever_update_worker(void *unused)
 
 static void forever_update_start(void)
 {
-    if (!pthread_create(&forever_update_worker_state.thread, NULL, forever_update_worker, NULL))
-        forever_update_worker_state.started = 1;
+    /* Of an update that was interrupted; what it had prepared does not need them. */
+    unlink(AW_UPDATE_ARCHIVE);
+    unlink(AW_UPDATE_ARCHIVE ".part");
+    if (!pthread_create(&forever_update_thread, NULL, forever_update_worker, NULL))
+        forever_update_started = 1;
+}
+
+void forever_title_update_cancel(void)
+{
+    forever_request_cancel(&forever_update_installing);
 }
 
 static void forever_update_shutdown(void)
 {
-    if (!forever_update_worker_state.started) return;
-    pthread_mutex_lock(&forever_update_worker_state.lock);
-    forever_update_worker_state.canceled = 1;
-    if (forever_update_worker_state.request >= 0)
-        sceHttp2AbortRequest(forever_update_worker_state.request);
-    pthread_mutex_unlock(&forever_update_worker_state.lock);
-    pthread_join(forever_update_worker_state.thread, NULL);
-    forever_update_worker_state.started = 0;
+    /* Installing is a menu operation, which the desktop waits for. */
+    forever_title_update_cancel();
+    if (!forever_update_started) return;
+    forever_request_cancel(&forever_update_asking);
+    pthread_join(forever_update_thread, NULL);
+    forever_update_started = 0;
 }
 
 static int forever_title_voice_enable(void)
@@ -2691,6 +2717,98 @@ static void *pw_forever_menu_remove(void *argument)
     return NULL;
 }
 
+#define FOREVER_UPDATE_PLANNED "/app0/" AW_UPDATE_DIRECTORY "/" AW_UPDATE_PLAN
+#define FOREVER_UPDATE_BEGUN "/app0/" AW_UPDATE_DIRECTORY "/" AW_UPDATE_APPLYING
+
+static void forever_update_say(const char *what, uint64_t done, uint64_t total)
+{
+    static int shown = -1; /* only the one update thread */
+    char message[FOREVER_MENU_STATUS_BYTES];
+    int percent = total ? (int)(done * 100 / total) : 0;
+    if (percent == shown) return;
+    shown = percent;
+    snprintf(message, sizeof(message), "%s\xe2\x80\xa6 %d%%", what, percent);
+    title_desktop_menu_status(message, 0);
+}
+
+static void forever_update_downloading(void *unused, uint64_t total, uint64_t length)
+{
+    (void)unused;
+    forever_update_say("Downloading the update", total, length);
+}
+
+/* Downloads the newest release, has the helper put its files ready beside the
+ * installed ones, and restarts: pw_update_finish then replaces them, before
+ * anything of Wine is loaded. Until then nothing that is in use has changed. */
+static void *pw_forever_menu_update(void *unused)
+{
+    struct forever_https http = {-1, -1, -1, -1};
+    struct forever_release release = {0};
+    struct forever_download_info info = {0};
+    struct forever_download download = {
+        .info = &info, .canceled = forever_request_canceled, .request = forever_request_active,
+        .opaque = &forever_update_installing};
+    char url[sizeof(FOREVER_UPDATE_DOWNLOAD_URL FOREVER_UPDATE_ASSET) + sizeof(release.version) + 1];
+    char message[FOREVER_MENU_STATUS_BYTES], reason[128] = "";
+    const char *step = "creating the update folder";
+    uint64_t total, length;
+    int result = forever_mkdirs(FOREVER_ROOT "/update");
+    (void)unused;
+    if (!result) result = forever_https_open(&http, &step);
+    if (!result) result = forever_update_newest(http.tmpl, &download, &release, &step);
+    if (!result && (!release.size || !forever_menu_newer(release.version)))
+    {
+        step = release.size ? "there is no newer version" : "this release cannot be installed from here";
+        result = ENOENT;
+    }
+    if (!result)
+    {
+        snprintf(url, sizeof(url), FOREVER_UPDATE_DOWNLOAD_URL "%s/" FOREVER_UPDATE_ASSET, release.version);
+        download.url = url;
+        download.part = AW_UPDATE_ARCHIVE ".part";
+        download.destination = AW_UPDATE_ARCHIVE;
+        download.size = release.size;
+        download.sha256 = release.sha256;
+        download.resume = 1;
+        download.progress = forever_update_downloading;
+        result = forever_download_run(http.tmpl, &download, &step, &total, &length);
+    }
+    forever_https_close(&http);
+    if (!result)
+    {
+        step = "preparing the update";
+        result = pw_update_run(AW_UPDATE_STAGE, &release, reason, sizeof(reason));
+        /* The plan is what counts, also when its last answer was lost. */
+        if (!access(FOREVER_UPDATE_PLANNED, F_OK)) result = 0;
+    }
+    unlink(AW_UPDATE_ARCHIVE);
+    io_log("forever: update version=%s size=%llu result=%#x status=%d%s%s %s", release.version,
+           (unsigned long long)release.size, result, info.status, result ? " step=" : "",
+           result ? step : "", reason);
+    if (result)
+    {
+        if (forever_request_canceled(&forever_update_installing))
+            snprintf(message, sizeof(message), "Update canceled. Nothing was changed.");
+        else if (result == ENOSPC || result == -ENOSPC)
+            snprintf(message, sizeof(message), "Not enough free space for the update. Nothing was changed.");
+        else
+            snprintf(message, sizeof(message), "Could not update: %s (%#x). Nothing was changed.",
+                     reason[0] ? reason : step, result);
+        title_desktop_menu_status(message, 1);
+        forever_title_menu_finish_lifetime(FOREVER_MENU_IDLE);
+        return NULL;
+    }
+    snprintf(message, sizeof(message), "Restarting as version %s. Do not turn off the PS5...", release.version);
+    title_desktop_menu_status(message, 0);
+    result = pw_supervisor_quiesce_children();
+    if (result) pw_supervisor_end_children();
+    atomic_store(&forever_update_pending, 1);
+    atomic_store(&forever_menu_relaunch_pending, 1);
+    forever_title_menu_finish_lifetime(FOREVER_MENU_REINSTALL_READY);
+    wine_ps5_title_native_request_exit(0);
+    return NULL;
+}
+
 static void *pw_forever_menu_exit(void *argument)
 {
     int error;
@@ -2783,6 +2901,7 @@ int forever_title_menu_action(enum forever_menu_command command, int enabled)
         permission_message = forever_setting_permission_message(result);
         if (permission_message) forever_say(permission_message);
         return result;
+    case FOREVER_MENU_COMMAND_UPDATE:
     case FOREVER_MENU_COMMAND_REINSTALL:
     case FOREVER_MENU_COMMAND_UNINSTALL:
     case FOREVER_MENU_COMMAND_EXIT:
@@ -2793,7 +2912,14 @@ int forever_title_menu_action(enum forever_menu_command command, int enabled)
         if (!result) result = forever_title_menu_begin_lifetime();
         pthread_mutex_unlock(&forever_voice_download.lifecycle);
         if (result) return result;
+        if (command == FOREVER_MENU_COMMAND_UPDATE)
+        {
+            pthread_mutex_lock(&forever_update_installing.lock);
+            forever_update_installing.canceled = 0;
+            pthread_mutex_unlock(&forever_update_installing.lock);
+        }
         result = pthread_create(&thread, NULL,
+                                command == FOREVER_MENU_COMMAND_UPDATE ? pw_forever_menu_update :
                                 command == FOREVER_MENU_COMMAND_EXIT ?
                                     pw_forever_menu_exit : pw_forever_menu_remove,
                                 (void *)(uintptr_t)command);
@@ -3412,10 +3538,11 @@ static int pw_addon_worker_probe(void *opaque, int64_t deadline, int *error)
     return -1;
 }
 
-static int pw_addon_worker_send_elf(void *opaque, int64_t deadline, size_t *sent, int *error)
+/* Starts the helper with this startup frame; *connection stays open. */
+static int pw_addon_worker_send(unsigned char startup[AW_STARTUP_BYTES], int64_t deadline,
+                                int *connection, size_t *sent, int *error)
 {
-    unsigned char bytes[16384], startup[AW_STARTUP_BYTES] = {0};
-    struct pw_addon_worker_start_context *context = opaque;
+    unsigned char bytes[16384];
     struct stat status;
     uint64_t loader_extent = 0;
     int file = -1, socket_fd = -1, result = PW_WRITEBROKER_SEND_ERROR;
@@ -3470,24 +3597,132 @@ static int pw_addon_worker_send_elf(void *opaque, int64_t deadline, size_t *sent
         }
         *sent += (size_t)count;
     }
-    pw_addon_worker_put_u32(startup, AW_MAGIC);
-    pw_addon_worker_put_u32(startup + 4, AW_VERSION);
-    memcpy(startup + 8, context->token, AW_TOKEN_BYTES);
-    if (io_transfer(socket_fd, startup, sizeof(startup), 1, deadline))
+    if (io_transfer(socket_fd, startup, AW_STARTUP_BYTES, 1, deadline))
     {
         saved_errno = errno ? errno : EIO;
         goto done;
     }
-    pw_addon_worker_lease_fd = socket_fd;
+    *connection = socket_fd;
     socket_fd = -1;
     result = PW_WRITEBROKER_SEND_OK;
 done:
-    memset(startup, 0, sizeof(startup));
+    memset(startup, 0, AW_STARTUP_BYTES);
     if (file >= 0 && close(file) && !saved_errno) saved_errno = errno;
     if (socket_fd >= 0 && close(socket_fd) && !saved_errno) saved_errno = errno;
     if (saved_errno && result == PW_WRITEBROKER_SEND_OK) result = PW_WRITEBROKER_SEND_ERROR;
     *error = saved_errno;
     return result;
+}
+
+static int pw_addon_worker_send_elf(void *opaque, int64_t deadline, size_t *sent, int *error)
+{
+    struct pw_addon_worker_start_context *context = opaque;
+    unsigned char startup[AW_STARTUP_BYTES] = {0};
+    pw_addon_worker_put_u32(startup, AW_MAGIC);
+    pw_addon_worker_put_u32(startup + 4, AW_VERSION);
+    memcpy(startup + 8, context->token, AW_TOKEN_BYTES);
+    return pw_addon_worker_send(startup, deadline, &pw_addon_worker_lease_fd, sent, error);
+}
+
+/* The helper as an updater (AW_UPDATE_MAGIC): 0, or -errno and its reason.
+ * Canceling asks it to stop; its answer says whether it was in time. */
+static int pw_update_run(uint32_t command, const struct forever_release *release, char *reason, size_t size)
+{
+    enum { QUIET_MS = 180000 }; /* one file of the release, on a slow drive */
+    unsigned char startup[AW_STARTUP_BYTES], reply[AW_REPLY_BYTES];
+    int64_t quiet;
+    size_t sent;
+    int fd = -1, error = 0, result, asked = 0;
+    for (unsigned attempt = 0; ; attempt++)
+    {
+        memset(startup, 0, sizeof(startup));
+        pw_addon_worker_put_u32(startup, AW_UPDATE_MAGIC);
+        pw_addon_worker_put_u32(startup + 4, AW_UPDATE_VERSION);
+        pw_addon_worker_put_u32(startup + 8, command);
+        if (release)
+        {
+            pw_addon_worker_put_u32(startup + 16, (uint32_t)release->size);
+            pw_addon_worker_put_u32(startup + 20, (uint32_t)(release->size >> 32));
+            for (unsigned i = 0; i < 32; i++)
+            {
+                unsigned value = 0;
+                sscanf(release->sha256 + i * 2, "%2x", &value);
+                startup[24 + i] = (unsigned char)value;
+            }
+        }
+        result = pw_addon_worker_send(startup, io_now_ms() + PW_WRITEBROKER_ELFLDR_MS, &fd, &sent, &error);
+        if (result != PW_WRITEBROKER_SEND_ELFLDR_UNAVAILABLE || attempt == 9) break;
+        usleep(500000);
+    }
+    if (result != PW_WRITEBROKER_SEND_OK)
+    {
+        snprintf(reason, size, "%s", result == PW_WRITEBROKER_SEND_ELFLDR_UNAVAILABLE ?
+                 "the ELF loader does not answer" : "the update helper did not start");
+        return -(error ? error : EIO);
+    }
+    quiet = io_now_ms() + QUIET_MS;
+    for (;;)
+    {
+        struct pollfd wait = {.fd = fd, .events = POLLIN};
+        uint32_t phase, length;
+        if (release && !asked && forever_request_canceled(&forever_update_installing))
+        {
+            unsigned char stop = 0;
+            asked = 1;
+            pw_writebroker_transfer(fd, &stop, 1, 1, io_now_ms() + 1000);
+        }
+        result = poll(&wait, 1, 200);
+        if (!result || (result < 0 && errno == EINTR))
+        {
+            if (io_now_ms() < quiet) continue;
+            errno = ETIMEDOUT;
+            result = -1;
+        }
+        if (result < 0 ||
+            pw_writebroker_transfer(fd, reply, sizeof(reply), 0, io_now_ms() + 5000)) break;
+        phase = pw_addon_worker_get_u32(reply + 8);
+        length = pw_addon_worker_get_u32(reply + 96);
+        if (pw_addon_worker_get_u32(reply) != AW_MAGIC) { errno = EPROTO; break; }
+        if (phase == AW_PHASE_COMPLETE)
+        {
+            result = (int)pw_addon_worker_get_u32(reply + 12);
+            if (length >= size) length = (uint32_t)size - 1;
+            if (length && pw_writebroker_transfer(fd, reason, length, 0, io_now_ms() + 5000)) length = 0;
+            reason[length] = 0;
+            close(fd);
+            return result;
+        }
+        quiet = io_now_ms() + QUIET_MS;
+        forever_update_say("Preparing the update",
+            pw_addon_worker_get_u32(reply + 16) | (uint64_t)pw_addon_worker_get_u32(reply + 20) << 32,
+            pw_addon_worker_get_u32(reply + 24) | (uint64_t)pw_addon_worker_get_u32(reply + 28) << 32);
+    }
+    error = errno ? errno : EIO;
+    close(fd);
+    snprintf(reason, size, "the update helper stopped");
+    return -error;
+}
+
+/* The first thing a start does: the files of this launcher and of its Wine
+ * belong together, so an update that is ready is finished before any other is
+ * used. Zero without one, or when it could not begin and the installed version
+ * is whole; it is tried again at the next start. */
+static int pw_update_finish(void)
+{
+    char reason[128] = "";
+    int result;
+    if (access(FOREVER_UPDATE_PLANNED, F_OK)) return 0;
+    result = pw_update_run(AW_UPDATE_APPLY, NULL, reason, sizeof(reason));
+    io_log("forever: update finished result=%d %s", result, reason);
+    if (access(FOREVER_UPDATE_PLANNED, F_OK))
+    {
+        if (result && result != -EPIPE && result != -ETIMEDOUT) return 0; /* it was damaged, and is gone */
+        result = sceSystemServiceLoadExec("/app0/eboot.bin", NULL);
+        io_log("forever: update LoadExec returned result=%d", result);
+        sceSystemServiceLoadExec("exit", NULL);
+        for (;;) usleep(100000);
+    }
+    return access(FOREVER_UPDATE_BEGUN, F_OK) ? 0 : result ? result : -EIO;
 }
 
 static int pw_title_addon_worker_start(const char token[AW_TOKEN_BYTES])
@@ -3646,8 +3881,20 @@ int main(int argc, char **argv)
 #if !PW_RUNTIME_GPU
     (void)argc; (void)argv;
 #endif
+#if !PW_RUNTIME_GPU && !PW_RUNTIME_HEADLESS
+    int unfinished = pw_update_finish();
+#endif
     result = pw_supervisor_init();
     if (result) return 1;
+#if !PW_RUNTIME_GPU && !PW_RUNTIME_HEADLESS
+    if (unfinished)
+    {
+        forever_say("The update of Forever Launcher is not finished.\n"
+                    "Close Forever Launcher and start it again. If this stays, copy the newest\n"
+                    "PPSA99030 folder to the PS5 by hand. Your login and settings are kept.");
+        b1_wait();
+    }
+#endif
     native_runtime.spawn_process = pw_supervisor_spawn;
 #if !PW_RUNTIME_GPU
     native_runtime.game_launch = pw_game_launch;

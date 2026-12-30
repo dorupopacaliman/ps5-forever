@@ -23,6 +23,9 @@ def main():
     start = source.index('static struct\n{\n    pthread_mutex_t lock, lifecycle;')
     end = source.index('.request = -1, .progress = -1};', start)
     types += source[start:end + len('.request = -1, .progress = -1};')] + '\n'
+    types += module.definition(source_path, 'forever_request', structure=True) + '\n'
+    start = source.index('static struct forever_request forever_update_installing')
+    types += source[start:source.index('\n', start) + 1]
     args.output.parent.mkdir(parents=True, exist_ok=True)
     (args.output.parent / 'forever-exit-types.inc').write_text(types)
     functions = '\n\n'.join(module.definition(source_path, name) for name in (

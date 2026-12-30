@@ -549,7 +549,7 @@ static void test_menu_overlay(void)
             if (pixel != MENU_PANEL && pixel != MENU_BORDER) title_pixels++;
             if (pixel != MENU_PANEL && pixel != MENU_TEXT && pixel != MENU_BORDER) antialiased++;
         }
-    check(compositor_menu_title_fits() && strstr(text, "99.99.99 is available"),
+    check(compositor_menu_title_fits() && strstr(text, "Update to 99.99.99"),
           "the title has room for a new version");
     check(title_pixels > 100, "pre-rasterized title text is drawn inside the panel");
     check(antialiased > 20, "glyph coverage is alpha blended");

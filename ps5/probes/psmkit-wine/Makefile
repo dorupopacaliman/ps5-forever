@@ -69,6 +69,7 @@ $(WRITEBROKER_ELF): $(WRITEBROKER_DIR)/writebroker.c $(WRITEBROKER_DIR)/Makefile
 
 $(ADDON_WORKER_ELF): $(ADDON_WORKER_DIR)/main.cpp $(ADDON_WORKER_DIR)/addon-worker.cpp \
 		$(ADDON_WORKER_DIR)/addon-worker.hpp $(ADDON_WORKER_DIR)/protocol.h \
+		$(ADDON_WORKER_DIR)/update.cpp $(ADDON_WORKER_DIR)/update.hpp \
 		sha256.h $(ADDON_WORKER_DIR)/verify-sources.py \
 		$(ADDON_WORKER_DIR)/Makefile $(wildcard $(ADDON_WORKER_DIR)/third_party/miniz/*)
 	$(MAKE) -C "$(ADDON_WORKER_DIR)" all
@@ -121,7 +122,7 @@ test: $(HOST_OUT)/test-protocol $(HOST_OUT)/test-supervisor-admission $(HOST_OUT
 		$(HOST_OUT)/test-writebroker-autostart $(HOST_OUT)/test-writebroker-space $(HOST_OUT)/test-title-log \
 		$(HOST_OUT)/test-forever-setup $(HOST_OUT)/test-forever-menu $(HOST_OUT)/test-forever-exit \
 		$(HOST_OUT)/test-addonforge-client $(HOST_OUT)/test-addonforge-session $(HOST_OUT)/test-addonforge-security $(HOST_OUT)/test-addon-trash-native \
-		$(HOST_OUT)/test-addon-native-worker $(HOST_OUT)/addon-worker-host $(HOST_OUT)/test-addon-worker-elf \
+		$(HOST_OUT)/test-addon-native-worker $(HOST_OUT)/test-addon-update $(HOST_OUT)/test-update-run $(HOST_OUT)/addon-worker-host $(HOST_OUT)/test-addon-worker-elf \
 		$(HOST_OUT)/test-addon-worker-request $(HOST_OUT)/test-registry-save \
 		$(HOST_OUT)/test-forever-menu-diag \
 		$(HOST_OUT)/test-title-icon $(HOST_OUT)/test-desktop-surface \
@@ -172,6 +173,8 @@ test: $(HOST_OUT)/test-protocol $(HOST_OUT)/test-supervisor-admission $(HOST_OUT
 	$(HOST_OUT)/test-addonforge-security
 	$(HOST_OUT)/test-addon-trash-native
 	$(HOST_OUT)/test-addon-native-worker
+	$(HOST_OUT)/test-addon-update
+	python3 test-addon-update.py "$(HOST_OUT)/test-update-run" "$(HOST_OUT)/addon-worker-host"
 	python3 test-addon-native-worker-protocol.py "$(HOST_OUT)/addon-worker-host"
 	$(HOST_OUT)/test-addon-worker-elf
 	$(HOST_OUT)/test-addon-worker-request
@@ -396,12 +399,23 @@ $(HOST_OUT)/test-addon-native-worker: test-addon-native-worker.cpp \
 		test-addon-native-worker.cpp $(ADDON_WORKER_DIR)/addon-worker.cpp \
 		$(ADDON_WORKER_HOST_OBJECTS) -o $@
 
+$(HOST_OUT)/test-addon-update: test-addon-update.cpp $(ADDON_WORKER_DIR)/update.cpp \
+		$(ADDON_WORKER_DIR)/update.hpp $(ADDON_WORKER_DIR)/addon-worker.hpp \
+		$(ADDON_WORKER_DIR)/protocol.h sha256.h $(ADDON_WORKER_HOST_OBJECTS)
+	mkdir -p $(HOST_OUT)
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror $< $(ADDON_WORKER_HOST_OBJECTS) -o $@
+
+$(HOST_OUT)/test-update-run: test-update-run.c build-update-run-test.py build-desktop-surface-test.py \
+		native-entry.c $(ADDON_WORKER_DIR)/protocol.h
+	python3 build-update-run-test.py --output "$@" --cc "$(HOST_CC)"
+
 $(HOST_OUT)/addon-worker-host: $(ADDON_WORKER_DIR)/main.cpp \
+		$(ADDON_WORKER_DIR)/update.cpp $(ADDON_WORKER_DIR)/update.hpp \
 		$(ADDON_WORKER_DIR)/addon-worker.cpp $(ADDON_WORKER_DIR)/addon-worker.hpp \
 		$(ADDON_WORKER_DIR)/protocol.h sha256.h $(ADDON_WORKER_HOST_OBJECTS)
 	mkdir -p $(HOST_OUT)
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread \
-		$(ADDON_WORKER_DIR)/main.cpp $(ADDON_WORKER_DIR)/addon-worker.cpp \
+		$(ADDON_WORKER_DIR)/main.cpp $(ADDON_WORKER_DIR)/addon-worker.cpp $(ADDON_WORKER_DIR)/update.cpp \
 		$(ADDON_WORKER_HOST_OBJECTS) -o $@
 
 $(HOST_OUT)/test-title-icon: test-title-icon.c title-icon.h forever-setup.h $(PREFIX_INIT_HEADER) sha256.h third_party/stb/stb_image.h

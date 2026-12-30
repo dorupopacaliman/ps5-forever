@@ -86,6 +86,7 @@ void pw_elf_sha256(const void *, size_t, uint8_t[32]);
 #endif
 int forever_title_menu_action(enum forever_menu_command, int);
 void forever_title_voice_cancel(void);
+void forever_title_update_cancel(void);
 void io_log(const char *, ...) __attribute__((format(printf, 1, 2)));
 #endif
 
@@ -1203,11 +1204,19 @@ static void apply_menu_result(struct forever_menu_result result)
         render_menu();
         return;
     }
-    if (result.command == FOREVER_MENU_COMMAND_REINSTALL ||
+    if (result.command == FOREVER_MENU_COMMAND_UPDATE_CANCEL)
+    {
+        forever_title_update_cancel();
+        return;
+    }
+    if (result.command == FOREVER_MENU_COMMAND_UPDATE ||
+        result.command == FOREVER_MENU_COMMAND_REINSTALL ||
         result.command == FOREVER_MENU_COMMAND_UNINSTALL ||
         result.command == FOREVER_MENU_COMMAND_EXIT)
     {
-        forever_menu_progress(&menu, result.command == FOREVER_MENU_COMMAND_REINSTALL ?
+        menu.updating = result.command == FOREVER_MENU_COMMAND_UPDATE;
+        forever_menu_progress(&menu, menu.updating ? "Asking GitHub for the newest version..." :
+                              result.command == FOREVER_MENU_COMMAND_REINSTALL ?
                               "Stopping Battle.net before reinstalling..." :
                               result.command == FOREVER_MENU_COMMAND_UNINSTALL ?
                               "Stopping Battle.net before removing it..." : "Closing Battle.net...");
@@ -1221,6 +1230,8 @@ static void apply_menu_result(struct forever_menu_result result)
         if (error == -EBUSY && result.command == FOREVER_MENU_COMMAND_EXIT)
             snprintf(status, sizeof(status),
                      "Another operation is still running. Wait for it to finish before exiting.");
+        else if (error == -EBUSY)
+            snprintf(status, sizeof(status), "Another operation is still running. Wait for it to finish.");
         else
             snprintf(status, sizeof(status), "Could not start the operation (error %d).", -error);
         forever_menu_notice(&menu, status);

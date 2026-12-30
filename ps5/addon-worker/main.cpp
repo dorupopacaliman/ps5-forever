@@ -2,6 +2,7 @@
 // Copyright (C) 2026 bizkut
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "addon-worker.hpp"
+#include "update.hpp"
 #include <algorithm>
 
 #include <array>
@@ -226,21 +227,70 @@ bool valid_token()
     { return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f'); });
 }
 
-bool read_startup_token()
+using Startup = std::array<unsigned char, AW_STARTUP_BYTES>;
+
+bool read_startup(Startup &startup)
 {
-#ifdef FOREVER_ADDON_WORKER_CONSOLE
     // elfldr duplicates its accepted socket onto stdin after consuming the ELF.
     // The sender places this frame at the loader's exact section-derived extent.
     const int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
-    if (flags < 0 || fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK) != 0)
-        return false;
-    std::array<unsigned char, AW_STARTUP_BYTES> startup{};
-    if (!transfer(STDIN_FILENO, startup.data(), startup.size(), false,
-                  monotonic_ms() + kHandshakeMs) ||
-        get_u32(startup.data()) != kMagic || get_u32(startup.data() + 4) != kVersion)
+    return flags >= 0 && fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK) == 0 &&
+           transfer(STDIN_FILENO, startup.data(), startup.size(), false, monotonic_ms() + kHandshakeMs);
+}
+
+bool is_update(const Startup &startup)
+{
+    return get_u32(startup.data()) == AW_UPDATE_MAGIC && get_u32(startup.data() + 4) == AW_UPDATE_VERSION;
+}
+
+int run_update(const Startup &startup, const std::string &link, const std::string &mounted,
+               const std::string &archive_path)
+{
+    const auto command = get_u32(startup.data() + 8);
+    const auto size = get_u64(startup.data() + 16);
+    Digest digest{};
+    std::string error;
+    int result = -EINVAL;
+    std::uint64_t shown = ~0ull;
+    std::memcpy(digest.data(), startup.data() + 24, digest.size());
+    const auto app = update_find_app(link, mounted, error);
+    if (app.empty())
+        result = -ENXIO;
+    else if (command == AW_UPDATE_APPLY)
+        result = update_apply(app, error);
+    else if (command == AW_UPDATE_STAGE)
+    {
+        const int archive = open(archive_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        result = archive < 0 ? -errno : update_stage(app, archive, size, digest,
+            [&](std::uint64_t done, std::uint64_t total)
+            {
+                const auto percent = total ? done * 100 / total : 0;
+                // Also while nothing changes: the title may have gone.
+                pollfd title{STDIN_FILENO, POLLIN, 0};
+                if (poll(&title, 1, 0) > 0)
+                    return false;
+                if (percent == shown)
+                    return true;
+                shown = percent;
+                return send_reply(STDIN_FILENO, Phase::progress, 0, done, total);
+            }, error);
+        if (archive >= 0)
+            close(archive);
+    }
+    log_line("update command=%u result=%d%s%s app=%s", command, result, error.empty() ? "" : " ",
+             error.c_str(), app.c_str());
+    send_reply(STDIN_FILENO, Phase::complete, result, 0, 0, nullptr, nullptr, error);
+    return result ? 1 : 0;
+}
+
+bool read_token(const Startup &startup)
+{
+#ifdef FOREVER_ADDON_WORKER_CONSOLE
+    if (get_u32(startup.data()) != kMagic || get_u32(startup.data() + 4) != kVersion)
         return false;
     std::memcpy(token.data(), startup.data() + 8, token.size());
 #else
+    static_cast<void>(startup);
     const char *configured = std::getenv("FOREVER_ADDON_WORKER_TOKEN");
     if (!configured || std::strlen(configured) != token.size())
         return false;
@@ -839,7 +889,20 @@ int main()
         configured && configured[0] == '/')
         usb_root_path = configured;
 #endif
-    if (!read_startup_token() || !make_root())
+    Startup startup{};
+#ifdef FOREVER_ADDON_WORKER_CONSOLE
+    if (read_startup(startup) && is_update(startup))
+        return run_update(startup, "/user/app/" AW_TITLE_ID "/mount.lnk", "/system_ex/app/" AW_TITLE_ID,
+                          AW_UPDATE_ARCHIVE);
+#else
+    if (const char *test = std::getenv("FOREVER_ADDON_WORKER_UPDATE"))
+    {
+        const std::string folder = test;
+        return read_startup(startup) && is_update(startup) ?
+            run_update(startup, folder + "/mount.lnk", folder + "/mounted", folder + "/archive.zip") : 1;
+    }
+#endif
+    if (!read_token(startup) || !make_root())
     {
         log_line("startup refused: authenticated configuration or staging root unavailable");
         return 1;

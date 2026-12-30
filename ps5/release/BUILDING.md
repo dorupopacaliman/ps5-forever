@@ -915,6 +915,31 @@ Classic Era failure is not established.
   removing the root `.complete` marker, so an interrupted removal cannot restore
   a partially deleted addon.
 
+## The launcher's own update
+
+`forever-update.h` asks GitHub's `releases/latest` for the version, at most once a
+day, and again for the size and SHA-256 of `PPSA99030.zip` when the user chooses
+**Update**. So a release needs exactly one asset with that name, a tag that is
+the number in `param.json` (`2.0.5`), and has to be marked as the latest.
+
+`addon-worker.elf` does the rest with another startup frame (`AW_UPDATE_MAGIC` in
+`ps5/addon-worker/protocol.h`), because the title cannot write its own folder:
+
+1. **Stage**, while Battle.net runs: it finds the real folder in ShadowMountPlus's
+   `mount.lnk`, checks the ZIP file, and puts the files that differ in
+   `PPSA99030/.forever-update` with a plan. A release with another
+   `sce_module/` is refused: the system loads that before the launcher runs.
+2. The launcher ends Wine and restarts.
+3. **Apply**, the first thing `eboot.bin` does (`pw_update_finish`): it replaces the
+   files by renaming, `eboot.bin` last, and restarts again.
+
+A power cut before the plan leaves the old version. After it, the next start
+finishes the update; `test-addon-update` stops it at every change to the disk.
+Files that are no longer in a release stay. An older launcher finishes the update
+to a newer one, so the frame and the staging format cannot change. There is no
+way back from a release whose `eboot.bin` does not start: that needs a copy by
+hand.
+
 ## Pinned inputs and limits
 
 `Dockerfile` pins the Ubuntu 24.04 image by digest and Ubuntu apt packages

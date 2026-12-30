@@ -1,4 +1,4 @@
-/* Shared native HTTPS streaming path for Battle.net and the voice model.
+/* Shared native HTTPS streaming path for Battle.net, the voice model and releases.
  * Each redirect is a fresh GET: sceHttp2 auto-redirect can lose the final body. */
 #ifndef FOREVER_DOWNLOAD_H
 #define FOREVER_DOWNLOAD_H
@@ -81,10 +81,11 @@ struct forever_download_info
 struct forever_download
 {
     const char *url, *part, *destination;
+    void *memory; /* `cap` bytes that take a small answer instead of the files */
     uint64_t size, cap; /* size zero accepts the server's length (installer only) */
     const char *sha256; /* 64 lowercase hex digits, or NULL for the MZ installer */
     int mz;
-    int resume; /* exact-size, hashed voice model only; never the installer */
+    int resume; /* only with an exact size and a hash; never the installer or `memory` */
     struct forever_download_info *info;
     int (*canceled)(void *);
     void (*request)(void *, int); /* -1 unregisters before deleting the request */
@@ -407,10 +408,10 @@ static inline int forever_download_run(int tmpl, const struct forever_download *
         if ((*length && *length > cap - offset) ||
             (download->size && *length && *length != download->size - offset))
         { result = EINVAL; goto done; }
-        if (fd < 0)
+        if (fd < 0 && !download->memory)
         {
             *step = "opening temporary download";
-            fd = open(download->part, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+            fd = open(download->part, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0666);
             if (fd < 0) { result = errno; goto done; }
         }
         if (download->progress) download->progress(download->opaque, *total, download->size ? download->size : *length);
@@ -444,7 +445,8 @@ static inline int forever_download_run(int tmpl, const struct forever_download *
             { result = EFBIG; goto done; }
             for (size_t i = 0; *total + i < 2 && i < count; i++) first[*total + i] = buffer[i];
             *step = "writing download";
-            while (written_bytes < count)
+            if (download->memory) memcpy((char *)download->memory + *total, buffer, count);
+            else while (written_bytes < count)
             {
                 ssize_t written = write(fd, buffer + written_bytes, count - written_bytes);
                 if (written < 0 && errno == EINTR) continue;
@@ -472,8 +474,9 @@ retry:
     *step = "installer MZ signature mismatch";
     if (download->mz && (*total < 2 || first[0] != 'M' || first[1] != 'Z'))
     { result = EINVAL; goto done; }
-    *step = "voice model SHA-256 mismatch";
+    *step = "SHA-256 mismatch";
     if (download->sha256 && (result = forever_download_digest(&hash, download->sha256))) goto done;
+    if (download->memory) { result = 0; goto done; }
     *step = "syncing download";
     if (fsync(fd)) { result = errno; goto done; }
     *step = "closing download";
@@ -488,7 +491,7 @@ done:
     if (fd >= 0) close(fd);
     if (download->request && req >= 0) download->request(download->opaque, -1);
     if (req >= 0) sceHttp2DeleteRequest(req);
-    if (result) unlink(download->part);
+    if (result && !download->memory) unlink(download->part);
 #undef FOREVER_DOWNLOAD_CANCEL
 #undef FOREVER_DOWNLOAD_CALL
     return result;

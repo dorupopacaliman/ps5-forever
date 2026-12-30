@@ -99,11 +99,13 @@ or comma-separated; `#` starts a comment).
 
 Open it over Battle.net with **Options** or **F12**. Its title shows the
 launcher's version; the PS5's own Information screen can keep showing the first
-one you installed. When a newer release is on GitHub, the title says so. The
-launcher asks GitHub for this at most once a day, when it starts, and never
-installs anything by itself. From the menu you can:
+one you installed. The launcher asks GitHub for a newer release at most once a
+day, when it starts, and never installs anything by itself. From the menu you
+can:
 
 - manage **Addons** (below);
+- **update the launcher**, when there is a newer release (see
+  [Updating](#your-data-updates-and-uninstalling));
 - turn **frame generation**, **HDR** and the **performance overlay** on or off;
 - turn **Invert mouse scroll** on or off (USB mouse wheel; on by default);
 - leave **Touchpad mouse in WoW** on for mouse gestures and clicks. Turn it off
@@ -222,9 +224,14 @@ Battle.net opens instead.
 Everything that is yours (Battle.net, WoW, settings, `Lossless.dll`, shader
 cache) lives in **`/data/forever`**. The app folder holds only the app.
 
-- **Update:** close the app and replace only the `PPSA99030` app folder.
-  Don't delete `/data/forever`. The first start after an update checks the
-  Windows files once, which takes 15–20 seconds.
+- **Update:** from 2.0.4 on, choose **Update to …** in the Forever menu. It
+  downloads about 400 MB, checks it, closes Battle.net and restarts the
+  launcher. If the PS5 turns off meanwhile, start the launcher again: it
+  finishes the update or stays on the old version.
+- **Update by hand:** close the app and replace only the `PPSA99030` app folder.
+  Don't delete `/data/forever`. Do this too if a new version doesn't start.
+- The first start after an update checks the Windows files once, which takes
+  15–20 seconds.
 - **Uninstall:** delete the app, then `/data/forever` to remove Battle.net,
   WoW and settings.
 

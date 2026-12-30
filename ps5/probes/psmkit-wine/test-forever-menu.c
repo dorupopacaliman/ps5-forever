@@ -332,7 +332,7 @@ static void test_voice_download(void)
 
     download = download_case("abd");
     assert(download_run(&download, &step) == EINVAL);
-    assert(!strcmp(step, "voice model SHA-256 mismatch") && text_is("download/model", "old"));
+    assert(!strcmp(step, "SHA-256 mismatch") && text_is("download/model", "old"));
     assert(!download_syncs && !download_renames);
 
     download = download_case("abc");
@@ -2052,9 +2052,10 @@ static void test_update_check(void)
         "{\"a\":{\"tag_name\":\"9.9\"}}", "[{\"tag_name\":\"9.9\"}]", "{\"a\":\"tag_name\"}", "{\"tag_name\":\"9.9\"]", "{\"tag_name\":\"9.9\"}x", "{\"tag_name\":\"1.11111111111111111111111\"}"};
     const long long day = FOREVER_UPDATE_SECONDS, start = 1798000000;
     struct forever_update update;
-    char path[1024], version[24];
+    struct forever_release release;
+    char path[1024];
     int asked;
-    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) assert(forever_update_parse(bad[i], version));
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) assert(forever_update_parse(bad[i], &release));
     make_path(path, sizeof(path), "state/latest-release.txt");
     forever_update_load(path, &update);
     assert(!update.asked && !update.latest[0]);
@@ -2079,6 +2080,61 @@ static void test_update_check(void)
     assert(!update.latest[0]);
 }
 
+/* What is installed: the one PPSA99030.zip among the release's own files. */
+static void test_update_release(void)
+{
+#define DIGEST "85141e0d2f3b7fbff23a509a13bb0ca677962f563bf6550cf5a22e392b440fcf"
+#define ASSET(name, size, digest) "{\"url\":\"x\",\"name\":\"" name "\",\"label\":null,\"uploader\":{\"name\":\"PPSA99030.zip\",\"size\":1}," \
+    "\"size\": " size ",\"digest\":" digest "}"
+#define RELEASE(assets) "{\"name\":\"PPSA99030.zip\",\"size\":7,\"tag_name\":\"2.0.5\",\"assets\": [" assets "],\"body\":\"a \\\" }\"}"
+    static const struct { const char *json; uint64_t size; } cases[] = {
+        {RELEASE(ASSET("PPSA99030.zip.sha256", "80", "\"sha256:" DIGEST "\"") "," ASSET("PPSA99030.zip", "390846462", "\"sha256:" DIGEST "\"")), 390846462},
+        {RELEASE(ASSET("PPSA99030.zip", "5", "\"sha256:" DIGEST "\"")), 5},
+        {RELEASE(""), 0},
+        {RELEASE(ASSET("other.zip", "5", "\"sha256:" DIGEST "\"")), 0},
+        {RELEASE(ASSET("PPSA99030.zip", "5", "null")), 0},
+        {RELEASE(ASSET("PPSA99030.zip", "5", "\"sha512:" DIGEST "\"")), 0},
+        {RELEASE(ASSET("PPSA99030.zip", "5", "\"sha256:" DIGEST "0\"")), 0},
+        {RELEASE(ASSET("PPSA99030.zip", "-5", "\"sha256:" DIGEST "\"")), 0},
+        {RELEASE(ASSET("PPSA99030.zip", "99999999999999999999999", "\"sha256:" DIGEST "\"")), 0},
+        {RELEASE(ASSET("PPSA99030.zip", "2147483649", "\"sha256:" DIGEST "\"")), 0},
+        {RELEASE(ASSET("PPSA99030.zip", "5", "\"sha256:" DIGEST "\"") "," ASSET("PPSA99030.zip", "6", "\"sha256:" DIGEST "\"")), 0},
+        {"{\"tag_name\":\"2.0.5\",\"other\":[" ASSET("PPSA99030.zip", "5", "\"sha256:" DIGEST "\"") "]}", 0},
+        {"{\"tag_name\":\"2.0.5\"}", 0}};
+    struct forever_release release;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+    {
+        assert(!forever_update_parse(cases[i].json, &release));
+        assert(!strcmp(release.version, "2.0.5") && release.size == cases[i].size);
+        if (release.size) assert(!strcmp(release.sha256, DIGEST));
+        /* Cut off anywhere it is no answer. */
+        char cut[2048];
+        for (size_t length = 0; length < strlen(cases[i].json); length++)
+        {
+            snprintf(cut, sizeof(cut), "%.*s", (int)length, cases[i].json);
+            assert(forever_update_parse(cut, &release));
+        }
+    }
+    /* Into memory: exactly as many bytes as there may be, and no file. */
+    char memory[4] = "???";
+    const char *step;
+    struct forever_download download = download_case("abc");
+    download.size = 0;
+    download.sha256 = NULL;
+    download.memory = memory;
+    download.cap = 3;
+    assert(!download_run(&download, &step) && !memcmp(memory, "abc", 4) && download_total == 3);
+    assert(text_is("download/model", "old") && !download_syncs && !download_renames);
+    download = download_case("abcd");
+    download.size = 0;
+    download.sha256 = NULL;
+    download.memory = memcpy(memory, "???", 4);
+    download.cap = 3;
+    download_http.length = 4;
+    assert(download_run(&download, &step) && !strcmp(memory, "???"));
+    download_http.length_type = 1;
+}
+
 static void test_new_version(void)
 {
     /* This test is built as 12.34.56. */
@@ -2095,9 +2151,44 @@ static void test_new_version(void)
         forever_menu_init(&menu);
         forever_menu_open(&menu, &values);
         forever_menu_render(&menu, text, sizeof(text));
-        assert(!strncmp(text, " Forever Launcher 12.34.56", 26));
-        assert(!strstr(text, " is available\n") == !cases[i].shown);
+        assert(!strncmp(text, " Forever Launcher 12.34.56\n", 27));
+        assert(!strstr(text, "  Update to ") == !cases[i].shown);
+        assert(forever_menu_newer(cases[i].latest) == cases[i].shown);
+        /* The row is there, or neither the stick nor a click finds it. */
+        int seen = 0;
+        for (int step = 0; step < 14; step++)
+        {
+            forever_menu_move(&menu, 1);
+            seen += menu.selected == FOREVER_MENU_UPDATE;
+        }
+        assert(!seen == !cases[i].shown);
+        menu.selected = FOREVER_MENU_FRAME_GENERATION;
+        forever_menu_move(&menu, -1);
+        assert(menu.selected == (cases[i].shown ? FOREVER_MENU_UPDATE : FOREVER_MENU_ADDONS));
+        assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_UPDATE, 0).command == FOREVER_MENU_COMMAND_NONE);
+        assert(menu.page == (cases[i].shown ? FOREVER_MENU_CONFIRM_UPDATE : FOREVER_MENU_MAIN));
     }
+    /* Cancel is the first answer; Back goes to the row. */
+    struct forever_menu_values values = {.latest = "13.0"};
+    forever_menu_open(&menu, &values);
+    menu.selected = FOREVER_MENU_UPDATE;
+    assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_NONE);
+    forever_menu_render(&menu, text, sizeof(text));
+    assert(strstr(text, "to 13.0?") && strstr(text, "> Cancel"));
+    assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_NONE && menu.page == FOREVER_MENU_MAIN);
+    forever_menu_select(&menu);
+    forever_menu_back(&menu);
+    assert(menu.page == FOREVER_MENU_MAIN && menu.selected == FOREVER_MENU_UPDATE);
+    forever_menu_select(&menu);
+    assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_CONFIRM, 0).command == FOREVER_MENU_COMMAND_UPDATE);
+    /* Only an update can be canceled, and only while it goes on. */
+    forever_menu_progress(&menu, "Closing Battle.net...");
+    assert(forever_menu_back(&menu).command == FOREVER_MENU_COMMAND_NONE);
+    menu.updating = 1;
+    assert(forever_menu_back(&menu).command == FOREVER_MENU_COMMAND_UPDATE_CANCEL);
+    assert(strstr(forever_menu_footer(&menu), "Cancel"));
+    forever_menu_notice(&menu, "Update canceled.");
+    assert(!menu.updating && forever_menu_back(&menu).command == FOREVER_MENU_COMMAND_CLOSE);
 }
 
 int main(void)
@@ -2110,6 +2201,7 @@ int main(void)
     snprintf(root, sizeof(root), "/tmp/forever-menu-test-%ld", (long)getpid());
     test_key_rewrite();
     test_update_check();
+    test_update_release();
     test_voice_download();
     test_voice_resume();
     test_download_redirects();

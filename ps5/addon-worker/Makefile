@@ -11,8 +11,8 @@ CXXFLAGS := -std=c++20 -Wall -Wextra -Werror -O2 -fno-exceptions -fno-rtti \
 CFLAGS := -std=c11 -O2 -w -Ithird_party/miniz
 LDFLAGS := -Wl,--build-id=none -pthread
 MINIZ := miniz miniz_tinfl miniz_tdef miniz_zip
-OBJECTS := $(OUT)/main.o $(OUT)/addon-worker.o $(addprefix $(OUT)/,$(addsuffix .o,$(MINIZ)))
-HEADERS := addon-worker.hpp protocol.h ../probes/psmkit-wine/sha256.h
+OBJECTS := $(OUT)/main.o $(OUT)/addon-worker.o $(OUT)/update.o $(addprefix $(OUT)/,$(addsuffix .o,$(MINIZ)))
+HEADERS := addon-worker.hpp update.hpp protocol.h ../probes/psmkit-wine/sha256.h
 .PHONY: all verify send clean
 all: verify $(ELF)
 
@@ -24,6 +24,10 @@ $(OUT)/main.o: main.cpp $(HEADERS) Makefile
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
 $(OUT)/addon-worker.o: addon-worker.cpp $(HEADERS) $(wildcard third_party/miniz/*.h) Makefile
+	mkdir -p $(OUT)
+	$(CXX) $(CXXFLAGS) -c -o $@ $<
+
+$(OUT)/update.o: update.cpp $(HEADERS) $(wildcard third_party/miniz/*.h) Makefile
 	mkdir -p $(OUT)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 

@@ -87,6 +87,12 @@ static void *forever_voice_download_worker(void *argument)
     assert(0); /* Only admission is exercised, never model I/O. */
     return NULL;
 }
+static void *pw_forever_menu_update(void *argument)
+{
+    (void)argument;
+    assert(0); /* A busy update must never start. */
+    return NULL;
+}
 static void *pw_forever_menu_remove(void *argument)
 {
     (void)argument;
@@ -144,7 +150,7 @@ static void test_busy(void)
 {
     static const enum forever_menu_command commands[] = {
         FOREVER_MENU_COMMAND_EXIT, FOREVER_MENU_COMMAND_REINSTALL,
-        FOREVER_MENU_COMMAND_UNINSTALL};
+        FOREVER_MENU_COMMAND_UNINSTALL, FOREVER_MENU_COMMAND_UPDATE};
     for (unsigned i = 0; i < sizeof(commands) / sizeof(commands[0]); i++)
     {
         fixture();
@@ -177,6 +183,17 @@ static void test_exit(int error)
     assert(!strcmp(status, "Closing Battle.net..."));
     assert(exit_requests == 1 && quiesces == 1 && ends == !!error);
     assert(forever_menu_operation == FOREVER_MENU_EXIT_READY);
+}
+/* A canceled update does not cancel the next one. */
+static void test_update(void)
+{
+    fixture();
+    forever_update_installing.canceled = 1;
+    assert(!forever_title_menu_action(FOREVER_MENU_COMMAND_UPDATE, 0));
+    assert(creates == 1 && detaches == 1 && created_worker == pw_forever_menu_update);
+    assert(!forever_update_installing.canceled && forever_menu_operation == FOREVER_MENU_ACTIVE);
+    assert(forever_title_menu_action(FOREVER_MENU_COMMAND_UPDATE, 0) == -EBUSY);
+    assert(forever_title_menu_action(FOREVER_MENU_COMMAND_EXIT, 0) == -EBUSY);
 }
 static pthread_barrier_t admission_barrier;
 static int exit_result, voice_result;
@@ -216,6 +233,7 @@ static void test_racing_admission(void)
 int main(void)
 {
     test_busy();
+    test_update();
     test_exit(0);
     test_exit(-ETIMEDOUT);
     fixture();
