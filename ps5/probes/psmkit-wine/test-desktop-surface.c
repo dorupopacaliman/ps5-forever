@@ -450,6 +450,9 @@ static void write_addon_preview(const char *name)
     assert(!fclose(file));
 }
 
+/* The test's menu has a newer version, so its row and rule are on top. */
+#define MAIN_LINE(item) (FOREVER_MENU_LINE_##item + FOREVER_MENU_UPDATE_LINES)
+
 static void test_menu_overlay(void)
 {
     static struct forever_menu_state menu;
@@ -515,25 +518,29 @@ static void test_menu_overlay(void)
           "menu uses the large fixed-width TV panel");
     check(menu_rect.top >= 0 && menu_rect.bottom <= DISPLAY_HEIGHT,
           "main menu including the final Exit Battle.net row fits on screen");
+    check(compositor_menu_line_bounds(FOREVER_MENU_LINE_UPDATE, &selected) &&
+          compositor_menu_line_bounds(MAIN_LINE(ADDONS), &hdr) && selected.bottom < hdr.top &&
+          menu_lines[FOREVER_MENU_LINE_UPDATE + 1].separator,
+          "the update is the first row, with a rule between it and Addons");
     check(compositor_menu_line_bounds(0, &title) &&
-          compositor_menu_line_bounds(FOREVER_MENU_LINE_ADDONS, &selected) &&
-          compositor_menu_line_bounds(FOREVER_MENU_LINE_HDR, &hdr),
+          compositor_menu_line_bounds(MAIN_LINE(ADDONS), &selected) &&
+          compositor_menu_line_bounds(MAIN_LINE(HDR), &hdr),
           "menu publishes title and item geometry");
     check(compositor_menu_line_at((hdr.left + hdr.right) / 2, (hdr.top + hdr.bottom) / 2) ==
-          FOREVER_MENU_LINE_HDR, "mouse hit testing follows the HDR row geometry");
-    check(compositor_menu_line_bounds(FOREVER_MENU_LINE_CLOSE, &close_row) &&
-          compositor_menu_line_bounds(FOREVER_MENU_LINE_EXIT, &exit_row) &&
+          MAIN_LINE(HDR), "mouse hit testing follows the HDR row geometry");
+    check(compositor_menu_line_bounds(MAIN_LINE(CLOSE), &close_row) &&
+          compositor_menu_line_bounds(MAIN_LINE(EXIT), &exit_row) &&
           close_row.bottom <= exit_row.top && exit_row.bottom < menu_rect.bottom,
           "Exit Battle.net is below Close inside the menu panel");
     check(compositor_menu_line_at((exit_row.left + exit_row.right) / 2,
                                   (exit_row.top + exit_row.bottom) / 2) ==
-          FOREVER_MENU_LINE_EXIT, "mouse hit testing reaches the final Exit Battle.net row");
-    check(compositor_menu_value_bounds(FOREVER_MENU_LINE_FRAME_GENERATION, &fg_value) &&
-          compositor_menu_value_bounds(FOREVER_MENU_LINE_HDR, &hdr_value) &&
-          compositor_menu_value_bounds(FOREVER_MENU_LINE_HUD, &hud_value) &&
-          compositor_menu_value_bounds(FOREVER_MENU_LINE_INVERT_SCROLL, &mouse_value) &&
-          compositor_menu_value_bounds(FOREVER_MENU_LINE_VOICE, &voice_value) &&
-          compositor_menu_value_bounds(FOREVER_MENU_LINE_ADDONS, &addons_value) &&
+          MAIN_LINE(EXIT), "mouse hit testing reaches the final Exit Battle.net row");
+    check(compositor_menu_value_bounds(MAIN_LINE(FRAME_GENERATION), &fg_value) &&
+          compositor_menu_value_bounds(MAIN_LINE(HDR), &hdr_value) &&
+          compositor_menu_value_bounds(MAIN_LINE(HUD), &hud_value) &&
+          compositor_menu_value_bounds(MAIN_LINE(INVERT_SCROLL), &mouse_value) &&
+          compositor_menu_value_bounds(MAIN_LINE(VOICE), &voice_value) &&
+          compositor_menu_value_bounds(MAIN_LINE(ADDONS), &addons_value) &&
           fg_value.right == hdr_value.right && hdr_value.right == hud_value.right &&
           hud_value.right == mouse_value.right && mouse_value.right == voice_value.right &&
           voice_value.right == addons_value.right,
@@ -611,7 +618,7 @@ static void test_menu_overlay(void)
     compositor_compose();
     check(compositor_menu_line_at((mouse_value.left + mouse_value.right) / 2,
                                   (mouse_value.top + mouse_value.bottom) / 2) ==
-          FOREVER_MENU_LINE_INVERT_SCROLL, "mouse hit testing follows the invert-scroll row");
+          MAIN_LINE(INVERT_SCROLL), "mouse hit testing follows the invert-scroll row");
     check(menu_rect.top >= 0 && menu_rect.bottom <= DISPLAY_HEIGHT,
           "selected mouse-scroll row fits inside the menu");
     write_addon_preview("invert-mouse-scroll");

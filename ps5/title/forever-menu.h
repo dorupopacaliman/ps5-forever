@@ -17,8 +17,11 @@
 #define FOREVER_ADDON_QUERY_BYTES 257
 
 /* Text rows used by the compositor and mouse hit testing. */
+/* With a newer version, the main menu begins with its row and a rule, and
+ * everything from Addons on is that much lower. */
+#define FOREVER_MENU_LINE_UPDATE 2
+#define FOREVER_MENU_UPDATE_LINES 2
 #define FOREVER_MENU_LINE_ADDONS 2
-#define FOREVER_MENU_LINE_UPDATE 3 /* a rule, unless there is a newer version */
 #define FOREVER_MENU_LINE_FRAME_GENERATION 4
 #define FOREVER_MENU_LINE_HDR 5
 #define FOREVER_MENU_LINE_HUD 6

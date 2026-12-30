@@ -11,8 +11,8 @@
 #endif
 
 static const enum forever_menu_item selectable[] = {
+    FOREVER_MENU_UPDATE, /* only with a newer version */
     FOREVER_MENU_ADDONS,
-    FOREVER_MENU_UPDATE,
     FOREVER_MENU_FRAME_GENERATION,
     FOREVER_MENU_HDR,
     FOREVER_MENU_HUD,
@@ -75,7 +75,7 @@ void forever_menu_init(struct forever_menu_state *menu)
 void forever_menu_open(struct forever_menu_state *menu, const struct forever_menu_values *values)
 {
     menu->page = FOREVER_MENU_MAIN;
-    menu->selected = selectable[0];
+    menu->selected = FOREVER_MENU_ADDONS;
     menu->confirmation_selected = 0;
     menu->addon_confirmation = FOREVER_MENU_COMMAND_NONE;
     menu->voice_downloading = 0;
@@ -185,7 +185,7 @@ void forever_menu_move(struct forever_menu_state *menu, int direction)
             menu->selected = selectable[i];
             return;
         }
-    menu->selected = selectable[0];
+    menu->selected = FOREVER_MENU_ADDONS;
 }
 
 int forever_menu_stick_step(struct forever_menu_stick *stick, enum forever_menu_page page, int y, int active,
@@ -1209,7 +1209,13 @@ struct forever_menu_result forever_menu_click_line(struct forever_menu_state *me
     }
     if (menu->page == FOREVER_MENU_MAIN)
     {
-        switch (line)
+        int update = forever_menu_newer(menu->values.latest);
+        if (update && line == FOREVER_MENU_LINE_UPDATE)
+        {
+            menu->selected = FOREVER_MENU_UPDATE;
+            return forever_menu_select(menu);
+        }
+        switch (update ? line - FOREVER_MENU_UPDATE_LINES : line)
         {
         case FOREVER_MENU_LINE_FRAME_GENERATION: menu->selected = FOREVER_MENU_FRAME_GENERATION; break;
         case FOREVER_MENU_LINE_HDR: menu->selected = FOREVER_MENU_HDR; break;
@@ -1219,10 +1225,6 @@ struct forever_menu_result forever_menu_click_line(struct forever_menu_state *me
         case FOREVER_MENU_LINE_VOICE: menu->selected = FOREVER_MENU_VOICE; break;
         case FOREVER_MENU_LINE_VOICE_LANGUAGE: menu->selected = FOREVER_MENU_VOICE_LANGUAGE; break;
         case FOREVER_MENU_LINE_ADDONS: menu->selected = FOREVER_MENU_ADDONS; break;
-        case FOREVER_MENU_LINE_UPDATE:
-            if (!forever_menu_newer(menu->values.latest)) return none();
-            menu->selected = FOREVER_MENU_UPDATE;
-            break;
         case FOREVER_MENU_LINE_RESET_SETTINGS: menu->selected = FOREVER_MENU_RESET_SETTINGS; break;
         case FOREVER_MENU_LINE_REINSTALL: menu->selected = FOREVER_MENU_REINSTALL; break;
         case FOREVER_MENU_LINE_UNINSTALL: menu->selected = FOREVER_MENU_UNINSTALL; break;
@@ -1545,15 +1547,16 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
     if (menu->page == FOREVER_MENU_CLOSED) return;
     if (menu->page == FOREVER_MENU_MAIN)
     {
-        char update[96] = " ---------------------------------------------";
+        char update[128] = "";
         if (forever_menu_newer(menu->values.latest))
-            snprintf(update, sizeof(update), "%s Update to %s\tInstall",
+            snprintf(update, sizeof(update), "%s Update to %s\tInstall\n"
+                     " ---------------------------------------------\n",
                      mark(menu->selected == FOREVER_MENU_UPDATE), menu->values.latest);
         snprintf(text, size,
                  " Forever Launcher " FOREVER_VERSION "\n"
                  " ---------------------------------------------\n"
-                 "%s Addons\tManage\n"
-                 "%s\n"
+                 "%s%s Addons\tManage\n"
+                 " ---------------------------------------------\n"
                  "%s Frame generation\t%s\n"
                  "%s HDR\t%s\n"
                  "%s Performance overlay\t%s\n"
@@ -1569,7 +1572,7 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
                  "%s Close\n"
                  "%s Exit Battle.net\n"
                  "\n%s",
-                 mark(menu->selected == FOREVER_MENU_ADDONS), update,
+                 update, mark(menu->selected == FOREVER_MENU_ADDONS),
                  mark(menu->selected == FOREVER_MENU_FRAME_GENERATION),
                  frame_generation_name(menu->values.frame_generation),
                  mark(menu->selected == FOREVER_MENU_HDR), menu->values.hdr ? "On" : "Off",

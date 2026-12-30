@@ -103,9 +103,9 @@ one you installed. The launcher asks GitHub for a newer release at most once a
 day, when it starts, and never installs anything by itself. From the menu you
 can:
 
+- **update the launcher**: the first row, only there when there is a newer
+  release (see [Updating](#your-data-updates-and-uninstalling));
 - manage **Addons** (below);
-- **update the launcher**, when there is a newer release (see
-  [Updating](#your-data-updates-and-uninstalling));
 - turn **frame generation**, **HDR** and the **performance overlay** on or off;
 - turn **Invert mouse scroll** on or off (USB mouse wheel; on by default);
 - leave **Touchpad mouse in WoW** on for mouse gestures and clicks. Turn it off

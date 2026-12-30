@@ -2162,11 +2162,22 @@ static void test_new_version(void)
             seen += menu.selected == FOREVER_MENU_UPDATE;
         }
         assert(!seen == !cases[i].shown);
-        menu.selected = FOREVER_MENU_FRAME_GENERATION;
+        /* It is the first row, above a rule and Addons, where the menu opens. */
+        const char *rows = strstr(text, "---\n") + 4, *addons = strstr(text, "> Addons\t");
+        assert(addons && strncmp(rows, cases[i].shown ? "  Update to " : "> Addons\t", cases[i].shown ? 12 : 9) == 0);
+        if (cases[i].shown) assert(!strncmp(strchr(rows, '\n') + 1, " ---", 4) && !strncmp(addons - 4, "---\n", 4));
+        menu.selected = FOREVER_MENU_ADDONS;
         forever_menu_move(&menu, -1);
-        assert(menu.selected == (cases[i].shown ? FOREVER_MENU_UPDATE : FOREVER_MENU_ADDONS));
-        assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_UPDATE, 0).command == FOREVER_MENU_COMMAND_NONE);
-        assert(menu.page == (cases[i].shown ? FOREVER_MENU_CONFIRM_UPDATE : FOREVER_MENU_MAIN));
+        assert(menu.selected == (cases[i].shown ? FOREVER_MENU_UPDATE : FOREVER_MENU_EXIT));
+        int down = cases[i].shown ? FOREVER_MENU_UPDATE_LINES : 0;
+        assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_HDR + down, 0).command == FOREVER_MENU_COMMAND_SET_HDR);
+        assert(forever_menu_click_line(&menu, FOREVER_MENU_LINE_CLOSE + down, 0).command == FOREVER_MENU_COMMAND_CLOSE);
+        assert(forever_menu_click_line(&menu, 1, 0).command == FOREVER_MENU_COMMAND_NONE);
+        assert(forever_menu_click_line(&menu, 3, 0).command == FOREVER_MENU_COMMAND_NONE);
+        assert(menu.page == FOREVER_MENU_MAIN);
+        enum forever_menu_command first = forever_menu_click_line(&menu, FOREVER_MENU_LINE_UPDATE, 0).command;
+        assert(first == (cases[i].shown ? FOREVER_MENU_COMMAND_NONE : FOREVER_MENU_COMMAND_ADDONS_OPEN));
+        assert(menu.page == (cases[i].shown ? FOREVER_MENU_CONFIRM_UPDATE : FOREVER_MENU_ADDON_PAGE));
     }
     /* Cancel is the first answer; Back goes to the row. */
     struct forever_menu_values values = {.latest = "13.0"};
