@@ -11,10 +11,6 @@ fi
 
 mode=${1:-history}
 case "$mode" in
-    install)
-        git config core.hooksPath .githooks
-        printf '%s\n' "configured core.hooksPath=.githooks"
-        ;;
     history)
         exec gitleaks git --no-banner --redact .
         ;;
@@ -29,7 +25,7 @@ case "$mode" in
         exec gitleaks git --no-banner --redact --log-opts="$2" .
         ;;
     *)
-        echo "usage: $0 [install|history|staged|range '<git-log-options>']" >&2
+        echo "usage: $0 [history|staged|range '<git-log-options>']" >&2
         exit 2
         ;;
 esac
