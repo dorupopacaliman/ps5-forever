@@ -6,27 +6,21 @@ Battle.net launcher for World of Warcraft (Retail, Classic and Forever) with a b
 
 ## Release notes (GitHub release description, shown by the catalog)
 
-### Forever Launcher 2.0.3
+### Forever Launcher 2.0.4
 
-**A better Addons menu.**
+**More room for your addons, and easier typing in Battle.net.**
 
-- **Install from ZIP:** put addon ZIPs on a USB drive or copy them by FTP. You
-  see what is inside and what it replaces before anything is installed. This
-  also works for addons that are only on CurseForge.
-- **Find** has more Forever addons, and one row to search or paste a GitHub
-  link. Other addons that an addon needs are installed with it when Find knows
-  them.
-- Addons with modules, such as Improved Forever, are one entry. Press Cross to
-  choose the modules.
-- Each addon shows its version and the date of its last update.
-- The lists appear faster when you open Addons.
-- **New buttons:** L1/R1 switch tabs, L2/R2 pick the WoW version, and the right
-  stick moves up and down in the launcher menu.
-- The Wago key is only asked for by an addon that needs it.
-
-**DualSense:** after the controller reconnects, WoW gets its motion, light and
-trigger effects back. A rumble command that is lost while the PS5 keyboard or
-the launcher menu is open is sent again.
+- **Addons page:** the list shows 13 addons at once instead of 6, with the
+  details of the selected one beside it.
+- The Updates tab is gone: addons with an update are at the top of
+  **Installed**.
+- Tabs open with a click and remember where you were.
+- Opening Addons while Battle.net is still starting no longer ends in an error.
+  The page waits and tries again.
+- **Battle.net:** press on a text box, such as the friend search or the login
+  code, and the PS5 keyboard opens.
+- The Forever menu's title tells you when a newer version is on GitHub. It checks
+  at most once a day and installs nothing.
 
 Updating keeps your login, settings and addons.
 
