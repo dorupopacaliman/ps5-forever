@@ -99,9 +99,9 @@ or comma-separated; `#` starts a comment).
 
 Open it over Battle.net with **Options** or **F12**. Its title shows the
 launcher's version; the PS5's own Information screen can keep showing the first
-one you installed. The launcher asks GitHub for a newer release at most once a
-day, when it starts, and never installs anything by itself. From the menu you
-can:
+one you installed. When it starts, the launcher asks GitHub for a newer
+release, at most once a day, and never installs anything by itself. From the
+menu you can:
 
 - **update the launcher**: the first row, only there when there is a newer
   release (see [Updating](#your-data-updates-and-uninstalling));
