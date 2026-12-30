@@ -330,7 +330,8 @@ static void test_damaged()
     put(app + "/.forever-update/1", "damaged");
     assert(apply(error) == -EBADMSG && tree_of(app) == before()); // forgotten
     assert(!stage(zip, error));
-    for (const char *plan : {"", "end 0\n", "end 1\n", "00000000 1 a\n", "00000000 1 ../a\nend 1\n", "00000000 1 a\nend 1\nx", "x"})
+    for (const char *plan : {"", "end 0\n", "end 1\n", "00000000 1 a\n", "00000000 1 ../a\nend 1\n", "00000000 1 a\nend 1\nx", "x",
+                             "from 00000000 1\n", "from 00000000 1\nend 0\n", "from 00000000 1 a\n00000000 1 a\nend 1\n"})
     {
         put(app + "/.forever-update/plan", plan);
         assert(apply(error) == -EBADMSG && tree_of(app) == before());
@@ -340,6 +341,34 @@ static void test_damaged()
     put(app + "/.forever-update/applying", "");
     assert(!unlink((app + "/.forever-update/1").c_str()));
     assert(apply(error) == -EBADMSG && begun() && stage(zip, error) == -EBUSY && begun());
+}
+
+/* A copy by hand over what was prepared, before or after it was begun. */
+static void test_other_version()
+{
+    const auto zip = archive(release());
+    std::string error;
+    for (const bool applying : {false, true})
+    {
+        empty_app(before());
+        assert(!stage(zip, error));
+        if (applying)
+        {
+            put(app + "/.forever-update/applying", "");
+            assert(!rename((app + "/.forever-update/0").c_str(), (app + "/game.bin").c_str()));
+        }
+        Tree third = before();
+        third["eboot.bin"] = "third eboot";
+        third["game.bin"] = "third game";
+        for (const auto &[path, text] : third) put(app + "/" + path, text);
+        assert(apply(error) == -ESTALE && tree_of(app) == third && !apply(error));
+        /* The same version by hand is no other one. */
+        empty_app(before());
+        assert(!stage(zip, error));
+        if (applying) put(app + "/.forever-update/applying", "");
+        for (const auto &[path, text] : release()) put(app + "/" + path, text);
+        assert(!apply(error) && tree_of(app) == after());
+    }
 }
 
 static void test_find_app()
@@ -369,6 +398,7 @@ int main()
     test_power_loss();
     test_write_errors();
     test_damaged();
+    test_other_version();
     test_find_app();
     assert(!system(("rm -rf '" + root + "'").c_str()));
     std::puts("addon-update: all tests passed");

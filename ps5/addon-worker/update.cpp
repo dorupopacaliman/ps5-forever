@@ -197,8 +197,9 @@ int exists(int directory, const char *name)
     return errno == ENOENT ? 0 : -errno;
 }
 
-// One line for each file, and the number of them last: never half a plan.
-int read_plan(int directory, std::vector<File> &files)
+// The eboot.bin that it is for, one line for each file, and the number of them
+// last: never half a plan.
+int read_plan(int directory, File &from, std::vector<File> &files)
 {
     Fd file(openat(directory, AW_UPDATE_PLAN, O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
     std::string text;
@@ -223,6 +224,15 @@ int read_plan(int directory, std::vector<File> &files)
         unsigned crc, count;
         int used = 0;
         at = end + 1;
+        if (from.path.empty())
+        {
+            if (std::sscanf(line.c_str(), "from %8x %20llu%n", &crc, &size, &used) != 2 ||
+                static_cast<std::size_t>(used) != line.size()) return -EBADMSG;
+            from.path = kLast;
+            from.size = size;
+            from.crc = crc;
+            continue;
+        }
         if (std::sscanf(line.c_str(), "end %u%n", &count, &used) == 1 && static_cast<std::size_t>(used) == line.size())
             return at == text.size() && count && count == files.size() ? 0 : -EBADMSG;
         if (std::sscanf(line.c_str(), "%8x %20llu %n", &crc, &size, &used) != 2 || !used) return -EBADMSG;
@@ -322,6 +332,34 @@ int check_archive(int archive, std::uint64_t size, const Digest &digest,
     return actual == digest ? 0 : -EBADMSG;
 }
 
+int identify(int app, File &file, std::vector<char> &buffer)
+{
+    const Fd input(openat(app, file.path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    struct stat info{};
+    mz_ulong crc = MZ_CRC32_INIT;
+    if (input.get() < 0 || fstat(input.get(), &info)) return -errno;
+    if (!S_ISREG(info.st_mode)) return -EISDIR;
+    for (;;)
+    {
+        const auto count = read(input.get(), buffer.data(), buffer.size());
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0) return -errno;
+        if (!count) break;
+        crc = mz_crc32(crc, reinterpret_cast<unsigned char *>(buffer.data()), static_cast<std::size_t>(count));
+        file.size += static_cast<std::uint64_t>(count);
+    }
+    file.crc = static_cast<std::uint32_t>(crc);
+    return 0;
+}
+
+std::string plan_line(const File &file)
+{
+    char line[64];
+    std::snprintf(line, sizeof(line), "%08x %llu", static_cast<unsigned>(file.crc),
+                  static_cast<unsigned long long>(file.size));
+    return line;
+}
+
 struct Output
 {
     int file;
@@ -410,6 +448,10 @@ int update_stage(const std::string &app, int archive, std::uint64_t size, const 
         changed.push_back(file);
         needed += file.size;
     }
+    File from;
+    from.path = kLast;
+    if ((result = identify(folder.get(), from, buffer))) return fail(error, "reading " + from.path, result);
+    plan = "from " + plan_line(from) + "\n";
     if (changed.empty()) return fail(error, "these files are already installed", EALREADY);
     std::stable_partition(changed.begin(), changed.end(), [](const File &file) { return file.path != kLast; });
     if (!fstatvfs(folder.get(), &space) &&
@@ -422,15 +464,12 @@ int update_stage(const std::string &app, int archive, std::uint64_t size, const 
         if (staging.get() < 0) result = -errno;
         for (std::size_t i = 0; !result && i < changed.size(); i++)
         {
-            char line[64];
             const auto name = std::to_string(i);
             if (!progress(total * 2, total * 2)) result = -ECANCELED;
             else if (!(result = unpack(&zip.archive, changed[i], staging.get(), name)) &&
                      (result = same_file(staging.get(), name, changed[i], buffer)) >= 0)
                 result = result ? 0 : -EIO;
-            std::snprintf(line, sizeof(line), "%08x %llu ", static_cast<unsigned>(changed[i].crc),
-                          static_cast<unsigned long long>(changed[i].size));
-            plan += line + changed[i].path + "\n";
+            plan += plan_line(changed[i]) + " " + changed[i].path + "\n";
         }
         plan += "end " + std::to_string(changed.size()) + "\n";
         if (!result && !(result = sync_directory(staging.get())) && !(result = sync_directory(folder.get())) &&
@@ -447,6 +486,7 @@ int update_apply(const std::string &app, std::string &error)
 {
     std::vector<char> buffer(kBuffer);
     std::vector<File> files;
+    File from;
     int result, applying;
     const Fd folder(open_app(app, error));
     if (folder.get() < 0) return folder.get();
@@ -454,8 +494,22 @@ int update_apply(const std::string &app, std::string &error)
     if (staging.get() < 0) return errno == ENOENT ? 0 : fail(error, "opening the prepared files", errno);
     if ((applying = exists(staging.get(), AW_UPDATE_APPLYING)) < 0)
         return fail(error, "reading the prepared files", applying);
-    if ((result = read_plan(staging.get(), files)) && result != -ENOENT && applying)
+    if ((result = read_plan(staging.get(), from, files)) && result != -ENOENT && applying)
         return fail(error, "reading the plan", result);
+    if (!result && (result = same_installed(folder.get(), from, buffer)) >= 0)
+    {
+        for (const auto &file : files)
+            if (!result && file.path == kLast) result = same_installed(folder.get(), file, buffer);
+        if (!result)
+        {
+            /* Neither the version this is for nor the new one: another was
+             * copied here by hand, over what was prepared. */
+            result = remove_tree(folder.get(), AW_UPDATE_DIRECTORY);
+            return fail(error, "another version was installed meanwhile", result ? result : ESTALE);
+        }
+        if (result > 0) result = 0;
+    }
+    if (result < 0 && result != -ENOENT && result != -EBADMSG) return fail(error, "reading eboot.bin", result);
     /* Each file is still to come, or already there. */
     for (std::size_t i = 0; !result && i < files.size(); i++)
     {

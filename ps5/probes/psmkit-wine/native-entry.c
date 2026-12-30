@@ -3659,7 +3659,7 @@ static int pw_update_marked(const char *path)
 
 /* The helper as an updater (AW_UPDATE_MAGIC): 0, or -errno and its reason.
  * Canceling asks it to stop; its answer says whether it was in time. Not
- * *certain: it may have been started and may still be at work. */
+ * *certain: no helper has said that none is at work any more. */
 static int pw_update_run(uint32_t command, const struct forever_release *release, char *reason, size_t size,
                          int *certain)
 {
@@ -3668,6 +3668,7 @@ static int pw_update_run(uint32_t command, const struct forever_release *release
     int64_t quiet;
     size_t sent;
     int fd = -1, error = 0, result, asked = 0;
+    *certain = 0; /* also when none was started: one of an earlier start may be at work */
     for (unsigned attempt = 0; ; attempt++)
     {
         memset(startup, 0, sizeof(startup));
@@ -3691,12 +3692,10 @@ static int pw_update_run(uint32_t command, const struct forever_release *release
     }
     if (result != PW_WRITEBROKER_SEND_OK)
     {
-        *certain = !sent;
         snprintf(reason, size, "%s", result == PW_WRITEBROKER_SEND_ELFLDR_UNAVAILABLE ?
                  "the ELF loader does not answer" : "the update helper did not start");
         return -(error ? error : EIO);
     }
-    *certain = 0;
     quiet = io_now_ms() + QUIET_MS;
     for (;;)
     {
@@ -3930,7 +3929,8 @@ int main(int argc, char **argv)
     if (unfinished)
     {
         forever_say("The update of Forever Launcher is not finished.\n"
-                    "Close Forever Launcher and start it again. If this stays, copy the newest\n"
+                    "Close Forever Launcher and start it again, with the ELF loader running, as after\n"
+                    "every restart of the PS5. If this message stays, copy the newest\n"
                     "PPSA99030 folder to the PS5 by hand. Your login and settings are kept.");
         b1_wait();
     }

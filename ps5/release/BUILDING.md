@@ -935,6 +935,7 @@ the number in `param.json` (`2.0.5`), and has to be marked as the latest.
 
 A power cut before the plan leaves the old version. After it, the next start
 finishes the update; `test-addon-update` stops it at every change to the disk.
+An external drive keeps this promise only as far as its file system does.
 Files that are no longer in a release stay. An older launcher finishes the update
 to a newer one, so the frame and the staging format cannot change. There is no
 way back from a release whose `eboot.bin` does not start: that needs a copy by

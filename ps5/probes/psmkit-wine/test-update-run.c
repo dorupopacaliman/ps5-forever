@@ -138,7 +138,7 @@ int main(int argc, char **argv)
 
     unavailable = 10;
     assert(run(AW_UPDATE_STAGE, &release, reason, sizeof(reason)) == -ECONNREFUSED && sends == 10);
-    assert(strstr(reason, "ELF loader") && certain);
+    assert(strstr(reason, "ELF loader") && !certain);
     unavailable = 0;
 
     release.size++;
@@ -161,8 +161,8 @@ int main(int argc, char **argv)
     assert(!run(AW_UPDATE_STAGE, &release, reason, sizeof(reason)) && planned() && progress > 20 && sends == 3);
 
     /* The next start replaces the files and starts again; that one goes on. */
-    unavailable = 10; /* or cannot yet, and the old version goes on */
-    assert(!pw_update_finish() && planned() && !restarts);
+    unavailable = 10; /* or cannot yet: a helper of an earlier start may still be at it */
+    assert(pw_update_finish() == -ECONNREFUSED && planned() && !restarts);
     unavailable = 0;
     /* Another helper is at work: Wine must not start beside it. */
     int lock = socket(AF_INET, SOCK_STREAM, 0);
