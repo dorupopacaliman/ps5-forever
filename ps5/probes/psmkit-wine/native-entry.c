@@ -422,6 +422,7 @@ static int pw_title_writebroker_restart(void);
 static struct pw_game_wire game_wire;
 static pthread_mutex_t game_lock = PTHREAD_MUTEX_INITIALIZER;
 static int game_relaunch_pending;
+static int game_refused; /* an update is on its way; both are under game_lock */
 #if !PW_RUNTIME_HEADLESS
 enum forever_menu_lifetime
 {
@@ -449,7 +450,9 @@ static void pw_forever_permission_stop(const char *, const char *);
 #if !PW_RUNTIME_HEADLESS
 static int pw_writebroker_remove_path(const char *path);
 struct forever_release;
-static int pw_update_run(uint32_t command, const struct forever_release *release, char *reason, size_t size);
+static int pw_update_run(uint32_t command, const struct forever_release *release, char *reason, size_t size,
+                         int *certain);
+static int pw_update_marked(const char *path);
 #endif
 
 #if !PW_RUNTIME_HEADLESS
@@ -460,6 +463,17 @@ static int forever_title_menu_begin_lifetime(void)
     if (forever_menu_operation != FOREVER_MENU_IDLE) result = -EBUSY;
     else forever_menu_operation = FOREVER_MENU_ACTIVE;
     pthread_mutex_unlock(&forever_menu_lifetime_lock);
+    return result;
+}
+
+/* Either the update or the game. */
+static int forever_update_reserve(int reserve)
+{
+    int result = 0;
+    pthread_mutex_lock(&game_lock);
+    if (reserve && game_relaunch_pending) result = -EBUSY;
+    else game_refused = reserve;
+    pthread_mutex_unlock(&game_lock);
     return result;
 }
 
@@ -488,6 +502,7 @@ int pw_parent_stage_game_launch(char *const *program, const char *windows_cwd, c
     int error;
     pthread_mutex_lock(&game_lock);
     if (game_relaunch_pending) error = EALREADY;
+    else if (game_refused) error = EBUSY;
     else if (!(error = pw_game_wire_encode(&game_wire, program, windows_cwd, unix_cwd)))
     {
         error = -pw_game_wire_decode((int)game_wire.argc, (char **)game_wire.argv,
@@ -2752,8 +2767,13 @@ static void *pw_forever_menu_update(void *unused)
     char message[FOREVER_MENU_STATUS_BYTES], reason[128] = "";
     const char *step = "creating the update folder";
     uint64_t total, length;
-    int result = forever_mkdirs(FOREVER_ROOT "/update");
+    int certain, result = forever_mkdirs(FOREVER_ROOT "/update");
     (void)unused;
+    if (!result && pw_update_marked(FOREVER_UPDATE_PLANNED))
+    {
+        step = "an update is ready already. Close Forever Launcher and start it again to finish it";
+        result = EALREADY;
+    }
     if (!result) result = forever_https_open(&http, &step);
     if (!result) result = forever_update_newest(http.tmpl, &download, &release, &step);
     if (!result && (!release.size || !forever_menu_newer(release.version)))
@@ -2777,9 +2797,9 @@ static void *pw_forever_menu_update(void *unused)
     if (!result)
     {
         step = "preparing the update";
-        result = pw_update_run(AW_UPDATE_STAGE, &release, reason, sizeof(reason));
-        /* The plan is what counts, also when its last answer was lost. */
-        if (!access(FOREVER_UPDATE_PLANNED, F_OK)) result = 0;
+        result = pw_update_run(AW_UPDATE_STAGE, &release, reason, sizeof(reason), &certain);
+        /* There was no plan before: it is there although its answer was lost. */
+        if (!certain && pw_update_marked(FOREVER_UPDATE_PLANNED)) result = 0;
     }
     unlink(AW_UPDATE_ARCHIVE);
     io_log("forever: update version=%s size=%llu result=%#x status=%d%s%s %s", release.version,
@@ -2795,11 +2815,12 @@ static void *pw_forever_menu_update(void *unused)
             snprintf(message, sizeof(message), "Could not update: %s (%#x). Nothing was changed.",
                      reason[0] ? reason : step, result);
         title_desktop_menu_status(message, 1);
+        forever_update_reserve(0);
         forever_title_menu_finish_lifetime(FOREVER_MENU_IDLE);
         return NULL;
     }
     snprintf(message, sizeof(message), "Restarting as version %s. Do not turn off the PS5...", release.version);
-    title_desktop_menu_status(message, 0);
+    title_desktop_menu_status(message, FOREVER_MENU_STATUS_COMMITTED);
     result = pw_supervisor_quiesce_children();
     if (result) pw_supervisor_end_children();
     atomic_store(&forever_update_pending, 1);
@@ -2914,6 +2935,11 @@ int forever_title_menu_action(enum forever_menu_command command, int enabled)
         if (result) return result;
         if (command == FOREVER_MENU_COMMAND_UPDATE)
         {
+            if ((result = forever_update_reserve(1)))
+            {
+                forever_title_menu_finish_lifetime(FOREVER_MENU_IDLE);
+                return result;
+            }
             pthread_mutex_lock(&forever_update_installing.lock);
             forever_update_installing.canceled = 0;
             pthread_mutex_unlock(&forever_update_installing.lock);
@@ -2925,6 +2951,7 @@ int forever_title_menu_action(enum forever_menu_command command, int enabled)
                                 (void *)(uintptr_t)command);
         if (result)
         {
+            if (command == FOREVER_MENU_COMMAND_UPDATE) forever_update_reserve(0);
             forever_title_menu_finish_lifetime(FOREVER_MENU_IDLE);
             return -result;
         }
@@ -3624,9 +3651,17 @@ static int pw_addon_worker_send_elf(void *opaque, int64_t deadline, size_t *sent
     return pw_addon_worker_send(startup, deadline, &pw_addon_worker_lease_fd, sent, error);
 }
 
+/* Everything but a plain "no such file" is taken for a yes. */
+static int pw_update_marked(const char *path)
+{
+    return !access(path, F_OK) || (errno != ENOENT && errno != ENOTDIR);
+}
+
 /* The helper as an updater (AW_UPDATE_MAGIC): 0, or -errno and its reason.
- * Canceling asks it to stop; its answer says whether it was in time. */
-static int pw_update_run(uint32_t command, const struct forever_release *release, char *reason, size_t size)
+ * Canceling asks it to stop; its answer says whether it was in time. Not
+ * *certain: it may have been started and may still be at work. */
+static int pw_update_run(uint32_t command, const struct forever_release *release, char *reason, size_t size,
+                         int *certain)
 {
     enum { QUIET_MS = 180000 }; /* one file of the release, on a slow drive */
     unsigned char startup[AW_STARTUP_BYTES], reply[AW_REPLY_BYTES];
@@ -3656,10 +3691,12 @@ static int pw_update_run(uint32_t command, const struct forever_release *release
     }
     if (result != PW_WRITEBROKER_SEND_OK)
     {
+        *certain = !sent;
         snprintf(reason, size, "%s", result == PW_WRITEBROKER_SEND_ELFLDR_UNAVAILABLE ?
                  "the ELF loader does not answer" : "the update helper did not start");
         return -(error ? error : EIO);
     }
+    *certain = 0;
     quiet = io_now_ms() + QUIET_MS;
     for (;;)
     {
@@ -3690,6 +3727,7 @@ static int pw_update_run(uint32_t command, const struct forever_release *release
             if (length && pw_writebroker_transfer(fd, reason, length, 0, io_now_ms() + 5000)) length = 0;
             reason[length] = 0;
             close(fd);
+            *certain = result != -EBUSY; /* that is another helper, at work */
             return result;
         }
         quiet = io_now_ms() + QUIET_MS;
@@ -3705,24 +3743,26 @@ static int pw_update_run(uint32_t command, const struct forever_release *release
 
 /* The first thing a start does: the files of this launcher and of its Wine
  * belong together, so an update that is ready is finished before any other is
- * used. Zero without one, or when it could not begin and the installed version
- * is whole; it is tried again at the next start. */
+ * used. Zero without one, or when it certainly has not begun and does not begin
+ * now: the installed version is whole, and the next start tries again. When the
+ * plan is gone, by whatever way, this program may be of another version than the
+ * files, and starts again. */
 static int pw_update_finish(void)
 {
     char reason[128] = "";
-    int result;
-    if (access(FOREVER_UPDATE_PLANNED, F_OK)) return 0;
-    result = pw_update_run(AW_UPDATE_APPLY, NULL, reason, sizeof(reason));
-    io_log("forever: update finished result=%d %s", result, reason);
-    if (access(FOREVER_UPDATE_PLANNED, F_OK))
+    int result, certain;
+    if (!pw_update_marked(FOREVER_UPDATE_PLANNED)) return 0;
+    result = pw_update_run(AW_UPDATE_APPLY, NULL, reason, sizeof(reason), &certain);
+    io_log("forever: update finished result=%d certain=%d %s", result, certain, reason);
+    if (!pw_update_marked(FOREVER_UPDATE_PLANNED))
     {
-        if (result && result != -EPIPE && result != -ETIMEDOUT) return 0; /* it was damaged, and is gone */
         result = sceSystemServiceLoadExec("/app0/eboot.bin", NULL);
         io_log("forever: update LoadExec returned result=%d", result);
         sceSystemServiceLoadExec("exit", NULL);
         for (;;) usleep(100000);
     }
-    return access(FOREVER_UPDATE_BEGUN, F_OK) ? 0 : result ? result : -EIO;
+    if (certain && !pw_update_marked(FOREVER_UPDATE_BEGUN)) return 0;
+    return result ? result : -EIO;
 }
 
 static int pw_title_addon_worker_start(const char token[AW_TOKEN_BYTES])

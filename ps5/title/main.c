@@ -129,7 +129,7 @@ void title_desktop_menu_status(const char *text, int notice)
 {
     pthread_mutex_lock(&message_mutex);
     snprintf(pending_menu_status, sizeof(pending_menu_status), "%s", text ? text : "");
-    pending_menu_status_kind = notice ? 2 : 1;
+    pending_menu_status_kind = notice == FOREVER_MENU_STATUS_COMMITTED ? 4 : notice ? 2 : 1;
     pthread_mutex_unlock(&message_mutex);
 }
 
@@ -666,7 +666,8 @@ static void on_pointer(const struct pointer_event *event, void *context)
     {
         if (event->down && !event->repeat)
         {
-            if (forever_menu_is_open(&menu)) close_menu();
+            if (menu.updating && forever_menu_is_open(&menu)) apply_menu_result(forever_menu_back(&menu));
+            else if (forever_menu_is_open(&menu)) close_menu();
             else if (!input_draining) open_menu();
         }
         return;
@@ -1567,7 +1568,11 @@ static void desktop_frame(void)
             }
         }
         else if (pending_menu_status_kind == 2) forever_menu_notice(&menu, pending_menu_status);
-        else forever_menu_progress(&menu, pending_menu_status);
+        else
+        {
+            if (pending_menu_status_kind == 4) menu.updating = 0;
+            forever_menu_progress(&menu, pending_menu_status);
+        }
         pending_menu_status_kind = 0;
         render_menu();
     }

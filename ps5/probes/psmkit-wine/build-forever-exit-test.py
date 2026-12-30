@@ -29,7 +29,7 @@ def main():
     args.output.parent.mkdir(parents=True, exist_ok=True)
     (args.output.parent / 'forever-exit-types.inc').write_text(types)
     functions = '\n\n'.join(module.definition(source_path, name) for name in (
-        'forever_title_menu_begin_lifetime', 'forever_title_menu_finish_lifetime',
+        'forever_title_menu_begin_lifetime', 'forever_update_reserve', 'forever_title_menu_finish_lifetime',
         'forever_title_voice_enable', 'pw_forever_menu_exit', 'forever_title_menu_action'))
     (args.output.parent / 'forever-exit-functions.inc').write_text(functions + '\n')
     command = shlex.split(args.cc) + [

@@ -87,6 +87,8 @@ static void *forever_voice_download_worker(void *argument)
     assert(0); /* Only admission is exercised, never model I/O. */
     return NULL;
 }
+static pthread_mutex_t game_lock = PTHREAD_MUTEX_INITIALIZER;
+static int game_relaunch_pending, game_refused;
 static void *pw_forever_menu_update(void *argument)
 {
     (void)argument;
@@ -189,9 +191,19 @@ static void test_update(void)
 {
     fixture();
     forever_update_installing.canceled = 1;
+    /* Either the update or the game that was started. */
+    game_relaunch_pending = 1;
+    assert(forever_title_menu_action(FOREVER_MENU_COMMAND_UPDATE, 0) == -EBUSY);
+    assert(!creates && !game_refused && forever_menu_operation == FOREVER_MENU_IDLE);
+    game_relaunch_pending = 0;
+    create_error = EAGAIN;
+    assert(forever_title_menu_action(FOREVER_MENU_COMMAND_UPDATE, 0) == -EAGAIN);
+    assert(!game_refused && forever_menu_operation == FOREVER_MENU_IDLE);
+    create_error = creates = 0;
+    forever_update_installing.canceled = 1;
     assert(!forever_title_menu_action(FOREVER_MENU_COMMAND_UPDATE, 0));
     assert(creates == 1 && detaches == 1 && created_worker == pw_forever_menu_update);
-    assert(!forever_update_installing.canceled && forever_menu_operation == FOREVER_MENU_ACTIVE);
+    assert(!forever_update_installing.canceled && game_refused && forever_menu_operation == FOREVER_MENU_ACTIVE);
     assert(forever_title_menu_action(FOREVER_MENU_COMMAND_UPDATE, 0) == -EBUSY);
     assert(forever_title_menu_action(FOREVER_MENU_COMMAND_EXIT, 0) == -EBUSY);
 }

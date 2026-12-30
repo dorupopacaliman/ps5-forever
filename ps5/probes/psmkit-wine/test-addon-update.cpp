@@ -9,7 +9,6 @@
 #include <fcntl.h>
 #include <fstream>
 #include <map>
-#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
@@ -132,13 +131,14 @@ static Tree before()
 {
     return {{"eboot.bin", "old eboot"}, {"game.bin", "old game"}, {"sce_sys/param.json", "{\"titleId\": \"PPSA99030\"}"},
             {"sce_module/libc.prx", "libc"}, {"wine-title/a.dll", "same"}, {"wine-title/b.dll", "old b"},
-            {"wine-title/gone.dll", "not in the new one"}, {"wine/direct-game", "the user's"}};
+            {"wine-title/gone.dll", "not in the new one"}, {"wine-title/z.dll", "same, and last"},
+            {"wine/direct-game", "the user's"}};
 }
 static Tree release()
 {
     return {{"eboot.bin", "new eboot"}, {"game.bin", big}, {"sce_sys/param.json", "{\"titleId\": \"PPSA99030\", \"v\": 2}"},
             {"sce_module/libc.prx", "libc"}, {"wine-title/a.dll", "same"}, {"wine-title/b.dll", "new b"},
-            {"wine-title/deep/er/c.dll", "added"}, {"wine-title/empty", ""}};
+            {"wine-title/deep/er/c.dll", "added"}, {"wine-title/empty", ""}, {"wine-title/z.dll", "same, and last"}};
 }
 static Tree after()
 {
@@ -217,16 +217,25 @@ static void test_refused()
         if (!result) { assert(step > 10); break; }
         assert(result == -ECANCELED && tree_of(app) == before());
     }
-    /* Another program's folder, and one that is being updated. */
+    /* Another program's folder. */
     auto other = before();
     other["sce_sys/param.json"] = "{\"titleId\": \"PPSA00001\"}";
     empty_app(other);
     assert(stage(zip, error) == -ENOTDIR && apply(error) == -ENOTDIR && tree_of(app) == other);
-    empty_app(before());
-    const int held = open(app.c_str(), O_RDONLY);
-    assert(!flock(held, LOCK_EX) && stage(zip, error) == -EBUSY && apply(error) == -EBUSY);
-    close(held);
-    /* A folder in the way of a file, or a link to somewhere else. */
+    /* What a file cannot replace is found before anything is: a folder, a file
+     * where a folder has to be, a pipe, which must not be waited for either. */
+    for (const char *in_the_way : {"mkdir wine-title/b.dll.x; rm wine-title/b.dll; mv wine-title/b.dll.x wine-title/b.dll",
+                                   "echo x > wine-title/deep", "mkdir -p wine-title/deep; echo x > wine-title/deep/er",
+                                   "rm wine-title/b.dll; mkfifo wine-title/b.dll"})
+    {
+        empty_app(before());
+        assert(!system(("cd '" + app + "'; " + in_the_way).c_str()));
+        assert(stage(zip, error) < 0 && strstr(error.c_str(), "in the place of"));
+        assert(access((app + "/.forever-update").c_str(), F_OK) && !apply(error));
+        std::ifstream game(app + "/game.bin");
+        assert(std::string(std::istreambuf_iterator<char>(game), {}) == "old game");
+    }
+    /* A link to somewhere else is replaced itself, but never followed. */
     empty_app(before());
     assert(!unlink((app + "/wine-title/b.dll").c_str()));
     put(root + "/outside", "outside");
@@ -235,7 +244,7 @@ static void test_refused()
     assert(tree_of(root).at("outside") == "outside");
     empty_app(before());
     assert(!system(("mv '" + app + "/wine-title' '" + root + "/elsewhere'; ln -s ../elsewhere '" + app + "/wine-title'").c_str()));
-    assert(!stage(zip, error) == false || apply(error));
+    assert(stage(zip, error) < 0 && !apply(error));
     assert(tree_of(root + "/elsewhere").at("b.dll") == "old b");
     unlink((app + "/wine-title").c_str());
     assert(!system(("rm -rf '" + root + "/elsewhere'").c_str()));
@@ -312,6 +321,10 @@ static void test_damaged()
 {
     const auto zip = archive(release());
     std::string error;
+    /* An earlier plan does not outlive an update that fails. */
+    empty_app(before());
+    assert(!stage(zip, error) && !access((app + "/.forever-update/plan").c_str(), F_OK));
+    assert(stage(zip, error, -1, true) == -EBADMSG && tree_of(app) == before());
     empty_app(before());
     assert(!stage(zip, error));
     put(app + "/.forever-update/1", "damaged");

@@ -46,7 +46,7 @@
 #define AW_RELATIVE_ELF "addon-worker.elf"
 
 /* The same program with another startup frame, of the same size, replaces the
- * launcher's own files and ends: no port, no staging root, no token. The frame
+ * launcher's own files and ends: no service, no staging root, no token. The frame
  * is {u32 magic, u32 version, u32 command, u32 0, u64 size, sha256[32]}, the
  * rest zero. It is answered on the same connection with replies as above:
  * PROGRESS, then one COMPLETE whose path is the reason of a failure. An older or
@@ -55,6 +55,7 @@
 #define AW_UPDATE_VERSION 1u
 #define AW_UPDATE_STAGE 1u
 #define AW_UPDATE_APPLY 2u
+#define AW_UPDATE_PORT 9144u /* held while it runs, so that there is one at a time */
 #define AW_UPDATE_ARCHIVE "/data/forever/update/PPSA99030.zip"
 #define AW_UPDATE_DIRECTORY ".forever-update" /* in the launcher's folder */
 #define AW_UPDATE_PLAN "plan"

@@ -10,7 +10,6 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <set>
-#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -104,7 +103,7 @@ int open_parent(int app, const std::string &path, bool create, std::string &name
 // 1 when it is a file with this content, 0 when it is not, or -errno.
 int same_file(int parent, const std::string &name, const File &expected, std::vector<char> &buffer)
 {
-    Fd file(openat(parent, name.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+    Fd file(openat(parent, name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
     struct stat info{};
     mz_ulong crc = MZ_CRC32_INIT;
     std::uint64_t done = 0;
@@ -129,6 +128,18 @@ int same_installed(int app, const File &file, std::vector<char> &buffer)
     Fd parent(open_parent(app, file.path, false, name));
     if (parent.get() < 0) return errno == ENOENT || errno == ENOTDIR ? 0 : -errno;
     return same_file(parent.get(), name, file, buffer);
+}
+
+// Whether renaming a file to `path` will work: nothing there that is not a file
+// (a link is replaced itself), and only real folders on the way.
+int check_target(int app, const std::string &path)
+{
+    std::string name;
+    struct stat info{};
+    Fd parent(open_parent(app, path, false, name));
+    if (parent.get() < 0) return errno == ENOENT ? 0 : -errno;
+    if (fstatat(parent.get(), name.c_str(), &info, AT_SYMLINK_NOFOLLOW)) return errno == ENOENT ? 0 : -errno;
+    return S_ISREG(info.st_mode) || S_ISLNK(info.st_mode) ? 0 : -EISDIR;
 }
 
 int remove_tree(int parent, const std::string &name, unsigned depth = 0)
@@ -286,12 +297,6 @@ int open_app(const std::string &app, std::string &error)
         close(directory);
         return fail(error, "this is not the launcher's folder", ENOTDIR);
     }
-    /* One at a time. It ends with this process. */
-    if (flock(directory, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK)
-    {
-        close(directory);
-        return fail(error, "another update is running", EBUSY);
-    }
     return directory;
 }
 
@@ -351,7 +356,9 @@ int unpack(mz_zip_archive *zip, const File &file, int directory, const std::stri
     if (!mz_zip_reader_extract_to_callback(zip, file.index, write_output, &output, 0) ||
         output.written != file.size) return output.error ? output.error : -EBADMSG;
     if (const int result = output.flush()) return result;
-    fchmod(target.get(), 0755); // as installed by hand; an external drive has no modes
+    /* Not the archive's modes: a copy by FTP makes every file executable, which
+     * is how the launcher is installed. An external drive has none. */
+    fchmod(target.get(), 0755);
     return fsync(target.get()) || target.close_now() ? -errno : 0;
 }
 } // namespace
@@ -373,6 +380,9 @@ int update_stage(const std::string &app, int archive, std::uint64_t size, const 
         if (old.get() >= 0 && exists(old.get(), AW_UPDATE_PLAN) && exists(old.get(), AW_UPDATE_APPLYING))
             return fail(error, "an earlier update is not finished", EBUSY);
     }
+    /* From here on a plan is that of this release. */
+    if ((result = remove_tree(folder.get(), AW_UPDATE_DIRECTORY)) || (result = sync_directory(folder.get())))
+        return fail(error, "removing an earlier update", result);
     if ((result = check_archive(archive, size, digest,
                                 [&](std::uint64_t now) { return progress(now, total * 2); }, buffer)))
         return fail(error, result == -EBADMSG ? "the download is damaged" : "checking the download", result);
@@ -387,12 +397,16 @@ int update_stage(const std::string &app, int archive, std::uint64_t size, const 
     {
         if ((result = same_installed(folder.get(), file, buffer)) < 0)
             return fail(error, "reading " + file.path, result);
+        const bool same = result;
+        result = 0;
         done += file.size;
         if (!progress(total + done, total * 2)) return fail(error, "canceled", ECANCELED);
-        if (result) continue;
+        if (same) continue;
         /* The system loads these before the launcher can finish an update. */
         if (file.path.starts_with("sce_module/"))
             return fail(error, "this version has to be installed by hand", EXDEV);
+        if ((result = check_target(folder.get(), file.path)))
+            return fail(error, "something else is in the place of " + file.path, result);
         changed.push_back(file);
         needed += file.size;
     }
@@ -401,8 +415,6 @@ int update_stage(const std::string &app, int archive, std::uint64_t size, const 
     if (!fstatvfs(folder.get(), &space) &&
         static_cast<std::uint64_t>(space.f_bavail) * space.f_frsize < needed)
         return fail(error, "not enough free space", ENOSPC);
-    if ((result = remove_tree(folder.get(), AW_UPDATE_DIRECTORY)))
-        return fail(error, "removing an earlier update", result);
     if (mkdirat(folder.get(), AW_UPDATE_DIRECTORY, 0755))
         return fail(error, "writing to the launcher's folder", errno);
     {
@@ -421,7 +433,8 @@ int update_stage(const std::string &app, int archive, std::uint64_t size, const 
             plan += line + changed[i].path + "\n";
         }
         plan += "end " + std::to_string(changed.size()) + "\n";
-        if (!result && !(result = sync_directory(staging.get())) && !(result = sync_directory(folder.get())))
+        if (!result && !(result = sync_directory(staging.get())) && !(result = sync_directory(folder.get())) &&
+            !(result = progress(total * 2, total * 2) ? 0 : -ECANCELED))
             result = write_file(staging.get(), AW_UPDATE_PLAN, plan);
     }
     if (!result) return 0;

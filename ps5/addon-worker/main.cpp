@@ -238,6 +238,19 @@ bool read_startup(Startup &startup)
            transfer(STDIN_FILENO, startup.data(), startup.size(), false, monotonic_ms() + kHandshakeMs);
 }
 
+// Every file system has this lock, and it ends with the process.
+int only_update()
+{
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(AW_UPDATE_PORT);
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    const int lock = socket(AF_INET, SOCK_STREAM, 0);
+    if (lock < 0 || bind(lock, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0)
+        return errno == EADDRINUSE ? -EBUSY : -errno;
+    return 0;
+}
+
 bool is_update(const Startup &startup)
 {
     return get_u32(startup.data()) == AW_UPDATE_MAGIC && get_u32(startup.data() + 4) == AW_UPDATE_VERSION;
@@ -253,8 +266,14 @@ int run_update(const Startup &startup, const std::string &link, const std::strin
     int result = -EINVAL;
     std::uint64_t shown = ~0ull;
     std::memcpy(digest.data(), startup.data() + 24, digest.size());
-    const auto app = update_find_app(link, mounted, error);
-    if (app.empty())
+    const int busy = only_update();
+    const auto app = busy ? std::string() : update_find_app(link, mounted, error);
+    if (busy)
+    {
+        result = busy;
+        error = "another update is running";
+    }
+    else if (app.empty())
         result = -ENXIO;
     else if (command == AW_UPDATE_APPLY)
         result = update_apply(app, error);

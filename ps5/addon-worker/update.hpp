@@ -6,7 +6,7 @@
 
 namespace forever::addon_worker
 {
-// Both return 0 or -errno, with the reason in `error`.
+// Both return 0 or -errno, with the reason in `error`. Only one may run.
 //
 // update_stage changes nothing that is in use: it checks the whole archive
 // against its size and SHA-256, puts the files that differ from the installed

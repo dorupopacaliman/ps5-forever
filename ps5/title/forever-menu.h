@@ -290,6 +290,9 @@ struct forever_menu_state
     char status[FOREVER_MENU_STATUS_BYTES];
 };
 
+/* title_desktop_menu_status: progress that can no longer be canceled. */
+#define FOREVER_MENU_STATUS_COMMITTED 2
+
 /* forever_title_menu_load: negative errno, 0, or this when Voice-to-Text is
  * on but the pinned speech model has not been downloaded yet. */
 #define FOREVER_MENU_LOAD_VOICE_UPDATE 1

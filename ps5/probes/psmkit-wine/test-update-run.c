@@ -3,6 +3,7 @@
  * launcher's folder "app" and "archive.zip" (test-addon-update.py). */
 #include <assert.h>
 #include <errno.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <setjmp.h>
@@ -28,9 +29,12 @@ enum { PW_WRITEBROKER_SEND_OK, PW_WRITEBROKER_SEND_ELFLDR_UNAVAILABLE, PW_WRITEB
 struct forever_release { char version[24], sha256[65]; uint64_t size; };
 
 static const char *worker, *folder;
+static int dead_helper;
 static int unavailable, sends, progress, cancel_at = -1, kill_at = -1, restarts;
 static pid_t helper;
+static int stop_after_send;
 static jmp_buf restarted;
+static int certain;
 static void cancel(void);
 
 static int64_t io_now_ms(void)
@@ -62,6 +66,7 @@ static int pw_addon_worker_send(unsigned char *startup, int64_t deadline, int *c
         close(pair[0]);
         close(pair[1]);
         setenv("FOREVER_ADDON_WORKER_UPDATE", folder, 1);
+        if (dead_helper) _exit(1);
         execl(worker, worker, (char *)NULL);
         _exit(127);
     }
@@ -69,6 +74,13 @@ static int pw_addon_worker_send(unsigned char *startup, int64_t deadline, int *c
     assert(write(pair[0], startup, AW_STARTUP_BYTES) == AW_STARTUP_BYTES);
     memset(startup, 0, AW_STARTUP_BYTES);
     *connection = pair[0];
+    *sent = 1;
+    if (stop_after_send)
+    {
+        /* The helper does all of its work, but nobody hears of it. */
+        waitpid(helper, NULL, 0);
+        shutdown(pair[0], SHUT_RDWR);
+    }
     return PW_WRITEBROKER_SEND_OK;
 }
 static int sceSystemServiceLoadExec(const char *path, const char *const *argv)
@@ -98,7 +110,7 @@ static int run(uint32_t command, const struct forever_release *release, char *re
     progress = sends = 0;
     forever_update_installing.canceled = 0;
     memset(reason, 0, size);
-    result = pw_update_run(command, release, reason, size);
+    result = pw_update_run(command, release, reason, size, &certain);
     waitpid(helper, NULL, 0);
     return result;
 }
@@ -126,7 +138,7 @@ int main(int argc, char **argv)
 
     unavailable = 10;
     assert(run(AW_UPDATE_STAGE, &release, reason, sizeof(reason)) == -ECONNREFUSED && sends == 10);
-    assert(strstr(reason, "ELF loader"));
+    assert(strstr(reason, "ELF loader") && certain);
     unavailable = 0;
 
     release.size++;
@@ -142,7 +154,7 @@ int main(int argc, char **argv)
     cancel_at = -1;
     kill_at = 3;
     result = run(AW_UPDATE_STAGE, &release, reason, sizeof(reason));
-    assert(result < 0 && strstr(reason, "stopped") && !planned());
+    assert(result < 0 && strstr(reason, "stopped") && !planned() && !certain);
     kill_at = -1;
 
     unavailable = 2; /* it was busy */
@@ -152,7 +164,17 @@ int main(int argc, char **argv)
     unavailable = 10; /* or cannot yet, and the old version goes on */
     assert(!pw_update_finish() && planned() && !restarts);
     unavailable = 0;
+    /* Another helper is at work: Wine must not start beside it. */
+    int lock = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in address = {.sin_family = AF_INET, .sin_port = htons(AW_UPDATE_PORT),
+                                  .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    assert(!bind(lock, (struct sockaddr *)&address, sizeof(address)));
+    assert(pw_update_finish() == -EBUSY && planned() && !restarts);
+    close(lock);
+    /* It finished, but its answer was lost: still a new start, never this one. */
+    stop_after_send = 1;
     if (!setjmp(restarted)) assert(!pw_update_finish() && 0);
+    stop_after_send = 0;
     assert(restarts == 1 && !planned());
     assert(!pw_update_finish() && restarts == 1);
     waitpid(helper, NULL, 0);
@@ -166,6 +188,14 @@ int main(int argc, char **argv)
     snprintf(path, sizeof(path), "%s/app/" AW_UPDATE_DIRECTORY "/" AW_UPDATE_PLAN, folder);
     fclose(fopen(path, "w"));
     assert(pw_update_finish() == -EBADMSG && planned() && restarts == 1);
+    /* Not begun, and no word from the helper: it may begin at any moment. */
+    assert(!unlink(strcat(strcpy(path, folder), "/app/" AW_UPDATE_DIRECTORY "/" AW_UPDATE_APPLYING)));
+    dead_helper = 1;
+    assert(pw_update_finish() < 0 && planned() && restarts == 1);
+    dead_helper = 0;
+    /* A damaged plan that was not begun is thrown away, and that is a new start too. */
+    if (!setjmp(restarted)) assert(!pw_update_finish() && 0);
+    assert(restarts == 2 && !planned() && !pw_update_finish());
     puts("update-run: all tests passed");
     return 0;
 }
