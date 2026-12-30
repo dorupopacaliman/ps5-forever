@@ -19,7 +19,7 @@ import json, re, sys
 for source in json.load(sys.stdin)["sources"]:
     match = re.fullmatch(r"https://github.com/([^/]+/[^/]+?)(\.git)?", source["url"])
     if match: print(match[1], source["commit"])')
-check dorupopacaliman/ps5-forever "$commit"
+check heydoru/ps5-forever "$commit"
 while read -r repository revision; do check "$repository" "$revision"; done <<EOF
 $sources
 EOF

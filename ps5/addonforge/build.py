@@ -15,7 +15,7 @@ TOOLCHAIN = '1.99.1'
 TARGET = 'x86_64-pc-windows-gnullvm'
 UPSTREAM = '0dc9ab28f207f86e33770e359f2345043ef19585'
 GITHUB_CATALOGUE_URL = (
-    'https://raw.githubusercontent.com/dorupopacaliman/github-wow-addon-catalogue/main/addons.csv')
+    'https://raw.githubusercontent.com/heydoru/github-wow-addon-catalogue/main/addons.csv')
 # The catalogue repository's extra.json and releases.json, compiled in for the
 # first run. --refresh-catalogue updates them with the CSV.
 CATALOGUE_DATA = {'catalogue-extra.json': 'extra.json', 'catalogue-releases.json': 'releases.json'}

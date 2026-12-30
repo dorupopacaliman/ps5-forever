@@ -7,15 +7,15 @@ index 72ff4b9..97fab15 100644
      "https://raw.githubusercontent.com/Topher121/AddonForge/main/catalog/forever.json";
  pub const GITHUB_URL: &str =
 -    "https://raw.githubusercontent.com/bizkut/github-wow-addon-catalogue/main/addons.csv";
-+    "https://raw.githubusercontent.com/dorupopacaliman/github-wow-addon-catalogue/main/addons.csv";
++    "https://raw.githubusercontent.com/heydoru/github-wow-addon-catalogue/main/addons.csv";
  pub const BUNDLED_GITHUB: &str = include_str!("../../catalog/github.csv");
 +/// Official releases of add-ons that the pointer list only knows on CurseForge.
 +pub const EXTRA_URL: &str =
-+    "https://raw.githubusercontent.com/dorupopacaliman/github-wow-addon-catalogue/main/extra.json";
++    "https://raw.githubusercontent.com/heydoru/github-wow-addon-catalogue/main/extra.json";
 +pub const BUNDLED_EXTRA: &str = include_str!("../../catalog/extra.json");
 +/// The latest release of every repository here, see `resolve_cache`.
 +pub const RELEASES_URL: &str =
-+    "https://raw.githubusercontent.com/dorupopacaliman/github-wow-addon-catalogue/main/releases.json";
++    "https://raw.githubusercontent.com/heydoru/github-wow-addon-catalogue/main/releases.json";
 +pub const BUNDLED_RELEASES: &str = include_str!("../../catalog/releases.json");
 +
 +/// Where an index may come from.

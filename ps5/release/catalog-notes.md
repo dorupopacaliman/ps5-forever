@@ -20,4 +20,4 @@ Battle.net launcher for World of Warcraft (Retail, Classic and Forever) with a b
 - In Battle.net, press on a text box, such as the friend search or the login
   code, to open the PS5 keyboard.
 
-[Install guide and controls](https://github.com/dorupopacaliman/ps5-forever#readme)
+[Install guide and controls](https://github.com/heydoru/ps5-forever#readme)

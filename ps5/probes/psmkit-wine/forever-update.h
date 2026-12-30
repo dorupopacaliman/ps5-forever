@@ -8,8 +8,8 @@
 #include "forever-download.h"
 #include "forever-setup.h"
 
-#define FOREVER_UPDATE_URL "https://api.github.com/repos/dorupopacaliman/ps5-forever/releases/latest"
-#define FOREVER_UPDATE_DOWNLOAD_URL "https://github.com/dorupopacaliman/ps5-forever/releases/download/"
+#define FOREVER_UPDATE_URL "https://api.github.com/repos/heydoru/ps5-forever/releases/latest"
+#define FOREVER_UPDATE_DOWNLOAD_URL "https://github.com/heydoru/ps5-forever/releases/download/"
 #define FOREVER_UPDATE_ASSET "PPSA99030.zip"
 #define FOREVER_UPDATE_MAX_BYTES (2ull << 30)
 #define FOREVER_UPDATE_REPLY_BYTES (256 * 1024)

@@ -32,7 +32,7 @@ not tested.
 ## Install
 
 1. Download `PPSA99030.zip` from the
-   [latest release](https://github.com/dorupopacaliman/ps5-forever/releases/latest).
+   [latest release](https://github.com/heydoru/ps5-forever/releases/latest).
 2. Unzip it and copy the `PPSA99030` folder to a place ShadowMountPlus scans,
    such as `/data/homebrew/PPSA99030`. An external drive works too.
 3. Let ShadowMountPlus register it, then start **Forever Launcher** from the
@@ -145,7 +145,7 @@ yourself; the Installed tab says what is missing. Press
 
 **Find:** the first row is for searching and for adding from GitHub. Type part
 of a name or description, or `owner/repo` or a GitHub link. Find covers
-[Forever's GitHub addon catalogue](https://github.com/dorupopacaliman/github-wow-addon-catalogue)
+[Forever's GitHub addon catalogue](https://github.com/heydoru/github-wow-addon-catalogue)
 (a fork of [bizkut's](https://github.com/bizkut/github-wow-addon-catalogue),
 based on [layday's](https://github.com/layday/github-wow-addon-catalogue)),
 WoWInterface and Tukui, for Retail, Classic, Anniversary, Classic Era and

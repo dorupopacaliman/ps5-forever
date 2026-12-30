@@ -699,7 +699,7 @@ Classic Era failure is not established.
   Generated notices include the catalogue attribution and full GPL-3.0 text.
 - `0009-own-catalogue-release-streams.patch` switches both the runtime endpoint
   and bundled input schema to
-  [Forever's catalogue fork](https://github.com/dorupopacaliman/github-wow-addon-catalogue),
+  [Forever's catalogue fork](https://github.com/heydoru/github-wow-addon-catalogue),
   derived from layday's GPL-3.0 data. Optional trailing CSV fields select a
   literal release-tag prefix, an exact or single-wildcard asset name, and the
   installed folder set. Plain layday-format rows still parse with empty
