@@ -1,0 +1,166 @@
+/* The update question that comes by itself, with the launcher's own input code
+ * (title/main.c) and menu: only a press that is meant for it may answer it. */
+#include <assert.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "../../title/forever-menu.h"
+#include "../../title/input.h"
+#include "../../title/pointer.h"
+
+#define PS5_TITLE_EMBEDDED 1
+
+static pthread_mutex_t message_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct forever_menu_state menu;
+static int input_draining, pending_update_offer, pad_unknown = 1, physical_stick, pad_event;
+static uint64_t input_ready_at, clock_us = 1000000;
+static uint8_t physical_keys[256];
+static uint32_t physical_pad, physical_mouse, menu_pad;
+static enum forever_menu_command menu_ime_command, last;
+static int forwarded, ime_open, game_starting, opened;
+static const char *latest = "99.0";
+
+static uint64_t now_us(void) { return clock_us; }
+static int ime_is_open(void) { return ime_open; }
+int forever_title_game_starting(void) { return game_starting; }
+static void render_menu(void) {}
+void pointer_cancel(void) {}
+static void title_desktop_installer_user_input(void) {}
+static void on_pointer(const struct pointer_event *event, void *context) { (void)event; (void)context; }
+void pointer_input(const struct input_event *event, pointer_handler handler, void *context)
+{
+    (void)event; (void)handler; (void)context;
+    if (!forever_menu_is_open(&menu)) forwarded++; /* to Battle.net */
+}
+static void close_menu(void) { menu.page = FOREVER_MENU_CLOSED; input_draining = 1; }
+static void open_menu(void)
+{
+    struct forever_menu_values values = {0};
+    snprintf(values.latest, sizeof(values.latest), "%s", latest);
+    forever_menu_open(&menu, &values);
+    menu_pad = physical_pad;
+    opened++;
+}
+static void apply_menu_result(struct forever_menu_result result)
+{
+    last = result.command;
+    if (last == FOREVER_MENU_COMMAND_CLOSE) close_menu();
+    if (last == FOREVER_MENU_COMMAND_ADDONS_SEARCH_IME) menu_ime_command = last;
+}
+#include "update-offer.inc"
+
+static void sample(uint32_t pad, int connected, int intercepted)
+{
+    on_input(&(struct input_event){.kind = INPUT_PAD, .code = pad, .connected = connected,
+                                   .intercepted = intercepted, .ry = 128}, NULL);
+}
+static void frame_end(void)
+{
+    if (input_draining) end_draining(now_us());
+    update_offer_frame();
+    clock_us += 16667;
+}
+static void frame(uint32_t pad) { sample(pad, 1, 0); frame_end(); }
+static void frames(int count, uint32_t pad) { while (count--) frame(pad); }
+static void away(int off) { sample(0, !off, !off); frame_end(); }
+
+static void offer(void)
+{
+    menu.page = FOREVER_MENU_CLOSED;
+    last = FOREVER_MENU_COMMAND_NONE;
+    frames(60, 0);
+    title_desktop_update_offer();
+    frame(0);
+    assert(menu.page == FOREVER_MENU_CONFIRM_UPDATE && menu.offered);
+}
+
+int main(void)
+{
+    forever_menu_init(&menu);
+    /* A press at that moment was for Battle.net, also when it is held for long. */
+    offer();
+    frames(3, PAD_CROSS);
+    frames(3, 0);
+    frames(3, PAD_CROSS);
+    frames(200, PAD_CROSS);
+    assert(!last && menu.page == FOREVER_MENU_CONFIRM_UPDATE);
+    frames(2, 0);
+    frame(PAD_CROSS);
+    assert(last == FOREVER_MENU_COMMAND_UPDATE);
+
+    /* Circle closes it, and does not reach Battle.net. */
+    offer();
+    frames(60, 0);
+    forwarded = 0;
+    frames(5, PAD_CIRCLE);
+    assert(last == FOREVER_MENU_COMMAND_CLOSE && !forever_menu_is_open(&menu) && !forwarded);
+    frames(60, 0);
+    assert(!forever_menu_is_open(&menu)); /* until the next start */
+
+    /* The PS5's own menu over it, or the controller off, during the wait and
+     * after it: Cross is still held when it is back. */
+    for (int way = 0; way < 4; way++)
+    {
+        offer();
+        frames(way & 1 ? 60 : 0, 0);
+        for (int i = 0; i < 60; i++) away(way & 2);
+        frames(30, PAD_CROSS);
+        assert(!last && menu.page == FOREVER_MENU_CONFIRM_UPDATE);
+        frames(2, 0);
+        frame(PAD_CROSS);
+        assert(last == FOREVER_MENU_COMMAND_UPDATE);
+    }
+    /* The keyboard can be used meanwhile. */
+    offer();
+    for (int i = 0; i < 60; i++) away(1);
+    assert(!input_draining);
+    /* Two samples in one frame: the press was made before the end of the wait. */
+    offer();
+    frames(10, PAD_CROSS);
+    clock_us += 1000000;
+    sample(0, 1, 0);
+    frame(PAD_CROSS);
+    assert(!last);
+    frames(2, 0);
+    frame(PAD_CROSS);
+    assert(last == FOREVER_MENU_COMMAND_UPDATE);
+
+    /* It waits for an open menu and the keyboard, and for nothing after Play. */
+    menu.page = FOREVER_MENU_CLOSED;
+    frames(60, 0);
+    opened = 0;
+    open_menu();
+    title_desktop_update_offer();
+    frames(5, 0);
+    assert(menu.page == FOREVER_MENU_MAIN && opened == 1);
+    menu.page = FOREVER_MENU_CLOSED;
+    ime_open = 1;
+    frames(5, 0);
+    assert(opened == 1);
+    ime_open = 0;
+    frame(0);
+    assert(opened == 2 && menu.offered);
+    menu.page = FOREVER_MENU_CLOSED;
+    frames(60, 0);
+    game_starting = 1;
+    title_desktop_update_offer();
+    frames(5, 0);
+    game_starting = 0;
+    frames(5, 0);
+    assert(opened == 2);
+    /* The version that is installed. */
+    latest = "0.1";
+    title_desktop_update_offer();
+    frames(5, 0);
+    assert(!forever_menu_is_open(&menu));
+
+    /* Triangle in Find: the same sample does nothing else. */
+    menu.page = FOREVER_MENU_ADDON_PAGE;
+    menu.addon_tab = FOREVER_ADDON_FIND;
+    frames(60, 0);
+    frame(PAD_TRIANGLE | PAD_CROSS);
+    assert(menu_ime_command == FOREVER_MENU_COMMAND_ADDONS_SEARCH_IME && last == menu_ime_command);
+    puts("update offer: all tests passed");
+    return 0;
+}

@@ -408,87 +408,219 @@ int unpack(mz_zip_archive *zip, const File &file, int directory, const std::stri
     fchmod(target.get(), 0755);
     return fsync(target.get()) || target.close_now() ? -errno : 0;
 }
-} // namespace
+using Progress = std::function<bool(std::uint64_t, std::uint64_t)>;
+constexpr std::size_t kMaxParts = 128;
 
-int update_stage(const std::string &app, int archive, std::uint64_t size, const Digest &digest,
-                 const std::function<bool(std::uint64_t, std::uint64_t)> &progress, std::string &error)
+// A release of which only the end is here, from the central directory on, and
+// one file at a time.
+struct Parts
 {
-    std::vector<char> buffer(kBuffer);
-    std::vector<File> files, changed;
-    std::uint64_t total = size, done = 0, needed = kSpare;
-    struct statvfs space{};
-    Zip zip;
-    std::string plan;
-    int result;
-    const Fd folder(open_app(app, error));
-    if (folder.get() < 0) return folder.get();
+    std::string end;
+    std::uint64_t end_at = 0;
+    std::vector<Digest> digests;
+    std::vector<std::uint64_t> starts; // of each file, and end_at
+    int part = -1;                     // file `current`
+    std::size_t current = 0;
+    const FetchPart &fetch;
+
+    explicit Parts(const FetchPart &how) : fetch(how) {}
+    std::uint64_t size(std::size_t file) const { return starts[file + 1] - starts[file]; }
+};
+
+std::size_t read_parts(void *opaque, mz_uint64 offset, void *buffer, std::size_t count)
+{
+    auto &parts = *static_cast<Parts *>(opaque);
+    if (offset >= parts.end_at)
     {
-        const Fd old(open_directory(folder.get(), AW_UPDATE_DIRECTORY));
+        if (offset - parts.end_at > parts.end.size() || count > parts.end.size() - (offset - parts.end_at)) return 0;
+        std::memcpy(buffer, parts.end.data() + (offset - parts.end_at), count);
+        return count;
+    }
+    if (parts.part < 0 || offset < parts.starts[parts.current] || offset > parts.starts[parts.current + 1] ||
+        count > parts.starts[parts.current + 1] - offset) return 0;
+    return read_archive(&parts.part, offset - parts.starts[parts.current], buffer, count);
+}
+
+int read_index(int index, std::uint64_t size, Parts &parts)
+{
+    const auto number = [&](std::size_t at)
+    {
+        std::uint64_t value = 0;
+        for (unsigned i = 0; i < 8; i++)
+            value |= static_cast<std::uint64_t>(static_cast<unsigned char>(parts.end[at + i])) << (i * 8);
+        return value;
+    };
+    if (size < AW_INDEX_HEADER_BYTES || size > AW_INDEX_MAX_BYTES) return -EBADMSG;
+    parts.end.resize(size);
+    if (read_archive(&index, 0, parts.end.data(), size) != size) return -EIO;
+    const auto files = number(8);
+    parts.end_at = number(16);
+    if (!parts.end.starts_with(AW_INDEX_MAGIC) || !files || files > kMaxArchiveEntries ||
+        parts.end_at > kMaxArchiveBytes || size - AW_INDEX_HEADER_BYTES < files * sizeof(Digest)) return -EBADMSG;
+    parts.digests.resize(files);
+    std::memcpy(parts.digests.data(), parts.end.data() + AW_INDEX_HEADER_BYTES, files * sizeof(Digest));
+    parts.end.erase(0, AW_INDEX_HEADER_BYTES + files * sizeof(Digest));
+    return 0;
+}
+
+// Where each file is: one behind the other, from the first byte on.
+int find_parts(mz_zip_archive *zip, Parts &parts)
+{
+    const mz_uint count = mz_zip_reader_get_num_files(zip);
+    if (count != parts.digests.size() || zip->m_central_directory_file_ofs != parts.end_at) return -EBADMSG;
+    for (mz_uint index = 0; index < count; index++)
+    {
+        mz_zip_archive_file_stat info{};
+        if (!mz_zip_reader_file_stat(zip, index, &info) ||
+            (index ? info.m_local_header_ofs <= parts.starts.back() : info.m_local_header_ofs != 0)) return -EBADMSG;
+        parts.starts.push_back(info.m_local_header_ofs);
+    }
+    if (parts.starts.back() >= parts.end_at) return -EBADMSG;
+    parts.starts.push_back(parts.end_at);
+    return 0;
+}
+
+// The staging folder without an earlier update, or -errno.
+int begin_stage(int folder, std::string &error)
+{
+    int result;
+    {
+        const Fd old(open_directory(folder, AW_UPDATE_DIRECTORY));
         if (old.get() >= 0 && exists(old.get(), AW_UPDATE_PLAN) && exists(old.get(), AW_UPDATE_APPLYING))
             return fail(error, "an earlier update is not finished", EBUSY);
     }
     /* From here on a plan is that of this release. */
-    if ((result = remove_tree(folder.get(), AW_UPDATE_DIRECTORY)) || (result = sync_directory(folder.get())))
+    if ((result = remove_tree(folder, AW_UPDATE_DIRECTORY)) || (result = sync_directory(folder)))
         return fail(error, "removing an earlier update", result);
-    if ((result = check_archive(archive, size, digest,
-                                [&](std::uint64_t now) { return progress(now, total * 2); }, buffer)))
-        return fail(error, result == -EBADMSG ? "the download is damaged" : "checking the download", result);
-    zip.archive.m_pRead = read_archive;
-    zip.archive.m_pIO_opaque = &archive;
-    if (!(zip.open = mz_zip_reader_init(&zip.archive, size, 0)) || list_files(&zip.archive, files))
+    return 0;
+}
+
+// Compares every installed file, puts those that differ ready, and writes the
+// plan. `parts`: the files are still to come.
+int stage_files(int folder, mz_zip_archive *zip, Parts *parts, const Progress &progress,
+                std::vector<char> &buffer, std::string &error)
+{
+    std::vector<File> files, changed;
+    std::uint64_t total = 0, done = 0, needed = kSpare, all = 0;
+    struct statvfs space{};
+    std::string plan;
+    int result;
+    if (list_files(zip, files) || (parts && find_parts(zip, *parts)))
         return fail(error, "this is not a release of the launcher", EBADMSG);
-    total = 0;
     for (const auto &file : files) total += file.size;
-    /* The second half: every installed file is read once. */
     for (const auto &file : files)
     {
-        if ((result = same_installed(folder.get(), file, buffer)) < 0)
+        if ((result = same_installed(folder, file, buffer)) < 0)
             return fail(error, "reading " + file.path, result);
         const bool same = result;
         result = 0;
         done += file.size;
-        if (!progress(total + done, total * 2)) return fail(error, "canceled", ECANCELED);
+        if (!progress(done, total)) return fail(error, "canceled", ECANCELED);
         if (same) continue;
         /* The system loads these before the launcher can finish an update. */
         if (file.path.starts_with("sce_module/"))
             return fail(error, "this version has to be installed by hand", EXDEV);
-        if ((result = check_target(folder.get(), file.path)))
+        if ((result = check_target(folder, file.path)))
             return fail(error, "something else is in the place of " + file.path, result);
         changed.push_back(file);
         needed += file.size;
+        if (parts) all += parts->size(file.index);
     }
     File from;
     from.path = kLast;
-    if ((result = identify(folder.get(), from, buffer))) return fail(error, "reading " + from.path, result);
+    if ((result = identify(folder, from, buffer))) return fail(error, "reading " + from.path, result);
     plan = "from " + plan_line(from) + "\n";
     if (changed.empty()) return fail(error, "these files are already installed", EALREADY);
+    if (parts && (changed.size() > kMaxParts || all > parts->end_at / 2))
+        return fail(error, "most of the files differ", E2BIG);
     std::stable_partition(changed.begin(), changed.end(), [](const File &file) { return file.path != kLast; });
-    if (!fstatvfs(folder.get(), &space) &&
+    if (!fstatvfs(folder, &space) &&
         static_cast<std::uint64_t>(space.f_bavail) * space.f_frsize < needed)
         return fail(error, "not enough free space", ENOSPC);
-    if (mkdirat(folder.get(), AW_UPDATE_DIRECTORY, 0755))
+    if (mkdirat(folder, AW_UPDATE_DIRECTORY, 0755))
         return fail(error, "writing to the launcher's folder", errno);
     {
-        const Fd staging(open_directory(folder.get(), AW_UPDATE_DIRECTORY));
+        const Fd staging(open_directory(folder, AW_UPDATE_DIRECTORY));
+        std::uint64_t before = 0;
         if (staging.get() < 0) result = -errno;
         for (std::size_t i = 0; !result && i < changed.size(); i++)
         {
             const auto name = std::to_string(i);
-            if (!progress(total * 2, total * 2)) result = -ECANCELED;
-            else if (!(result = unpack(&zip.archive, changed[i], staging.get(), name)) &&
-                     (result = same_file(staging.get(), name, changed[i], buffer)) >= 0)
+            const auto index = changed[i].index;
+            if (!progress(total, total))
+            {
+                result = -ECANCELED;
+                break;
+            }
+            const Fd part(parts ? parts->fetch(parts->starts[index], parts->size(index), parts->digests[index],
+                                               before, all) : -1);
+            if (parts)
+            {
+                parts->part = part.get();
+                parts->current = index;
+                before += parts->size(index);
+                result = part.get() < 0 ? part.get() :
+                    check_archive(part.get(), parts->size(index), parts->digests[index],
+                                  [](std::uint64_t) { return true; }, buffer);
+            }
+            if (!result && !(result = unpack(zip, changed[i], staging.get(), name)) &&
+                (result = same_file(staging.get(), name, changed[i], buffer)) >= 0)
                 result = result ? 0 : -EIO;
             plan += plan_line(changed[i]) + " " + changed[i].path + "\n";
         }
+        if (parts) parts->part = -1;
         plan += last_line(changed.size(), plan);
-        if (!result && !(result = sync_directory(staging.get())) && !(result = sync_directory(folder.get())) &&
-            !(result = progress(total * 2, total * 2) ? 0 : -ECANCELED))
+        if (!result && !(result = sync_directory(staging.get())) && !(result = sync_directory(folder)) &&
+            !(result = progress(total, total) ? 0 : -ECANCELED))
             result = write_file(staging.get(), AW_UPDATE_PLAN, plan);
     }
     if (!result) return 0;
-    remove_tree(folder.get(), AW_UPDATE_DIRECTORY);
+    remove_tree(folder, AW_UPDATE_DIRECTORY);
     return fail(error, result == -ENOSPC ? "not enough free space" :
                        result == -ECANCELED ? "canceled" : "preparing the new files", result);
+}
+} // namespace
+
+int update_stage(const std::string &app, int archive, std::uint64_t size, const Digest &digest,
+                 const Progress &progress, std::string &error)
+{
+    std::vector<char> buffer(kBuffer);
+    Zip zip;
+    int result;
+    const Fd folder(open_app(app, error));
+    if (folder.get() < 0) return folder.get();
+    if ((result = begin_stage(folder.get(), error))) return result;
+    /* The first half; the installed files are the second. */
+    if ((result = check_archive(archive, size, digest,
+                                [&](std::uint64_t done) { return progress(done, size * 2); }, buffer)))
+        return fail(error, result == -EBADMSG ? "the download is damaged" : "checking the download", result);
+    zip.archive.m_pRead = read_archive;
+    zip.archive.m_pIO_opaque = &archive;
+    if (!(zip.open = mz_zip_reader_init(&zip.archive, size, 0)))
+        return fail(error, "this is not a release of the launcher", EBADMSG);
+    return stage_files(folder.get(), &zip.archive, nullptr,
+                       [&](std::uint64_t done, std::uint64_t total) { return progress(total + done, total * 2); },
+                       buffer, error);
+}
+
+int update_stage_parts(const std::string &app, int index, std::uint64_t size, const Digest &digest,
+                       const FetchPart &fetch, const Progress &progress, std::string &error)
+{
+    std::vector<char> buffer(kBuffer);
+    Parts parts(fetch);
+    Zip zip;
+    int result;
+    const Fd folder(open_app(app, error));
+    if (folder.get() < 0) return folder.get();
+    if ((result = begin_stage(folder.get(), error))) return result;
+    if ((result = check_archive(index, size, digest, [](std::uint64_t) { return true; }, buffer)) ||
+        (result = read_index(index, size, parts)))
+        return fail(error, "reading the list of files", result);
+    zip.archive.m_pRead = read_parts;
+    zip.archive.m_pIO_opaque = &parts;
+    if (!(zip.open = mz_zip_reader_init(&zip.archive, parts.end_at + parts.end.size(), 0)))
+        return fail(error, "this is not a release of the launcher", EBADMSG);
+    return stage_files(folder.get(), &zip.archive, &parts, progress, buffer, error);
 }
 
 int update_apply(const std::string &app, std::string &error)

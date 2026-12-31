@@ -1,6 +1,7 @@
 /* The launcher's side of an update (native-entry.c) with the real helper: the
  * first argument is addon-worker-host, the second an empty folder with the
- * launcher's folder "app" and "archive.zip" (test-addon-update.py). */
+ * launcher's folder "app", "archive.zip" and its "index" (test-addon-update.py),
+ * the third the hash of one of these, and the last says which: "whole" or "parts". */
 #include <assert.h>
 #include <errno.h>
 #include <netinet/in.h>
@@ -26,7 +27,8 @@
 #define MSG_NOSIGNAL 0
 #endif
 enum { PW_WRITEBROKER_SEND_OK, PW_WRITEBROKER_SEND_ELFLDR_UNAVAILABLE, PW_WRITEBROKER_SEND_ERROR = -1 };
-struct forever_release { char version[24], sha256[65]; uint64_t size; };
+struct forever_asset { char sha256[65]; uint64_t size; };
+struct forever_update_job { uint64_t before, all; };
 
 static const char *worker, *folder;
 static int dead_helper;
@@ -35,7 +37,10 @@ static pid_t helper;
 static int stop_after_send;
 static jmp_buf restarted;
 static int certain;
+static int fetched, fail_part = -1, cancel_part = -1, kill_part = -1; /* the parts of the ZIP */
+static uint64_t fetched_bytes;
 static void cancel(void);
+static int canceled(void);
 
 static int64_t io_now_ms(void)
 {
@@ -49,6 +54,26 @@ static void forever_update_say(const char *what, uint64_t done, uint64_t total)
     assert(!strcmp(what, "Preparing the update") && done <= total);
     if (progress == cancel_at) cancel();
     if (progress++ == kill_at) kill(helper, SIGKILL);
+}
+/* The launcher's download of a part. */
+static int forever_update_part(struct forever_update_job *job, const struct forever_asset *part, uint64_t offset)
+{
+    char path[1024], *bytes = malloc(part->size);
+    FILE *file;
+    assert(bytes && strlen(part->sha256) == 64 && job->before == fetched_bytes);
+    assert(job->before + part->size <= job->all);
+    fetched_bytes += part->size;
+    snprintf(path, sizeof(path), "%s/archive.zip", folder);
+    assert((file = fopen(path, "rb")) && !fseek(file, (long)offset, SEEK_SET));
+    assert(fread(bytes, 1, part->size, file) == part->size);
+    fclose(file);
+    snprintf(path, sizeof(path), "%s/part", folder);
+    assert((file = fopen(path, "wb")) && fwrite(bytes, 1, part->size, file) == part->size);
+    fclose(file);
+    free(bytes);
+    if (fetched == cancel_part) cancel();
+    if (fetched == kill_part) kill(helper, SIGKILL);
+    return fetched++ == fail_part || canceled() ? ECANCELED : 0;
 }
 /* The ELF loader: the connection is the helper's standard input. */
 static int pw_addon_worker_send(unsigned char *startup, int64_t deadline, int *connection, size_t *sent, int *error)
@@ -103,14 +128,17 @@ static int test_access(const char *path, int mode)
 #undef access
 
 static void cancel(void) { forever_update_installing.canceled = 1; }
+static int canceled(void) { return forever_update_installing.canceled; }
 
-static int run(uint32_t command, const struct forever_release *release, char *reason, size_t size)
+static int run(uint32_t command, const struct forever_asset *asset, char *reason, size_t size)
 {
     int result;
-    progress = sends = 0;
+    struct forever_update_job job = {0};
+    progress = sends = fetched = 0;
+    fetched_bytes = 0;
     forever_update_installing.canceled = 0;
     memset(reason, 0, size);
-    result = pw_update_run(command, release, reason, size, &certain);
+    result = pw_update_run(command, asset, &job, reason, size, &certain);
     waitpid(helper, NULL, 0);
     return result;
 }
@@ -119,16 +147,25 @@ static int planned(void) { return !test_access(FOREVER_UPDATE_PLANNED, F_OK); }
 
 int main(int argc, char **argv)
 {
-    struct forever_release release = {.version = "2.0.5"};
+    struct forever_asset release = {0};
     char reason[128], path[1024];
     struct stat info;
-    int result;
-    assert(argc == 4 && strlen(argv[3]) == 64);
+    int result, parts;
+    uint32_t stage;
+    /* After a failure of the parts: what GitHub can be to blame for, and nothing else. */
+    static const int whole[] = {-E2BIG, -EBADMSG, EBADMSG, EINVAL, 403, 404, 416, 502, (int)0x80431063};
+    static const int not_whole[] = {0, ENOSPC, EIO, EACCES, EROFS, ECANCELED, -ENOSPC, -EIO, -ECANCELED, -EBUSY, -EXDEV,
+                                    -EALREADY, -ECONNREFUSED};
+    for (size_t i = 0; i < sizeof(whole) / sizeof(whole[0]); i++) assert(forever_update_whole(whole[i]));
+    for (size_t i = 0; i < sizeof(not_whole) / sizeof(not_whole[0]); i++) assert(!forever_update_whole(not_whole[i]));
+    assert(argc == 5 && strlen(argv[3]) == 64);
     signal(SIGPIPE, SIG_IGN);
     worker = argv[1];
     folder = argv[2];
     memcpy(release.sha256, argv[3], 65);
-    snprintf(path, sizeof(path), "%s/archive.zip", folder);
+    parts = !strcmp(argv[4], "parts");
+    stage = parts ? AW_UPDATE_STAGE_PARTS : AW_UPDATE_STAGE;
+    snprintf(path, sizeof(path), "%s/%s", folder, parts ? "index" : "archive.zip");
     assert(!stat(path, &info));
     release.size = (uint64_t)info.st_size;
 
@@ -137,28 +174,43 @@ int main(int argc, char **argv)
     assert(!pw_update_finish() && !sends);
 
     unavailable = 10;
-    assert(run(AW_UPDATE_STAGE, &release, reason, sizeof(reason)) == -ECONNREFUSED && sends == 10);
+    assert(run(stage, &release, reason, sizeof(reason)) == -ECONNREFUSED && sends == 10);
     assert(strstr(reason, "ELF loader") && !certain);
     unavailable = 0;
 
     release.size++;
-    assert(run(AW_UPDATE_STAGE, &release, reason, sizeof(reason)) == -EBADMSG && strstr(reason, "damaged") && !planned());
+    assert(run(stage, &release, reason, sizeof(reason)) == -EBADMSG && strstr(reason, parts ? "list of files" : "damaged") && !planned());
     release.size--;
     release.sha256[63] = release.sha256[63] == '0' ? '1' : '0';
-    assert(run(AW_UPDATE_STAGE, &release, reason, 5) == -EBADMSG && !strcmp(reason, "the ")); /* no room for more */
+    assert(run(stage, &release, reason, 5) == -EBADMSG && !strcmp(reason, parts ? "read" : "the ")); /* no room for more */
     memcpy(release.sha256, argv[3], 65);
 
     cancel_at = 3;
-    result = run(AW_UPDATE_STAGE, &release, reason, sizeof(reason));
+    result = run(stage, &release, reason, sizeof(reason));
     assert(result == -ECANCELED && !planned());
     cancel_at = -1;
     kill_at = 3;
-    result = run(AW_UPDATE_STAGE, &release, reason, sizeof(reason));
+    result = run(stage, &release, reason, sizeof(reason));
     assert(result < 0 && strstr(reason, "stopped") && !planned() && !certain);
     kill_at = -1;
 
+    for (int at = 0; parts && at < 4; at++)
+    {
+        /* A part cannot be had, the user cancels meanwhile, or the helper ends. */
+        fail_part = at;
+        assert(run(stage, &release, reason, sizeof(reason)) == -ECANCELED && fetched == at + 1 && certain && !planned());
+        fail_part = -1;
+        cancel_part = at;
+        assert(run(stage, &release, reason, sizeof(reason)) == -ECANCELED && fetched == at + 1 && certain && !planned());
+        cancel_part = -1;
+        kill_part = at;
+        assert(run(stage, &release, reason, sizeof(reason)) < 0 && strstr(reason, "stopped") && !certain && !planned());
+        kill_part = -1;
+    }
+
     unavailable = 2; /* it was busy */
-    assert(!run(AW_UPDATE_STAGE, &release, reason, sizeof(reason)) && planned() && progress > 20 && sends == 3);
+    assert(!run(stage, &release, reason, sizeof(reason)) && planned() && progress > 20 && sends == 3);
+    assert(fetched == (parts ? 4 : 0));
 
     /* The next start replaces the files and starts again; that one goes on. */
     unavailable = 10; /* or cannot yet: a helper of an earlier start may still be at it */
@@ -196,6 +248,6 @@ int main(int argc, char **argv)
     /* A damaged plan that was not begun is thrown away, and that is a new start too. */
     if (!setjmp(restarted)) assert(!pw_update_finish() && 0);
     assert(restarts == 2 && !planned() && !pw_update_finish());
-    puts("update-run: all tests passed");
+    printf("update-run (%s): all tests passed\n", argv[4]);
     return 0;
 }

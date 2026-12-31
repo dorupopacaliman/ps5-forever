@@ -99,9 +99,10 @@ or comma-separated; `#` starts a comment).
 
 Open it over Battle.net with **Options** or **F12**. Its title shows the
 launcher's version; the PS5's own Information screen can keep showing the first
-one you installed. When it starts, the launcher asks GitHub for a newer
-release, at most once a day, and never installs anything by itself. From the
-menu you can:
+one you installed. At every start the launcher asks GitHub for a newer release.
+If there is one it asks you: **Cross** updates, **Circle** closes the question
+until the next start. It never installs anything by itself. From the menu you
+can:
 
 - **update the launcher**: the first row, only there when there is a newer
   release (see [Updating](#your-data-updates-and-uninstalling));
@@ -133,8 +134,8 @@ desktop. Click it to bring Battle.net back.
 Open **Addons** before pressing Play. The list is on the left; the version,
 source, last update and description of the selected addon are on the right.
 **L1/R1**, **Left/Right** or a click switch between Installed, Find and ZIP
-files, **Up/Down** or the **right stick** move through the list, **L2/R2** pick
-the WoW version. **Cross** opens or installs, **Square** updates, **Triangle**
+files, **Up/Down** or the **right stick** move through the list, **L3** goes
+to its top, and from there to its end, **L2/R2** pick the WoW version. **Cross** opens or installs, **Square** updates, **Triangle**
 updates all, **R3** removes. Addons with an update are at the top of Installed.
 Changes load the next time WoW starts, or after `/reload`.
 
@@ -144,7 +145,8 @@ yourself; the Installed tab says what is missing. Press
 **Cross** on an addon with modules, such as Improved Forever, to choose them.
 
 **Find:** the first row is for searching and for adding from GitHub. Type part
-of a name or description, or `owner/repo` or a GitHub link. Find covers
+of a name or description, or `owner/repo` or a GitHub link. **Triangle** brings
+you there from anywhere in the list. Find covers
 [Forever's GitHub addon catalogue](https://github.com/heydoru/github-wow-addon-catalogue)
 (a fork of [bizkut's](https://github.com/bizkut/github-wow-addon-catalogue),
 based on [layday's](https://github.com/layday/github-wow-addon-catalogue)),
@@ -225,8 +227,9 @@ Battle.net opens instead.
 Everything that is yours (Battle.net, WoW, settings, `Lossless.dll`, shader
 cache) lives in **`/data/forever`**. The app folder holds only the app.
 
-- **Update:** from 2.0.4 on, choose **Update to …** in the Forever menu. It
-  downloads about 400 MB, checks it, closes Battle.net and restarts the
+- **Update:** from 2.0.4 on, choose **Update to …** in the Forever menu, or
+  **Update** when the launcher asks at its start. It downloads what changed, or
+  the whole app (about 400 MB) when that is not possible, checks it, closes Battle.net and restarts the
   launcher. If the PS5 turns off meanwhile, start the launcher again: it
   finishes the update or stays on the old version.
 - **Update by hand:** close the app and replace only the `PPSA99030` app folder.

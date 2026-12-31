@@ -46,7 +46,7 @@ static inline int forever_menu_diag_parse(
         {"OPTIONS", PAD_OPTIONS}, {"UP", PAD_UP}, {"DOWN", PAD_DOWN},
         {"LEFT", PAD_LEFT}, {"RIGHT", PAD_RIGHT}, {"CROSS", PAD_CROSS},
         {"CIRCLE", PAD_CIRCLE}, {"L1", PAD_L1}, {"R1", PAD_R1},
-        {"SQUARE", PAD_SQUARE}, {"TRIANGLE", PAD_TRIANGLE}, {"R3", PAD_R3},
+        {"SQUARE", PAD_SQUARE}, {"TRIANGLE", PAD_TRIANGLE}, {"L3", PAD_L3}, {"R3", PAD_R3},
         {"L2", PAD_L2},
     };
     static const struct { const char *name; uint32_t code; } keys[] = {

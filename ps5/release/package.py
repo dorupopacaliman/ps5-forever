@@ -3,7 +3,9 @@
 
     python3 ps5/release/package.py --tag 02.000.000 [--title DIR] [--out DIR]
 
-Writes <out>/PPSA99030.zip with the PPSA99030/ app folder at its top, the
+Writes <out>/PPSA99030.zip with the PPSA99030/ app folder at its top, and
+<out>/PPSA99030.files, the index with which the launcher downloads only what
+changed (AW_INDEX_MAGIC in ps5/addon-worker/protocol.h). Both are the
 same bytes for the same build: sorted entries, fixed times and modes. The
 tag must be the content version (NN.NNN.NNN) in both the source and the
 built sce_sys/param.json. Qualification receipts stay out (they are build
@@ -17,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import struct
 import sys
 import tempfile
 import zipfile
@@ -168,6 +171,29 @@ def write_archive(destination, entries, runtime_names, jobs):
                 temporary.close()
 
 
+def write_index(zip_path):
+    """Writes the hash of the ZIP and of each file's part of it, and the ZIP's own
+    directory. Returns the path, and the hash of the ZIP."""
+    with zipfile.ZipFile(zip_path) as archive:
+        starts = [info.header_offset for info in archive.infolist()] + [archive.start_dir]
+    if starts[0] != 0 or any(a >= b for a, b in zip(starts, starts[1:])):
+        raise SystemExit(f"{zip_path}: the files are not one behind the other")
+    whole, hashes = hashlib.sha256(), []
+    with zip_path.open("rb") as source:
+        for start, end in zip(starts, starts[1:]):
+            part = source.read(end - start)
+            whole.update(part)
+            hashes.append(hashlib.sha256(part).digest())
+        directory = source.read()
+    whole.update(directory)
+    index = zip_path.with_suffix(".files")
+    temporary = index.with_suffix(".files.tmp")
+    temporary.write_bytes(struct.pack("<8sQQ", b"FUPLIST1", len(hashes), starts[-1]) + whole.digest() +
+                          b"".join(hashes) + directory)
+    temporary.replace(index)
+    return index, whole.hexdigest()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--tag", required=True, help="contentVersion, e.g. 02.000.000 for release 2.0")
@@ -209,11 +235,9 @@ def main() -> int:
         temporary.unlink()
         raise SystemExit(f"{zip_path.name} is {size} bytes, over the catalog's 2 GiB")
     temporary.replace(zip_path)
-    digest = hashlib.sha256()
-    with zip_path.open("rb") as source:
-        while chunk := source.read(1 << 20):
-            digest.update(chunk)
-    print(f"{zip_path} files={len(entries)} bytes={size} sha256={digest.hexdigest()}")
+    index, digest = write_index(zip_path)
+    print(f"{zip_path} files={len(entries)} bytes={size} sha256={digest}")
+    print(f"{index} bytes={index.stat().st_size}")
     return 0
 
 

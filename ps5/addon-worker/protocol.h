@@ -50,16 +50,36 @@
  * is {u32 magic, u32 version, u32 command, u32 0, u64 size, sha256[32]}, the
  * rest zero. It is answered on the same connection with replies as above:
  * PROGRESS, then one COMPLETE whose path is the reason of a failure. An older or
- * newer launcher may finish the update, so the frame and the files stay as is. */
+ * newer launcher may finish the update, so the frame and the files stay as is.
+ *
+ * STAGE is given the release's ZIP file, STAGE_PARTS only its index, whose size
+ * and hash are then in the frame. It asks for each part of the ZIP that it needs
+ * with a READY: done = offset, total = length, files and write_ms = bytes asked
+ * for before and in all, and the hash. The launcher answers with one byte: 1 when
+ * the part is in AW_UPDATE_PART, 0 to stop, which it may also send at any time. */
 #define AW_UPDATE_MAGIC 0x31505546u /* "FUP1" little-endian */
 #define AW_UPDATE_VERSION 1u
 #define AW_UPDATE_STAGE 1u
 #define AW_UPDATE_APPLY 2u
+#define AW_UPDATE_STAGE_PARTS 3u
 #define AW_UPDATE_PORT 9144u /* held while it runs, so that there is one at a time */
-#define AW_UPDATE_ARCHIVE "/data/forever/update/PPSA99030.zip"
+#define AW_UPDATE_FOLDER "/data/forever/update"
+#define AW_UPDATE_ARCHIVE AW_UPDATE_FOLDER "/PPSA99030.zip"
+#define AW_UPDATE_INDEX AW_UPDATE_FOLDER "/PPSA99030.files"
+#define AW_UPDATE_PART AW_UPDATE_FOLDER "/part"
 #define AW_UPDATE_DIRECTORY ".forever-update" /* in the launcher's folder */
 #define AW_UPDATE_PLAN "plan"
 #define AW_UPDATE_APPLYING "applying"
 #define AW_TITLE_ID "PPSA99030"
+
+/* The index of a release (release/package.py): this text, {u64 files, u64 where
+ * the ZIP's central directory begins}, the SHA-256 of the whole ZIP that it is
+ * for (the launcher compares it with that of the release), one SHA-256 for each file's part of the
+ * ZIP in its order, from its local header to the next one, and then the ZIP from
+ * the central directory to its end. */
+#define AW_INDEX_MAGIC "FUPLIST1"
+#define AW_INDEX_ZIP_HASH 24u /* where that is */
+#define AW_INDEX_HEADER_BYTES 56u
+#define AW_INDEX_MAX_BYTES (8u << 20)
 
 #endif

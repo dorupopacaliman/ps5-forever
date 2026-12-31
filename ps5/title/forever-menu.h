@@ -146,6 +146,7 @@ enum forever_addon_button
     FOREVER_ADDON_R2,
     FOREVER_ADDON_SQUARE,
     FOREVER_ADDON_TRIANGLE,
+    FOREVER_ADDON_L3, /* the first row, or the last */
     FOREVER_ADDON_R3,
 };
 
@@ -247,6 +248,7 @@ struct forever_menu_state
     enum forever_menu_page page;
     enum forever_menu_item selected;
     int confirmation_selected; /* zero is Cancel, deliberately the default */
+    int offered; /* the update question came by itself: Cancel closes the menu */
     struct forever_menu_values values;
     int voice_downloading;
     int updating; /* the progress page is that of an update, which Back cancels */
@@ -307,6 +309,8 @@ int forever_menu_newer(const char *version);
 void forever_menu_init(struct forever_menu_state *menu);
 void forever_menu_open(struct forever_menu_state *menu, const struct forever_menu_values *values);
 int forever_menu_is_open(const struct forever_menu_state *menu);
+/* Right after it was opened: asks about the newer version. Zero without one. */
+int forever_menu_offer_update(struct forever_menu_state *menu);
 void forever_menu_move(struct forever_menu_state *menu, int direction);
 struct forever_menu_result forever_menu_select(struct forever_menu_state *menu);
 struct forever_menu_result forever_menu_addon_button(

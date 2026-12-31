@@ -259,7 +259,7 @@ bool is_update(const Startup &startup)
 }
 
 int run_update(const Startup &startup, const std::string &link, const std::string &mounted,
-               const std::string &archive_path)
+               const std::string &archive_path, const std::string &index_path, const std::string &part_path)
 {
     const auto command = get_u32(startup.data() + 8);
     const auto size = get_u64(startup.data() + 16);
@@ -279,24 +279,41 @@ int run_update(const Startup &startup, const std::string &link, const std::strin
         result = -ENXIO;
     else if (command == AW_UPDATE_APPLY)
         result = update_apply(app, error);
-    else if (command == AW_UPDATE_STAGE)
+    else if (command == AW_UPDATE_STAGE || command == AW_UPDATE_STAGE_PARTS)
     {
-        const int archive = open(archive_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-        result = archive < 0 ? -errno : update_stage(app, archive, size, digest,
-            [&](std::uint64_t done, std::uint64_t total)
-            {
-                const auto percent = total ? done * 100 / total : 0;
-                // Also while nothing changes: the title may have gone.
-                pollfd title{STDIN_FILENO, POLLIN, 0};
-                if (poll(&title, 1, 0) > 0)
-                    return false;
-                if (percent == shown)
-                    return true;
-                shown = percent;
-                return send_reply(STDIN_FILENO, Phase::progress, 0, done, total);
-            }, error);
-        if (archive >= 0)
-            close(archive);
+        const bool whole = command == AW_UPDATE_STAGE;
+        const auto progress = [&](std::uint64_t done, std::uint64_t total)
+        {
+            const auto percent = total ? done * 100 / total : 0;
+            // Also while nothing changes: the title may have gone.
+            pollfd title{STDIN_FILENO, POLLIN, 0};
+            if (poll(&title, 1, 0) > 0)
+                return false;
+            if (percent == shown)
+                return true;
+            shown = percent;
+            return send_reply(STDIN_FILENO, Phase::progress, 0, done, total);
+        };
+        // Time enough for the download of one part; the title's end is seen at once.
+        const auto fetch = [&](std::uint64_t offset, std::uint64_t length, const Digest &part,
+                               std::uint64_t before, std::uint64_t all)
+        {
+            ExtractTimes times{};
+            unsigned char answer = 0;
+            times.files = before;
+            times.write_ms = all;
+            if (!send_reply(STDIN_FILENO, Phase::ready, 0, offset, length, &times, &part) ||
+                !transfer(STDIN_FILENO, &answer, 1, false, monotonic_ms() + kOperationMs) || !answer)
+                return -ECANCELED;
+            const int file = open(part_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+            return file < 0 ? -errno : file;
+        };
+        const int file = open((whole ? archive_path : index_path).c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        result = file < 0 ? -errno :
+                 whole ? update_stage(app, file, size, digest, progress, error) :
+                         update_stage_parts(app, file, size, digest, fetch, progress, error);
+        if (file >= 0)
+            close(file);
     }
     log_line("update command=%u result=%d%s%s app=%s", command, result, error.empty() ? "" : " ",
              error.c_str(), app.c_str());
@@ -914,13 +931,14 @@ int main()
 #ifdef FOREVER_ADDON_WORKER_CONSOLE
     if (read_startup(startup) && is_update(startup))
         return run_update(startup, "/user/app/" AW_TITLE_ID "/mount.lnk", "/system_ex/app/" AW_TITLE_ID,
-                          AW_UPDATE_ARCHIVE);
+                          AW_UPDATE_ARCHIVE, AW_UPDATE_INDEX, AW_UPDATE_PART);
 #else
     if (const char *test = std::getenv("FOREVER_ADDON_WORKER_UPDATE"))
     {
         const std::string folder = test;
         return read_startup(startup) && is_update(startup) ?
-            run_update(startup, folder + "/mount.lnk", folder + "/mounted", folder + "/archive.zip") : 1;
+            run_update(startup, folder + "/mount.lnk", folder + "/mounted", folder + "/archive.zip",
+                       folder + "/index", folder + "/part") : 1;
     }
 #endif
     if (!read_token(startup) || !make_root())

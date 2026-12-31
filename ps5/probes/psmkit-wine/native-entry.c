@@ -449,9 +449,10 @@ static int pw_forever_restart_broker(const char *);
 static void pw_forever_permission_stop(const char *, const char *);
 #if !PW_RUNTIME_HEADLESS
 static int pw_writebroker_remove_path(const char *path);
-struct forever_release;
-static int pw_update_run(uint32_t command, const struct forever_release *release, char *reason, size_t size,
-                         int *certain);
+struct forever_asset;
+struct forever_update_job;
+static int pw_update_run(uint32_t command, const struct forever_asset *asset, struct forever_update_job *job,
+                         char *reason, size_t size, int *certain);
 static int pw_update_marked(const char *path);
 #endif
 
@@ -473,6 +474,16 @@ static int forever_update_reserve(int reserve)
     pthread_mutex_lock(&game_lock);
     if (reserve && game_relaunch_pending) result = -EBUSY;
     else game_refused = reserve;
+    pthread_mutex_unlock(&game_lock);
+    return result;
+}
+
+/* Play was pressed: this app is about to become the game. */
+int forever_title_game_starting(void)
+{
+    int result;
+    pthread_mutex_lock(&game_lock);
+    result = game_relaunch_pending;
     pthread_mutex_unlock(&game_lock);
     return result;
 }
@@ -2019,6 +2030,7 @@ static void *pw_forever_init_watch(void *unused)
 
 #if !PW_RUNTIME_HEADLESS
 void title_desktop_menu_status(const char *, int);
+void title_desktop_update_offer(void);
 
 #define FOREVER_UPDATE_PATH FOREVER_STATE "/latest-release.txt"
 
@@ -2037,9 +2049,7 @@ int forever_title_menu_load(struct forever_menu_values *values)
     int touchpad = forever_menu_read_switch(
         FOREVER_DRIVE_C "/wineps5-mouse.txt", "touchpad_mouse", 1, &values->touchpad_mouse);
     struct stat model;
-    struct forever_update update;
-    forever_update_load(FOREVER_UPDATE_PATH, &update);
-    snprintf(values->latest, sizeof(values->latest), "%s", update.latest);
+    forever_update_load(FOREVER_UPDATE_PATH, values->latest);
     if (error || language || touchpad) return error ? error : language ? language : touchpad;
     /* On, but still served by the previous pin: offer the new model. */
     if (values->voice && (stat(FOREVER_VOICE_MODEL_PATH, &model) ||
@@ -2255,8 +2265,9 @@ static void forever_request_cancel(struct forever_request *state)
     pthread_mutex_unlock(&state->lock);
 }
 
-/* One request at the start of the launcher, on a thread of its own. The menu
- * reads the answer from the file whenever it opens. */
+/* One request at every start of the launcher, on a thread of its own. The menu
+ * reads the answer from the file whenever it opens, and asks about a newer
+ * version by itself: at every start, whatever was answered before. */
 static struct forever_request forever_update_asking = {PTHREAD_MUTEX_INITIALIZER, 0, -1};
 static struct forever_request forever_update_installing = {PTHREAD_MUTEX_INITIALIZER, 0, -1};
 static pthread_t forever_update_thread;
@@ -2269,21 +2280,36 @@ static void *forever_update_worker(void *unused)
         .info = &info, .canceled = forever_request_canceled, .request = forever_request_active,
         .opaque = &forever_update_asking};
     const char *step = "creating state directory";
-    struct forever_update update;
+    struct forever_release release = {0};
     int result = forever_mkdirs(FOREVER_STATE);
     (void)unused;
-    if (!result) result = forever_update_check(FOREVER_UPDATE_PATH, (long long)time(NULL), &download, &step);
-    forever_update_load(FOREVER_UPDATE_PATH, &update);
-    io_log("forever: newest release version=%s result=%#x status=%d%s%s", update.latest, result,
+    if (!result) result = forever_update_check(FOREVER_UPDATE_PATH, &download, &release, &step);
+    io_log("forever: newest release version=%s result=%#x status=%d%s%s", release.version, result,
            info.status, result ? " step=" : "", result ? step : "");
+    if (!result && release.archive.size && forever_menu_newer(release.version)) title_desktop_update_offer();
     return NULL;
+}
+
+#define FOREVER_UPDATE_TEMPORARY AW_UPDATE_FOLDER "/download" /* until it is whole */
+
+static void forever_update_forget(void)
+{
+    unlink(AW_UPDATE_ARCHIVE);
+    unlink(AW_UPDATE_INDEX);
+    unlink(AW_UPDATE_PART);
+    unlink(FOREVER_UPDATE_TEMPORARY);
 }
 
 static void forever_update_start(void)
 {
-    /* Of an update that was interrupted; what it had prepared does not need them. */
-    unlink(AW_UPDATE_ARCHIVE);
-    unlink(AW_UPDATE_ARCHIVE ".part");
+    /* Of an update that was interrupted; what it had prepared does not need them.
+     * The menu is open to the user already, and may have begun another. */
+    if (!forever_title_menu_begin_lifetime())
+    {
+        forever_update_forget();
+        unlink(AW_UPDATE_ARCHIVE ".part"); /* of 2.0.5 and before */
+        forever_title_menu_finish_lifetime(FOREVER_MENU_IDLE);
+    }
     if (!pthread_create(&forever_update_thread, NULL, forever_update_worker, NULL))
         forever_update_started = 1;
 }
@@ -2737,89 +2763,174 @@ static void *pw_forever_menu_remove(void *argument)
 
 static void forever_update_say(const char *what, uint64_t done, uint64_t total)
 {
-    static int shown = -1; /* only the one update thread */
+    static const char *doing; /* only the one update thread */
+    static int shown = -1;
     char message[FOREVER_MENU_STATUS_BYTES];
     int percent = total ? (int)(done * 100 / total) : 0;
-    if (percent == shown) return;
+    if (percent == shown && what == doing) return;
     shown = percent;
+    doing = what;
     snprintf(message, sizeof(message), "%s\xe2\x80\xa6 %d%%", what, percent);
     title_desktop_menu_status(message, 0);
 }
 
-static void forever_update_downloading(void *unused, uint64_t total, uint64_t length)
+/* What one update downloads: the whole ZIP, or its index and then the parts that
+ * the helper asks for. */
+struct forever_update_job
 {
-    (void)unused;
-    forever_update_say("Downloading the update", total, length);
+    struct forever_https http;
+    struct forever_release release;
+    struct forever_download_info info;
+    char resolved[FOREVER_DOWNLOAD_URL_BYTES];
+    uint64_t before, all; /* of the parts */
+    int64_t asked;        /* when the helper asked for the first one */
+    int failed;           /* a part could not be had: why */
+    const char *step;
+};
+
+static void forever_update_downloading(void *opaque, uint64_t total, uint64_t length)
+{
+    const struct forever_update_job *job = opaque;
+    forever_update_say("Downloading the update", job->before + total, job->all ? job->all : length);
 }
 
-/* Downloads the newest release, has the helper put its files ready beside the
- * installed ones, and restarts: pw_update_finish then replaces them, before
- * anything of Wine is loaded. Until then nothing that is in use has changed. */
+static int forever_update_canceled(void *unused)
+{
+    (void)unused;
+    return forever_request_canceled(&forever_update_installing);
+}
+
+static void forever_update_active(void *unused, int request)
+{
+    (void)unused;
+    forever_request_active(&forever_update_installing, request);
+}
+
+/* `whole` is not zero for a part of the ZIP, `offset` where it begins. */
+static int forever_update_get(struct forever_update_job *job, const char *name, const struct forever_asset *asset,
+                              uint64_t offset, uint64_t whole, const char *destination)
+{
+    char url[sizeof(FOREVER_UPDATE_DOWNLOAD_URL FOREVER_UPDATE_INDEX) + sizeof(job->release.version) + 1];
+    uint64_t total, length;
+    struct forever_download download = {
+        .url = url, .part = FOREVER_UPDATE_TEMPORARY, .destination = destination,
+        .size = asset->size, .sha256 = asset->sha256, .resume = 1,
+        .offset = offset, .whole = whole, .resolved = whole ? job->resolved : NULL,
+        .info = &job->info, .canceled = forever_update_canceled, .request = forever_update_active,
+        .progress = forever_update_downloading, .opaque = job};
+    snprintf(url, sizeof(url), FOREVER_UPDATE_DOWNLOAD_URL "%s/%s", job->release.version, name);
+    return forever_download_run(job->http.tmpl, &download, &job->step, &total, &length);
+}
+
+/* For the helper: a part of the ZIP. */
+static int forever_update_part(struct forever_update_job *job, const struct forever_asset *part, uint64_t offset)
+{
+    if (!job->asked) job->asked = io_now_ms();
+    return job->failed = forever_update_get(job, FOREVER_UPDATE_ASSET, part, offset, job->release.archive.size,
+                                            AW_UPDATE_PART);
+}
+
+/* Is the whole ZIP worth a try after this failure of the parts? When they are
+ * too many, or what GitHub gave is not right: an HTTP status, an error of Sony's
+ * library, wrong bytes. Not for a full disk or whatever else is wrong here. */
+static int forever_update_whole(int result)
+{
+    return result == -E2BIG || result == -EBADMSG || result == EBADMSG || result == EINVAL ||
+           result >= 200 || result < -4096;
+}
+
+/* Has the helper put the new files ready, of the parts that changed or of the
+ * whole ZIP. Zero: the plan is there. */
+static int forever_update_stage(struct forever_update_job *job, int parts, char *reason, size_t size, int *certain)
+{
+    const struct forever_asset *asset = parts ? &job->release.index : &job->release.archive;
+    int64_t begun = io_now_ms();
+    int result;
+    reason[0] = 0;
+    *certain = 1;
+    job->before = job->all = 0;
+    job->asked = job->failed = 0;
+    memset(&job->info, 0, sizeof(job->info));
+    result = forever_update_get(job, parts ? FOREVER_UPDATE_INDEX : FOREVER_UPDATE_ASSET, asset, 0, 0,
+                                parts ? AW_UPDATE_INDEX : AW_UPDATE_ARCHIVE);
+    if (!result && parts)
+    {
+        job->step = "checking the list of files";
+        result = forever_update_index_check(AW_UPDATE_INDEX, job->release.archive.sha256);
+    }
+    if (!result)
+    {
+        job->step = "preparing the update";
+        result = pw_update_run(parts ? AW_UPDATE_STAGE_PARTS : AW_UPDATE_STAGE, asset, job, reason, size, certain);
+        if (*certain && job->failed)
+        {
+            /* The helper only knows that it was to stop. */
+            result = job->failed;
+            reason[0] = 0;
+        }
+        /* There was no plan before: it is there although its answer was lost. */
+        if (!*certain && pw_update_marked(FOREVER_UPDATE_PLANNED)) result = 0;
+    }
+    io_log("forever: update version=%s %s result=%#x status=%d%s%s %s requests=%u bytes=%llu download_ms=%llu "
+           "read_ms=%llu first_part_ms=%lld all_ms=%lld", job->release.version, parts ? "parts" : "whole", result, job->info.status,
+           result ? " step=" : "", result ? job->step : "", reason, job->info.requests,
+           (unsigned long long)job->info.bytes, (unsigned long long)job->info.all_ms,
+           (unsigned long long)job->info.read_ms,
+           (long long)(job->asked ? job->asked - begun : 0), (long long)(io_now_ms() - begun));
+    return result;
+}
+
+/* Downloads what changed in the newest release, has the helper put it ready
+ * beside the installed files, and restarts: pw_update_finish then replaces them,
+ * before anything of Wine is loaded. Until then nothing in use has changed. */
 static void *pw_forever_menu_update(void *unused)
 {
-    struct forever_https http = {-1, -1, -1, -1};
-    struct forever_release release = {0};
-    struct forever_download_info info = {0};
-    struct forever_download download = {
-        .info = &info, .canceled = forever_request_canceled, .request = forever_request_active,
-        .opaque = &forever_update_installing};
-    char url[sizeof(FOREVER_UPDATE_DOWNLOAD_URL FOREVER_UPDATE_ASSET) + sizeof(release.version) + 1];
+    struct forever_update_job job = {.http = {-1, -1, -1, -1}, .step = "creating the update folder"};
+    struct forever_download question = {
+        .info = &job.info, .canceled = forever_update_canceled, .request = forever_update_active};
     char message[FOREVER_MENU_STATUS_BYTES], reason[128] = "";
-    const char *step = "creating the update folder";
-    uint64_t total, length;
-    int certain, result = forever_mkdirs(FOREVER_ROOT "/update");
+    int certain, result = forever_mkdirs(AW_UPDATE_FOLDER);
     (void)unused;
     if (!result && pw_update_marked(FOREVER_UPDATE_PLANNED))
     {
-        step = "an update is ready already. Close Forever Launcher and start it again to finish it";
+        job.step = "an update is ready already. Close Forever Launcher and start it again to finish it";
         result = EALREADY;
     }
-    if (!result) result = forever_https_open(&http, &step);
-    if (!result) result = forever_update_newest(http.tmpl, &download, &release, &step);
-    if (!result && (!release.size || !forever_menu_newer(release.version)))
+    if (!result) result = forever_https_open(&job.http, &job.step);
+    if (!result) result = forever_update_newest(job.http.tmpl, &question, &job.release, &job.step);
+    if (!result && (!job.release.archive.size || !forever_menu_newer(job.release.version)))
     {
-        step = release.size ? "there is no newer version" : "this release cannot be installed from here";
+        job.step = job.release.archive.size ? "there is no newer version" : "this release cannot be installed from here";
         result = ENOENT;
     }
     if (!result)
     {
-        snprintf(url, sizeof(url), FOREVER_UPDATE_DOWNLOAD_URL "%s/" FOREVER_UPDATE_ASSET, release.version);
-        download.url = url;
-        download.part = AW_UPDATE_ARCHIVE ".part";
-        download.destination = AW_UPDATE_ARCHIVE;
-        download.size = release.size;
-        download.sha256 = release.sha256;
-        download.resume = 1;
-        download.progress = forever_update_downloading;
-        result = forever_download_run(http.tmpl, &download, &step, &total, &length);
+        int whole = !job.release.index.size;
+        if (!whole)
+        {
+            result = forever_update_stage(&job, 1, reason, sizeof(reason), &certain);
+            whole = certain && forever_update_whole(result) && !forever_update_canceled(NULL);
+            if (whole) forever_update_forget();
+        }
+        if (whole) result = forever_update_stage(&job, 0, reason, sizeof(reason), &certain);
     }
-    forever_https_close(&http);
-    if (!result)
-    {
-        step = "preparing the update";
-        result = pw_update_run(AW_UPDATE_STAGE, &release, reason, sizeof(reason), &certain);
-        /* There was no plan before: it is there although its answer was lost. */
-        if (!certain && pw_update_marked(FOREVER_UPDATE_PLANNED)) result = 0;
-    }
-    unlink(AW_UPDATE_ARCHIVE);
-    io_log("forever: update version=%s size=%llu result=%#x status=%d%s%s %s", release.version,
-           (unsigned long long)release.size, result, info.status, result ? " step=" : "",
-           result ? step : "", reason);
+    forever_https_close(&job.http);
+    forever_update_forget();
     if (result)
     {
-        if (forever_request_canceled(&forever_update_installing))
+        if (forever_update_canceled(NULL))
             snprintf(message, sizeof(message), "Update canceled. Nothing was changed.");
         else if (result == ENOSPC || result == -ENOSPC)
             snprintf(message, sizeof(message), "Not enough free space for the update. Nothing was changed.");
         else
             snprintf(message, sizeof(message), "Could not update: %s (%#x). Nothing was changed.",
-                     reason[0] ? reason : step, result);
+                     reason[0] ? reason : job.step, result);
         title_desktop_menu_status(message, 1);
         forever_update_reserve(0);
         forever_title_menu_finish_lifetime(FOREVER_MENU_IDLE);
         return NULL;
     }
-    snprintf(message, sizeof(message), "Restarting as version %s. Do not turn off the PS5...", release.version);
+    snprintf(message, sizeof(message), "Restarting as version %s. Do not turn off the PS5...", job.release.version);
     title_desktop_menu_status(message, FOREVER_MENU_STATUS_COMMITTED);
     result = pw_supervisor_quiesce_children();
     if (result) pw_supervisor_end_children();
@@ -3657,11 +3768,17 @@ static int pw_update_marked(const char *path)
     return !access(path, F_OK) || (errno != ENOENT && errno != ENOTDIR);
 }
 
+static uint64_t pw_update_u64(const unsigned char *bytes)
+{
+    return pw_addon_worker_get_u32(bytes) | (uint64_t)pw_addon_worker_get_u32(bytes + 4) << 32;
+}
+
 /* The helper as an updater (AW_UPDATE_MAGIC): 0, or -errno and its reason.
  * Canceling asks it to stop; its answer says whether it was in time. Not
- * *certain: no helper has said that none is at work any more. */
-static int pw_update_run(uint32_t command, const struct forever_release *release, char *reason, size_t size,
-                         int *certain)
+ * *certain: no helper has said that none is at work any more. `asset` is what it
+ * is to check; `job` gets the parts of the ZIP that it asks for. */
+static int pw_update_run(uint32_t command, const struct forever_asset *asset, struct forever_update_job *job,
+                         char *reason, size_t size, int *certain)
 {
     enum { QUIET_MS = 180000 }; /* one file of the release, on a slow drive */
     unsigned char startup[AW_STARTUP_BYTES], reply[AW_REPLY_BYTES];
@@ -3675,14 +3792,14 @@ static int pw_update_run(uint32_t command, const struct forever_release *release
         pw_addon_worker_put_u32(startup, AW_UPDATE_MAGIC);
         pw_addon_worker_put_u32(startup + 4, AW_UPDATE_VERSION);
         pw_addon_worker_put_u32(startup + 8, command);
-        if (release)
+        if (asset)
         {
-            pw_addon_worker_put_u32(startup + 16, (uint32_t)release->size);
-            pw_addon_worker_put_u32(startup + 20, (uint32_t)(release->size >> 32));
+            pw_addon_worker_put_u32(startup + 16, (uint32_t)asset->size);
+            pw_addon_worker_put_u32(startup + 20, (uint32_t)(asset->size >> 32));
             for (unsigned i = 0; i < 32; i++)
             {
                 unsigned value = 0;
-                sscanf(release->sha256 + i * 2, "%2x", &value);
+                sscanf(asset->sha256 + i * 2, "%2x", &value);
                 startup[24 + i] = (unsigned char)value;
             }
         }
@@ -3701,11 +3818,11 @@ static int pw_update_run(uint32_t command, const struct forever_release *release
     {
         struct pollfd wait = {.fd = fd, .events = POLLIN};
         uint32_t phase, length;
-        if (release && !asked && forever_request_canceled(&forever_update_installing))
+        if (asset && !asked && forever_request_canceled(&forever_update_installing))
         {
             unsigned char stop = 0;
             asked = 1;
-            pw_writebroker_transfer(fd, &stop, 1, 1, io_now_ms() + 1000);
+            if (pw_writebroker_transfer(fd, &stop, 1, 1, io_now_ms() + 1000)) break;
         }
         result = poll(&wait, 1, 200);
         if (!result || (result < 0 && errno == EINTR))
@@ -3729,10 +3846,23 @@ static int pw_update_run(uint32_t command, const struct forever_release *release
             *certain = result != -EBUSY; /* that is another helper, at work */
             return result;
         }
+        if (phase == AW_PHASE_READY && command == AW_UPDATE_STAGE_PARTS)
+        {
+            struct forever_asset part = {.size = pw_update_u64(reply + 24)};
+            unsigned char answer;
+            for (unsigned i = 0; i < 32; i++) snprintf(part.sha256 + i * 2, 3, "%02x", reply[64 + i]);
+            job->before = pw_update_u64(reply + 32);
+            job->all = pw_update_u64(reply + 40);
+            if (!asked) /* else it has its answer already */
+            {
+                answer = !forever_update_part(job, &part, pw_update_u64(reply + 16));
+                asked = !answer;
+                if (pw_writebroker_transfer(fd, &answer, 1, 1, io_now_ms() + 1000)) break;
+            }
+        }
+        else
+            forever_update_say("Preparing the update", pw_update_u64(reply + 16), pw_update_u64(reply + 24));
         quiet = io_now_ms() + QUIET_MS;
-        forever_update_say("Preparing the update",
-            pw_addon_worker_get_u32(reply + 16) | (uint64_t)pw_addon_worker_get_u32(reply + 20) << 32,
-            pw_addon_worker_get_u32(reply + 24) | (uint64_t)pw_addon_worker_get_u32(reply + 28) << 32);
     }
     error = errno ? errno : EIO;
     close(fd);
@@ -3751,7 +3881,7 @@ static int pw_update_finish(void)
     char reason[128] = "";
     int result, certain;
     if (!pw_update_marked(FOREVER_UPDATE_PLANNED)) return 0;
-    result = pw_update_run(AW_UPDATE_APPLY, NULL, reason, sizeof(reason), &certain);
+    result = pw_update_run(AW_UPDATE_APPLY, NULL, NULL, reason, sizeof(reason), &certain);
     io_log("forever: update finished result=%d certain=%d %s", result, certain, reason);
     if (!pw_update_marked(FOREVER_UPDATE_PLANNED))
     {
