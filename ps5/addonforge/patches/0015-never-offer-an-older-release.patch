@@ -1,0 +1,506 @@
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index 783c8b3..2135dc1 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -167,6 +167,9 @@ pub struct Package {
+     pub name: String,
+     pub folders: Vec<String>,
+     pub installed_version: Option<String>,
++    /// That of the main folder, when a ZIP file replaced only a part of the add-on.
++    #[serde(skip)]
++    main_version: Option<String>,
+     pub author: Option<String>,
+     pub notes: Option<String>,
+     pub source: Option<Source>,
+@@ -204,6 +207,22 @@ pub struct Package {
+     pub needs_note: String,
+ }
+ 
++impl Package {
++    /// The version on disk that is certainly newer than this release.
++    fn ahead_of(&self, remote: &str) -> Option<&str> {
++        self.held().find(|version| sources::older(remote, version))
++    }
++
++    fn held(&self) -> impl Iterator<Item = &str> {
++        self.main_version.iter().chain(&self.installed_version).map(String::as_str)
++    }
++}
++
++/// A packager leaves "@project-version@" in files that it did not make.
++fn usable(version: &Option<String>) -> Option<String> {
++    version.clone().filter(|v| !v.is_empty() && !v.starts_with('@'))
++}
++
+ #[derive(Clone, Debug)]
+ struct InstalledPart {
+     part: catalog::Part,
+@@ -451,7 +470,7 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
+                     part: part.clone(),
+                     catalog_id: if at == 0 { e.id.clone() } else { format!("{}:{}", e.id, part.folder) },
+                     name: suite.part_name(part),
+-                    version: f.version.clone().filter(|v| !v.is_empty() && !v.starts_with('@')),
++                    version: usable(&f.version),
+                 })
+             })).collect();
+         // The parts say themselves what they are; a record can only know one version.
+@@ -459,11 +478,13 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
+         let name = entry
+             .map(|e| e.name.clone())
+             .unwrap_or_else(|| primary.title.clone());
+-        let installed_version = managed
+-            .map(|m| m.version.clone())
+-            .or_else(|| if suite.is_some() { parts.first().and_then(|p| p.version.clone()) }
+-                else { fs.iter().find_map(|f| f.version.clone()) })
+-            .filter(|v| !v.is_empty() && !v.starts_with('@'));
++        let installed_version = match managed {
++            Some(m) => usable(&Some(m.version.clone())),
++            None if suite.is_some() => parts.first().and_then(|p| p.version.clone()),
++            None => usable(&primary.version).or_else(|| fs.iter().find_map(|f| usable(&f.version))),
++        };
++        let main_version = managed.filter(|m| m.from_zip.iter().any(|f| f.eq_ignore_ascii_case(&primary.folder)))
++            .and_then(|_| usable(&primary.version));
+         let source = moved_to(&key, entry, managed)
+             .or_else(|| pick_source(entry, primary, has_wago, managed))
+             .or_else(|| fs.iter().find_map(|f| pick_source(None, f, has_wago, None)));
+@@ -531,6 +552,7 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
+             name,
+             folders: folder_names,
+             installed_version,
++            main_version,
+             author: primary.author.clone(),
+             notes: entry
+                 .map(|e| if parts.is_empty() { e.desc.clone() } else { parts_note(&parts) })
+@@ -718,9 +740,15 @@ async fn resolve_parts(app: &App, view: &View, src: &Source, parts: &[InstalledP
+ }
+ 
+ impl InstalledPart {
++    /// Only the version: its folder already says which part it is, whatever its
++    /// author writes before the number.
++    fn number(&self) -> Option<&str> {
++        self.version.as_deref().map(|version| sources::split_tag(version).1)
++    }
++
+     /// None: its folder does not say which version it is.
+     fn outdated(&self, remote: &sources::Remote) -> Option<bool> {
+-        self.version.as_deref().map(|version| sources::newer(&remote.version, version))
++        self.number().map(|version| sources::newer(&remote.version, version))
+     }
+ }
+ 
+@@ -782,13 +810,19 @@ fn apply_remote(pkg: &mut Package, result: anyhow::Result<sources::Remote>, sele
+                 pkg.remote_version = Some(r.version);
+                 return;
+             }
+-            // "addon-v2.1.0" is version 2.1.0.
+-            let same = exactly || installed.is_some_and(|v|
+-                sources::split_tag(v).1.eq_ignore_ascii_case(sources::split_tag(&r.version).1));
+-            pkg.update_available = !same && r.forever != Some(false);
+-            pkg.status = if r.forever == Some(false) { "error".into() } else if same { "ok".into() } else { "update".into() };
+-            pkg.note = match r.forever {
+-                Some(false) => "Latest release does not support this WoW flavour".into(),
++            // "addon-v2.1.0" is version 2.1.0. An older release is no update: the
++            // installed one can be from a ZIP file, or the author took one back.
++            let ahead = pkg.ahead_of(&r.version).map(String::from);
++            let current = exactly || ahead.is_some() || installed.is_some_and(|v| !sources::newer(&r.version, v));
++            pkg.update_available = !current && r.forever != Some(false);
++            pkg.status = if r.forever == Some(false) { "error" } else if current { "ok" } else { "update" }.into();
++            pkg.note = match (r.forever, ahead) {
++                (Some(false), _) => "Latest release does not support this WoW flavour".into(),
++                (_, Some(v)) => format!(
++                    "{} {}. The source offers {}, a lower number, so it is not an update. To install it anyway, remove this addon and install it again.",
++                    // The list shows the version of the whole.
++                    if pkg.main_version.as_ref() == Some(&v) { "Its main folder has" } else { "You have" },
++                    sources::split_tag(&v).1, sources::split_tag(&r.version).1),
+                 _ => String::new(),
+             };
+             pkg.remote_forever = r.forever;
+@@ -1192,7 +1226,9 @@ async fn check_updates(app: State<'_, Shared>) -> Result<Vec<Package>, String> {
+ fn disown(st: &mut AppState, folders: &[String]) {
+     st.installed.retain(|_, rec| {
+         let owned = rec.folders.len();
+-        rec.folders.retain(|f| !folders.iter().any(|gone| gone.eq_ignore_ascii_case(f)));
++        let kept = |f: &String| !folders.iter().any(|gone| gone.eq_ignore_ascii_case(f));
++        rec.folders.retain(kept);
++        rec.from_zip.retain(kept);
+         !rec.folders.is_empty() || owned == 0
+     });
+ }
+@@ -1207,6 +1243,8 @@ struct Expected {
+     others: Vec<String>,
+     /// Nobody was asked about it: it may not replace anything.
+     only_new: bool,
++    /// An update of these versions: never to an older one.
++    installed: Vec<String>,
+ }
+ 
+ impl Expected {
+@@ -1220,6 +1258,17 @@ impl Expected {
+         Err(format!("The download is another addon ({}) and was not installed.", some_names(&found)))
+     }
+ 
++    /// Asked again right before the download: the newest release can have changed
++    /// since the list was made.
++    fn check_version(&self, remote: &str) -> Result<(), String> {
++        match self.installed.iter().find(|installed| sources::older(remote, installed)) {
++            Some(installed) => Err(format!(
++                "You have {}. The source now offers {}. This addon was left unchanged.",
++                sources::split_tag(installed).1, sources::split_tag(remote).1)),
++            None => Ok(()),
++        }
++    }
++
+     fn check_on(&self, addons: &Path, found: &[String]) -> Result<(), String> {
+         self.check(found)?;
+         if self.only_new { nothing_there(addons, found) } else { Ok(()) }
+@@ -1238,7 +1287,7 @@ async fn record_install(
+         source_id: src.id(),
+         version: version.to_string(),
+         folders,
+-        installed_at: state::now_secs(),
++        installed_at: state::now_secs(), ..Default::default()
+     };
+     let mut st = app.state.lock().await;
+     disown(&mut st, &rec.folders);
+@@ -1465,6 +1514,7 @@ async fn install_from(
+         if remote.forever == Some(false) {
+             return Err("This release does not support the selected WoW flavour".into());
+         }
++        expected.check_version(&remote.version)?;
+         logi!(
+             "install {key} from {} {} -> {}",
+             src.label(),
+@@ -1503,11 +1553,13 @@ async fn refreshed(app: &App, key: &str) -> Result<Package, String> {
+     Ok(p)
+ }
+ 
++/// `replaces`: the installed version, when this is an update of it.
+ async fn install_part(app: &App, key: &str, src: &Source, part: &catalog::Part, installed: &[InstalledPart],
+-    only_new: bool) -> Result<(), String> {
++    only_new: bool, replaces: Option<&str>) -> Result<(), String> {
+     install_from(app, key, src, None, Some(&part.tag), Some(&part.asset_pattern()), Expected {
+         folders: vec![part.folder.clone()], exactly: true,
+         others: installed.iter().map(|p| p.part.folder.clone()).collect(), only_new,
++        installed: replaces.map(String::from).into_iter().collect(),
+     }).await.map(|_| ())
+ }
+ 
+@@ -1517,7 +1569,8 @@ async fn update_parts(app: &App, view: &View, pkg: &Package, src: &Source) -> Re
+     let (mut done, mut failed) = (0, Vec::new());
+     for (p, answer) in pkg.parts.iter().zip(answers) {
+         let result = match answer.map(|remote| p.outdated(&remote)) {
+-            Ok(Some(true)) => install_part(app, &pkg.key, src, &p.part, &pkg.parts, false).await.map(|()| done += 1),
++            Ok(Some(true)) => install_part(app, &pkg.key, src, &p.part, &pkg.parts, false, p.number()).await
++                .map(|()| done += 1),
+             Ok(_) => Ok(()),
+             Err(error) => Err(error.to_string()),
+         };
+@@ -1558,7 +1611,9 @@ async fn install_from_suite(app: &App, core_id: &str, folder: &str, only_new: bo
+                 &resolve_part(app, &view, &src, part, Purpose::Check).await.map_err(err)?) != Some(true);
+             if current { continue; }
+         }
+-        install_part(app, &key, &src, part, &installed, only_new).await.map_err(|error| {
++        // The one that was asked for is installed whatever its version.
++        let replaces = known.filter(|_| part != wanted).and_then(|known| known.number()).map(String::from);
++        install_part(app, &key, &src, part, &installed, only_new, replaces.as_deref()).await.map_err(|error| {
+             let error = if part == wanted { error } else { format!("{}: {error}", suite.part_name(part)) };
+             if done.is_empty() { error } else { format!("Only installed {}. {error}", done.join(", ")) }
+         })?;
+@@ -1599,7 +1654,7 @@ async fn update_package_impl(
+         hint.as_deref(),
+         tag_prefix.as_deref(),
+         asset_pattern.as_deref(),
+-        Expected { folders: pkg.folders.clone(), ..Default::default() },
++        Expected { folders: pkg.folders.clone(), installed: pkg.held().map(String::from).collect(), ..Default::default() },
+     )
+     .await?;
+     refreshed(app, &key).await
+@@ -2137,7 +2192,15 @@ fn record_zip(st: &mut AppState, contents: &zip_import::Contents) {
+     let main = contents.main();
+     for rec in st.installed.values_mut() {
+         let covers = |folder: &String| names.contains(&folder.to_ascii_lowercase());
+-        if rec.folders.is_empty() || !rec.folders.iter().all(covers) { continue; }
++        if rec.folders.is_empty() { continue; }
++        if !rec.folders.iter().all(covers) {
++            // The version stays that of the whole: a release still completes it.
++            for folder in rec.folders.iter().filter(|f| covers(f)) {
++                if !rec.from_zip.contains(folder) { rec.from_zip.push(folder.clone()); }
++            }
++            continue;
++        }
++        rec.from_zip.clear();
+         let part = |f: &&AddonFolder| rec.folders.iter().any(|r| r.eq_ignore_ascii_case(&f.folder));
+         let version = main.filter(part).or_else(|| contents.folders.iter().filter(part)
+             .min_by_key(|f| f.folder.len())).and_then(|f| f.version.clone());
+@@ -3482,7 +3545,7 @@ mod tests {
+         state.install_path = Some(product.to_string_lossy().into());
+         state.installed.insert("github:local/fixture".into(), Installed {
+             source: "github".into(), source_id: "local/fixture".into(), version: "1".into(),
+-            folders: vec!["Fixture".into()], installed_at: 0,
++            folders: vec!["Fixture".into()], installed_at: 0, ..Default::default()
+         });
+         state.save().unwrap();
+         let app = make_app_with_worker_token(Some("native-worker-token".into()));
+@@ -3510,7 +3573,7 @@ mod tests {
+             b"## Interface: 16001\n## Title: Fixture\n## Version: 2\n").unwrap();
+         local.state.lock().await.installed.insert("github:local/fixture".into(), Installed {
+             source: "github".into(), source_id: "local/fixture".into(), version: "2".into(),
+-            folders: vec!["Fixture".into()], installed_at: 0,
++            folders: vec!["Fixture".into()], installed_at: 0, ..Default::default()
+         });
+         dispatch_headless(local.clone(), HeadlessRequest {
+             command: "remove_package".into(), args: serde_json::json!({"key": "github:local/fixture"}),
+@@ -3834,7 +3897,7 @@ mod tests {
+                 source_id: "x".into(),
+                 version: "v1".into(),
+                 folders: vec!["BigWigs".into(), "BigWigs_Zone".into()],
+-                installed_at: 0,
++                installed_at: 0, ..Default::default()
+             },
+         );
+         let cat: Catalog = serde_json::from_str(r#"{"addons":[{"id":"bigwigs","name":"BigWigs","github":"a/b","folders":["BigWigs"]}]}"#).unwrap();
+@@ -3954,7 +4017,7 @@ mod tests {
+         // What earlier launchers recorded: a module's row, and the core under a module's key.
+         for (key, folder) in [("cat:gh-1", "Big_A"), ("curse:2", "Big")] {
+             st.installed.insert(key.into(), Installed { source: "github".into(), source_id: "o/r".into(),
+-                version: "A-v9".into(), folders: vec![folder.into()], installed_at: 5 });
++                version: "A-v9".into(), folders: vec![folder.into()], installed_at: 5, ..Default::default() });
+         }
+         let disk = [versioned("Big", "0.21.3", 1), versioned("Big_A", "0.7.1", 2), versioned("Big_C", "1", 4)];
+         let mut packages = build_packages(&st, &suite_catalogue(), &disk);
+@@ -3995,7 +4058,7 @@ mod tests {
+         for (key, folder, source) in [("cat:gh-7:a", "gh-7:a", "github"), ("cat:listed", "listed", "github"),
+             ("github:my/fork", "gh-8", "github")] {
+             state.installed.insert(key.into(), Installed { source: source.into(), source_id: "old/home".into(),
+-                version: "1".into(), folders: vec![folder.into()], installed_at: 5 });
++                version: "1".into(), folders: vec![folder.into()], installed_at: 5, ..Default::default() });
+         }
+         let disk = ["gh-7:a", "listed", "gh-8"].map(|name| folder(name, &[], None));
+         let packages = build_packages(&state, &catalog, &disk);
+@@ -4017,7 +4080,7 @@ mod tests {
+             entry("Moved", "o/new", None, None)]);
+         let mut state = AppState::default();
+         state.installed.insert("cat:Moved".into(), Installed { source: "github".into(), source_id: "o/fork".into(),
+-            version: "1".into(), folders: vec!["Moved".into()], installed_at: 5 });
++            version: "1".into(), folders: vec!["Moved".into()], installed_at: 5, ..Default::default() });
+         let disk = ["Indexed", "Counted", "Listed", "Stream", "Nothing", "Moved"].map(|name| folder(name, &[], None))
+             .into_iter().chain([versioned("Big", "1", 1), versioned("Big_A", "1", 2)]).collect();
+         let view = View { flavor: flavor::Flavor::Forever, state, catalog: catalog.into(),
+@@ -4091,15 +4154,126 @@ mod tests {
+         assert_eq!(check("Any", "1", release("v2", "whatever.zip"), false), "update");
+     }
+ 
++    #[test]
++    fn an_older_release_is_never_an_update() {
++        let check = |installed: &str, remote: &str| {
++            let disk = [AddonFolder { website: Some("https://github.com/o/quests".into()), ..versioned("Quests", installed, 9) }];
++            let mut p = build_packages(&AppState::default(), &Catalog::default(), &disk).remove(0);
++            apply_remote(&mut p, Ok(release(remote, "Quests.zip")), false);
++            assert_eq!(p.update_available, p.status == "update");
++            assert_eq!(p.remote_version.as_deref(), Some(remote));
++            (p.status, p.note)
++        };
++        for (installed, remote) in [("2.1", "2.0"), ("2.1.0", "v2.0.0"), ("1.10", "v1.9"), ("4.65", "4.64")] {
++            let (status, note) = check(installed, remote);
++            assert_eq!(status, "ok", "{installed} -> {remote}");
++            assert!(note.starts_with(&format!("You have {installed}. The source offers {}, a lower number", remote.trim_start_matches('v'))), "{note}");
++        }
++        // The menu shows 239 bytes. The longest number of a release had 19.
++        let (_, note) = check("2026.12.31.1234567", "2026.12.31.1234566");
++        assert!(note.ends_with("install it again.") && note.len() < 240, "{}", note.len());
++        // A name before the number: another game's release says nothing about this one.
++        for (installed, remote, status) in [("retail-v11.0.2", "classic-v1.15.3", "update"), ("retail-v11.0.2", "retail-v11.0.1", "ok")] {
++            assert_eq!(check(installed, remote).0, status, "{installed} -> {remote}");
++        }
++        let plain = |status: &str| (status.to_string(), String::new());
++        for (installed, remote) in [("1.0", "1.0.0"), ("v2.1", "2.1"), ("2.1", "2.1")] {
++            assert_eq!(check(installed, remote), plain("ok"), "{installed} -> {remote}");
++        }
++        // Newer, or nothing certain, as before.
++        for (installed, remote) in [("2.0", "2.1"), ("1.9", "v1.10"), ("2.1", "2.0-beta"), ("r12", "r11"), ("2.1", "latest")] {
++            assert_eq!(check(installed, remote), plain("update"), "{installed} -> {remote}");
++        }
++
++        // Without a version on disk any release is one.
++        let disk = [AddonFolder { website: Some("https://github.com/o/quests".into()), version: None, ..folder("Quests", &[], None) }];
++        let mut p = build_packages(&AppState::default(), &Catalog::default(), &disk).remove(0);
++        apply_remote(&mut p, Ok(release("v1.0", "Quests.zip")), false);
++        assert!(p.update_available && p.note.is_empty());
++
++        let update = |installed: Option<&str>| Expected { installed: installed.map(String::from).into_iter().collect(), ..Default::default() };
++        assert_eq!(update(Some("2.1")).check_version("v2.0").unwrap_err(),
++            "You have 2.1. The source now offers 2.0. This addon was left unchanged.");
++        assert!(update(Some("2.1")).check_version("2.1").is_ok(), "the same one again repairs it");
++        assert!(update(Some("2.1")).check_version("2.2").is_ok() && update(Some("2.1")).check_version("nightly").is_ok());
++        assert!(update(None).check_version("0.1").is_ok(), "an install asked for by name");
++
++        // A part of a suite, whatever stands before the number in its folder.
++        for (version, remote, outdated) in [("2.0", "A-v1.9", false), ("Big_A-v2.0", "A-v1.9", false),
++            ("Big_A-v2.0", "A-v2.1", true), ("A-v2.0", "A-v2.0.0", false)] {
++            let part = InstalledPart { part: suite_catalogue().addons.iter().find_map(|e| e.suite.clone()).unwrap()
++                .parts().nth(1).unwrap().clone(), catalog_id: String::new(), name: "A".into(), version: Some(version.into()) };
++            assert_eq!(part.outdated(&release(remote, "Big_A.zip")), Some(outdated), "{version} -> {remote}");
++            // Between the check and the download the author can take a release back.
++            assert_eq!(update(part.number()).check_version("A-v1.9").is_ok(), false, "{version}");
++        }
++    }
++
++    #[test]
++    fn the_main_folder_says_the_version() {
++        // Sorted first, but only a module of the other one.
++        let disk = [AddonFolder { version: Some("9.0".into()), ..folder("Example_Config", &["Example_Core"], Some("Example_Core")) },
++            AddonFolder { version: Some("2.0".into()), website: Some("https://github.com/o/example".into()), ..folder("Example_Core", &[], None) }];
++        let mut packages = build_packages(&AppState::default(), &Catalog::default(), &disk);
++        assert_eq!(packages.len(), 1);
++        assert_eq!(packages[0].installed_version.as_deref(), Some("2.0"));
++        apply_remote(&mut packages[0], Ok(release("v2.1", "Example_Core.zip")), false);
++        assert!(packages[0].update_available);
++        // Any version is better than none, or than what a packager left out.
++        for missing in [None, Some(""), Some("@project-version@")] {
++            let disk = [disk[0].clone(), AddonFolder { version: missing.map(String::from), ..disk[1].clone() }];
++            assert_eq!(build_packages(&AppState::default(), &Catalog::default(), &disk)[0].installed_version.as_deref(), Some("9.0"), "{missing:?}");
++        }
++        let none = [AddonFolder { version: Some("@project-version@".into()), ..disk[1].clone() }];
++        assert_eq!(build_packages(&AppState::default(), &Catalog::default(), &none)[0].installed_version, None);
++    }
++
++    #[test]
++    fn an_update_never_goes_below_a_main_folder_from_a_zip() {
++        let on_disk = |main: &str| [AddonFolder { version: Some("2.0".into()), ..folder("Ex_GUI", &["Ex_Core"], Some("Ex_Core")) },
++            AddonFolder { version: Some(main.into()), website: Some("https://github.com/o/ex".into()), ..folder("Ex_Core", &[], None) }];
++        let key = build_packages(&AppState::default(), &Catalog::default(), &on_disk("2.0"))[0].key.clone();
++        let mut st = AppState::default();
++        st.installed.insert(key.clone(), Installed { source: "github".into(), source_id: "o/ex".into(), version: "v2.0".into(),
++            folders: vec!["Ex_Core".into(), "Ex_GUI".into()], ..Default::default() });
++        let check = |st: &AppState, main: &str, remote: &str| {
++            let mut p = build_packages(st, &Catalog::default(), &on_disk(main)).remove(0);
++            assert_eq!(p.installed_version.as_deref(), Some("v2.0"));
++            let guard = Expected { installed: p.held().map(String::from).collect(), ..Default::default() };
++            apply_remote(&mut p, Ok(release(remote, "Ex.zip")), false);
++            (p.update_available, guard.check_version(remote).is_ok(), p.note.starts_with("Its main folder has 3.0. The source offers"))
++        };
++        // Not from a ZIP file: what the folder says may be numbered in another way.
++        assert_eq!(check(&st, "3.0", "v2.5"), (true, true, false));
++        record_zip(&mut st, &contents(&[("Ex_GUI", "3.0")]));
++        assert_eq!(check(&st, "2.0", "v2.5"), (true, true, false), "only a module");
++
++        record_zip(&mut st, &contents(&[("ex_core", "3.0")]));
++        assert_eq!(st.installed[&key].version, "v2.0");
++        let saved = serde_json::to_string(&st.installed[&key]).unwrap();
++        st.installed.insert(key.clone(), serde_json::from_str(&saved).unwrap());
++        assert_eq!(check(&st, "3.0", "v2.5"), (false, false, true));
++        assert_eq!(check(&st, "3.0", "v2.0"), (false, false, true));
++        assert_eq!(check(&st, "3.0", "v3.0"), (true, true, false), "completes the other folders");
++        assert_eq!(check(&st, "3.0", "v3.1"), (true, true, false));
++
++        record_zip(&mut st, &contents(&[("Ex_Core", "2.0"), ("Ex_GUI", "2.0")]));
++        assert!(st.installed[&key].from_zip.is_empty(), "all of it is one version again");
++        let old: Installed = serde_json::from_str(r#"{"source":"github","source_id":"o/r","version":"1","folders":["A"],"installed_at":0}"#).unwrap();
++        assert!(old.from_zip.is_empty() && !serde_json::to_string(&old).unwrap().contains("from_zip"));
++    }
++
+     #[test]
+     fn an_install_ends_older_claims_on_its_folders() {
+         let mut st = AppState::default();
+         for (key, folders) in [("a", vec!["One", "Two"]), ("b", vec!["two"]), ("c", vec![])] {
+             st.installed.insert(key.into(), Installed { source: "github".into(), source_id: "o/r".into(),
+-                version: "1".into(), folders: folders.into_iter().map(str::to_string).collect(), installed_at: 0 });
++                version: "1".into(), folders: folders.into_iter().map(str::to_string).collect(), installed_at: 0,
++                from_zip: vec!["One".into(), "two".into()] });
+         }
+         disown(&mut st, &["Two".into()]);
+         assert_eq!(st.installed["a"].folders, ["One"]);
++        assert_eq!(st.installed["a"].from_zip, ["One"]);
+         assert!(!st.installed.contains_key("b") && st.installed.contains_key("c"));
+     }
+ 
+@@ -4162,7 +4336,7 @@ mod tests {
+                 source_id: "someone/Thing".into(),
+                 version: "2.0".into(),
+                 folders: vec!["Thing".into()],
+-                installed_at: 0,
++                installed_at: 0, ..Default::default()
+             },
+         );
+         let pkgs = build_packages(&st, &Catalog::default(), &[folder("Thing", &[], None)]);
+@@ -4274,7 +4448,7 @@ mod tests {
+     #[test]
+     fn a_zip_keeps_the_identity_of_what_it_replaces_and_claims_nothing_else() {
+         let record = |folders: &[&str]| Installed { source: "github".into(), source_id: "o/r".into(),
+-            version: "1".into(), folders: folders.iter().map(|f| f.to_string()).collect(), installed_at: 0 };
++            version: "1".into(), folders: folders.iter().map(|f| f.to_string()).collect(), installed_at: 0, ..Default::default() };
+         let mut st = AppState::default();
+         st.installed.insert("cat:big".into(), record(&["Big", "Big_A"]));
+         // With a stranger, which must survive when Big is removed.
+diff --git a/src-tauri/src/sources/mod.rs b/src-tauri/src/sources/mod.rs
+index 2e7def1..e8b9270 100644
+--- a/src-tauri/src/sources/mod.rs
++++ b/src-tauri/src/sources/mod.rs
+@@ -141,21 +141,31 @@ fn numbers(version: &str) -> Option<Vec<u64>> {
+     version.split('.').map(|part| part.parse().ok()).collect()
+ }
+ 
++/// None: these are not both numbers, or belong to different add-ons or games.
++fn compare(remote: &str, installed: &str) -> Option<std::cmp::Ordering> {
++    let ((stream, remote), (other, installed)) = (split_tag(remote), split_tag(installed));
++    if !stream.is_empty() && !other.is_empty() && !stream.eq_ignore_ascii_case(other) { return None; }
++    let (mut a, mut b) = (numbers(remote)?, numbers(installed)?);
++    let length = a.len().max(b.len());
++    a.resize(length, 0);
++    b.resize(length, 0);
++    Some(a.cmp(&b))
++}
++
+ /// Is `remote` a newer version than `installed`? Without numbers to compare,
+ /// a different one is.
+ pub fn newer(remote: &str, installed: &str) -> bool {
+-    let (remote, installed) = (split_tag(remote).1, split_tag(installed).1);
+-    match (numbers(remote), numbers(installed)) {
+-        (Some(mut a), Some(mut b)) => {
+-            let length = a.len().max(b.len());
+-            a.resize(length, 0);
+-            b.resize(length, 0);
+-            a > b
+-        }
+-        _ => !remote.eq_ignore_ascii_case(installed),
++    match compare(remote, installed) {
++        Some(order) => order.is_gt(),
++        None => !split_tag(remote).1.eq_ignore_ascii_case(split_tag(installed).1),
+     }
+ }
+ 
++/// Is `remote` certainly an older version than `installed`?
++pub fn older(remote: &str, installed: &str) -> bool {
++    compare(remote, installed).is_some_and(|order| order.is_lt())
++}
++
+ /// Turn "https://github.com/owner/repo/..." or "owner/repo" into "owner/repo".
+ pub fn parse_github_repo(input: &str) -> Option<String> {
+     let s = input.trim().trim_end_matches('/');
+@@ -191,6 +201,11 @@ mod tests {
+         }
+         assert!(newer("Core-v1.0.1", "0.21.3") && newer("v1.10", "1.9.9") && newer("A-v2-beta", "2"));
+         assert!(!newer("Core-v1.0", "1.0.0") && !newer("v0.9", "1.0") && !newer("A-v2-beta", "2-beta"));
++        assert!(older("v2.0", "2.1") && older("Core-v1.9.9", "core-v1.10") && older("20260601", "20260812.01"));
++        assert!(!older("1.0", "1.0.0") && !older("2.1", "2.0"));
++        // Nothing certain: not only numbers, or the releases of two games.
++        assert!(!older("2.0-beta", "2.1") && newer("2.0-beta", "2.1") && !older("latest", "2.1"));
++        assert!(!older("classic-v1.15.3", "retail-v11.0.2") && newer("classic-v1.15.3", "retail-v11.0.2"));
+     }
+ 
+     #[test]
+diff --git a/src-tauri/src/state.rs b/src-tauri/src/state.rs
+index 06f6876..e4c41ce 100644
+--- a/src-tauri/src/state.rs
++++ b/src-tauri/src/state.rs
+@@ -18,6 +18,10 @@ pub struct Installed {
+     pub version: String,
+     pub folders: Vec<String>,
+     pub installed_at: u64,
++    /// Those that a ZIP file replaced since then without the others: `version`
++    /// is not theirs.
++    #[serde(default, skip_serializing_if = "Vec::is_empty")]
++    pub from_zip: Vec<String>,
+ }
+ 
+ #[derive(Serialize, Deserialize, Clone, Debug, Default)]

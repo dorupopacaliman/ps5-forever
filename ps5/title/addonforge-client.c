@@ -673,7 +673,12 @@ static int parse_row(enum forever_addon_tab tab, const char *begin, const char *
             snprintf(row->status, sizeof(row->status), "CurseForge only");
             row->curse_only = 1;
         }
-        else snprintf(row->status, sizeof(row->status), "up to date");
+        else
+        {
+            snprintf(row->status, sizeof(row->status), "up to date");
+            /* Such as a version that is newer than the newest release. */
+            if (update_note[0]) memcpy(row->description, update_note, sizeof(row->description));
+        }
         /* Also when the row has something else to say. */
         if (json_string(begin, end, "needs_note", update_note, sizeof(update_note)) && update_note[0])
             memcpy(row->description, update_note, sizeof(row->description));

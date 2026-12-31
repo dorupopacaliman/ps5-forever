@@ -159,7 +159,8 @@ press Cross. You see the addon, its version and what it replaces before anything
 is installed. A ZIP whose addon is installed says **Installed**; **R3** deletes the
 ZIP file, not the addon. Files on a USB drive are only read, never changed. Files that don't belong in an addon and addons for another WoW
 version are refused. The ZIP stays where it is. An addon with a known source
-gets updates like any other; otherwise copy a newer ZIP.
+gets updates like any other; when version numbers can be compared, a lower one is
+skipped. Without a known source, copy a newer ZIP.
 
 **Wago** addons need the addon manager key Wago gives its
 [Patreon supporters](https://addons.wago.io/patreon), not the API key from

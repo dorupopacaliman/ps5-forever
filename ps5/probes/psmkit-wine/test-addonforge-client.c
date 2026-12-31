@@ -213,6 +213,20 @@ static void test_installed_statuses_and_plain_errors(void)
     assert(!strcmp(snapshot.rows[0].status, "needs Other"));
     assert(!strcmp(snapshot.rows[0].description, "S: A needs it."));
 
+    /* Up to date, with a reason that the player should know. */
+    static const char ahead[] =
+        "{\"ok\":true,\"result\":[{\"key\":\"cat:a\",\"name\":\"A\",\"status\":\"ok\",\"notes\":\"What it does.\","
+        "\"installed_version\":\"2.1\",\"remote_version\":\"v2.0\",\"update_available\":false,"
+        "\"note\":\"You have 2.1. The source offers 2.0, a lower number, so it is not an update. "
+        "To install it anyway, remove this addon and install it again.\"},"
+        "{\"key\":\"cat:b\",\"name\":\"B\",\"status\":\"ok\",\"notes\":\"What it does.\",\"note\":\"\"}]}";
+    assert(!addonforge_parse_snapshot(FOREVER_ADDON_INSTALLED, ahead, &snapshot, error, sizeof(error)));
+    assert(!snapshot.rows[0].update_available && !snapshot.rows[0].check_failed && !snapshot.rows[0].new_version[0]);
+    assert(!strcmp(snapshot.rows[0].status, "up to date"));
+    assert(!strcmp(snapshot.rows[0].description, "You have 2.1. The source offers 2.0, a lower number, so it is not an update. "
+                   "To install it anyway, remove this addon and install it again."));
+    assert(!strcmp(snapshot.rows[1].description, "What it does."));
+
     /* Versions that differ only at their end stay apart. */
     static const char long_versions[] =
         "{\"ok\":true,\"result\":[{\"key\":\"cat:p\",\"name\":\"P\",\"status\":\"update\","

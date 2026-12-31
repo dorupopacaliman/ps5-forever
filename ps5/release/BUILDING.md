@@ -831,6 +831,19 @@ Classic Era failure is not established.
   - `zip_import.rs`: `list_archives`, `inspect_archive` and `install_archive`
     for `C:\Forever\Addons\ZIP`. An install repeats the shown fingerprint of
     the contents, the WoW folder and the packages it replaces.
+- `0015-never-offer-an-older-release.patch`: an ordinary addon has an update only
+  when the release has a higher number, as the modules of a suite already did.
+  Versions that are not only numbers, or that belong to different tag streams,
+  still count as an update when they differ. For folders that the
+  launcher did not install, the version is that of the main folder. A ZIP file that
+  replaces only some folders of an addon leaves its recorded version, so that a
+  release still completes it, but the state remembers those folders
+  (`from_zip`) and no update goes below the version of the main one. An update,
+  also of a module, compares again right before the download. Installing from Find, a link or
+  a ZIP file is not limited. A few authors restart or change their numbering: of
+  about 26,800 releases in 2026 of the catalogue's repositories, 14 stable ones
+  had a lower number than the one before in the same tag stream on another day.
+  The Installed tab then says how to get that release.
 - `catalogue-extra.json` and `catalogue-releases.json` next to `build.py` are
   the bundled copies for the first run. `build.py --refresh-catalogue` updates
   them together with `github-catalogue.csv`.
