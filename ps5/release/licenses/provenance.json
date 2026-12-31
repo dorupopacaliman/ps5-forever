@@ -376,7 +376,7 @@
     },
     "Proton/LICENSE": {
       "component": "ps5-wow",
-      "path": "LICENSE",
+      "path": "LICENSE.proton-top",
       "revision": "01.000.000",
       "url": "https://github.com/heydoru/ps5-forever.git",
       "sha256": "216d230e098800b1e8f8814f20d4057f4a7a0b484a9132809f2c9a1eb921cac7"
@@ -600,17 +600,17 @@
       "sha256": "1ca3502222d967f3be5751c55f6b7ee735b5383909c3b501495f54b216dbf227"
     },
     "DXVK/bundled/subprojects/dxbc-spirv/LICENSE": {
-      "component": "dxvk",
-      "path": "subprojects/dxbc-spirv/LICENSE",
-      "revision": "9f8db7dae7e9218eb6f0197ac7b3a61367e3044d",
-      "url": "https://github.com/heydoru/ps5-forever-dxvk.git",
+      "component": "dxvk/subprojects/dxbc-spirv",
+      "path": "LICENSE",
+      "revision": "fe5a4ef1e99357c8b9f57e4cfb1195c3dae9707f",
+      "url": "https://github.com/doitsujin/dxbc-spirv.git",
       "sha256": "0f8a5e687bea942a30a8e39b9915294fbe44eca866e71307a9b7083ee0e69ad8"
     },
     "DXVK/bundled/subprojects/libdisplay-info/LICENSE": {
-      "component": "dxvk",
-      "path": "subprojects/libdisplay-info/LICENSE",
-      "revision": "9f8db7dae7e9218eb6f0197ac7b3a61367e3044d",
-      "url": "https://github.com/heydoru/ps5-forever-dxvk.git",
+      "component": "dxvk/subprojects/libdisplay-info",
+      "path": "LICENSE",
+      "revision": "275e6459c7ab1ddd4b125f28d0440716e4888078",
+      "url": "https://github.com/doitsujin/libdisplay-info.git",
       "sha256": "15b396244e58830c5614b9394f4deccfe684970cd507f299383ab57ad339eedd"
     },
     "fonts/DroidSansFallback-NOTICE": {
@@ -762,17 +762,17 @@
       "sha256": "1ca3502222d967f3be5751c55f6b7ee735b5383909c3b501495f54b216dbf227"
     },
     "vkd3d-proton/bundled/subprojects/dxil-spirv/LICENSE.MIT": {
-      "component": "vkd3d-proton",
-      "path": "subprojects/dxil-spirv/LICENSE.MIT",
-      "revision": "db62a5510f5cbd1d53976755109630c473dcaa0d",
-      "url": "https://github.com/heydoru/ps5-forever-vkd3d-proton.git",
+      "component": "vkd3d-proton/subprojects/dxil-spirv",
+      "path": "LICENSE.MIT",
+      "revision": "219d770799606f15abb3c57a8a9b9d19c2ae94ca",
+      "url": "https://github.com/HansKristian-Work/dxil-spirv",
       "sha256": "b3ec61378a66f09835a73f53926d9b5cf79a09c9e2fe8bdd0e39aa5403325e1e"
     },
     "vkd3d-proton/bundled/subprojects/dxil-spirv/subprojects/dxbc-spirv/LICENSE": {
-      "component": "vkd3d-proton",
-      "path": "subprojects/dxil-spirv/subprojects/dxbc-spirv/LICENSE",
-      "revision": "db62a5510f5cbd1d53976755109630c473dcaa0d",
-      "url": "https://github.com/heydoru/ps5-forever-vkd3d-proton.git",
+      "component": "vkd3d-proton/subprojects/dxil-spirv/subprojects/dxbc-spirv",
+      "path": "LICENSE",
+      "revision": "29c93aeecd55533a357fdd7c95be5587d1c1f506",
+      "url": "https://github.com/doitsujin/dxbc-spirv",
       "sha256": "0f8a5e687bea942a30a8e39b9915294fbe44eca866e71307a9b7083ee0e69ad8"
     },
     "zlib/RADV-LICENSE": {
