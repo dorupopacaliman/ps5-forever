@@ -24,15 +24,15 @@
     },
     {
       "name": "PS5_Vulkan",
-      "url": "https://github.com/bizkut/ps5-forever-vulkan.git",
-      "commit": "2cf759774168c9f99e9af1b1d87934fb98d8229e",
-      "content_sha256": "e0827f679156cb1692dd0bc1a9a2a4ddfbdad42fe32e93708659c0c006a9b306",
+      "url": "https://github.com/heydoru/ps5-forever-vulkan.git",
+      "commit": "1ac3525031e1a7baf4d8f9ddae272e82678b27dd",
+      "content_sha256": "bf4465d1b0b6f73ccfeb2da3fbfb991daa91e333e239257e0a87531e7e430fda",
       "path": "PS5_Vulkan",
       "original_commit": "37c16a073619d4f3fe804a6159c3fbb3402a4b98"
     },
     {
       "name": "PS5_Mesa",
-      "url": "https://github.com/bizkut/ps5-forever-mesa.git",
+      "url": "https://github.com/heydoru/ps5-forever-mesa.git",
       "commit": "f10c4bac9b71c45a4c794ecc3c227eb6f6a56361",
       "content_sha256": "e2a58a53a1ae9155449e689e2254c035aadfa25d92b0ad0aaf71abe0c23f198b",
       "path": "PS5_Mesa",
@@ -40,7 +40,7 @@
     },
     {
       "name": "PS5_PayloadSDK",
-      "url": "https://github.com/bizkut/ps5-forever-sdk.git",
+      "url": "https://github.com/heydoru/ps5-forever-sdk.git",
       "commit": "fdb2763789a50a4fcc9a98dcae13f5e336c6a1ee",
       "content_sha256": "81c02d096acb692055f192ed8838acd9bc1274c678dd85cf17bd3022611d83b9",
       "path": "PS5_PayloadSDK",
@@ -48,7 +48,7 @@
     },
     {
       "name": "pacbrew-repo",
-      "url": "https://github.com/bizkut/ps5-forever-pacbrew.git",
+      "url": "https://github.com/heydoru/ps5-forever-pacbrew.git",
       "commit": "2e3eaf9c5fda03535d0b5e5c3f807a38acdac452",
       "content_sha256": "2399ff9d321f2276b789e913f2a0a811c44c67a733a18a9f76794690db8336ff",
       "path": "pacbrew-repo",
@@ -56,7 +56,7 @@
     },
     {
       "name": "vkd3d-proton",
-      "url": "https://github.com/bizkut/ps5-forever-vkd3d-proton.git",
+      "url": "https://github.com/heydoru/ps5-forever-vkd3d-proton.git",
       "commit": "db62a5510f5cbd1d53976755109630c473dcaa0d",
       "original_commit": "c4d7a9d63027f253e42de553bc0377ecf2c5120b",
       "content_sha256": "c617001535465390beabf2e080cdc8dc79ad7eab591b9e1d4a8b81a6be39a31b",
@@ -107,7 +107,7 @@
     },
     {
       "name": "dxvk",
-      "url": "https://github.com/bizkut/ps5-forever-dxvk.git",
+      "url": "https://github.com/heydoru/ps5-forever-dxvk.git",
       "commit": "9f8db7dae7e9218eb6f0197ac7b3a61367e3044d",
       "original_commit": "cee66a77f7a69f8ecb4de6696a7f9f4a4c1ac208",
       "content_sha256": "3745377e9c6f18223285e79073d42a7d69a7a07cb78771ef89850fbf0723ce41",
