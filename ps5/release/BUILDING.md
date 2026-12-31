@@ -34,6 +34,15 @@ SOURCE_ROOT/
 `sdk_revision` and `radv_revision` select the source objects exported for the
 actual Mac SDK and patched title RADV. `PS5_MESA_REVISION` can override the latter.
 These objects must exist locally; no build stage fetches private ancestry.
+
+Every source that was changed for this project is a repository of the account
+that publishes the releases (`heydoru`), so that a release can still be built when
+the repository it was forked from is gone. The pinned commits are on `main`, except
+AddonForge's: its author rewrote the history, so the fork keeps the pin on the branch
+`forever-launcher-pin`. Never delete that branch or force-push over a pin. To check
+a fork, clone its branch: GitHub also answers for a commit ID that only the original
+repository has. Unchanged headers and libraries (Khronos, dxil-spirv, dxbc-spirv,
+libdisplay-info) and the `downloads` come from their own projects.
 Public single-commit snapshots can set these selectors to their new commit IDs.
 The checkout `commit` records provenance; `content_sha256` independently pins
 tracked content and permits history-free replacement commits. Its input is the
