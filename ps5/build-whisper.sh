@@ -79,6 +79,7 @@ while IFS=$'\t' read -r name commit sha url; do
     tar -xf "$work/downloads/$name-$commit.tar.gz" --strip-components=1 -C "$work/src/$name"
 done <<< "$pins"
 patch --batch --fuzz=0 -p1 -d "$work/src/ggml-0.26.0" < "$here/whisper/ps5-buffer-limits.patch"
+patch --batch --fuzz=0 -p1 -d "$work/src/ggml-0.26.0" < "$here/whisper/ps5-shader-variants.patch"
 patch --batch --fuzz=0 -p1 -d "$work/src/whisper.cpp-1.9.5" < "$here/whisper/reuse-language-encoder.patch"
 patch --batch --fuzz=0 -p1 -d "$work/src/whisper.cpp-1.9.5" < "$here/whisper/ps5-logits-memory.patch"
 ln -s "$spirv_headers" "$work/obj/include-shim/spirv/unified1"
