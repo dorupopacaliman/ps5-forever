@@ -71,6 +71,8 @@ static int menu_hint_started;
 static struct forever_installer_continue installer_continue;
 
 int forever_title_menu_load(struct forever_menu_values *);
+void forever_title_autostart_skip(void);
+void forever_title_autostart_menu(int open);
 int forever_title_addons_action(enum forever_menu_command, unsigned,
                                 enum forever_addon_tab, const char *);
 unsigned forever_title_addons_epoch(void);
@@ -789,6 +791,9 @@ static void on_input(const struct input_event *event, void *context)
         (event->kind == INPUT_MOUSE_BUTTON && event->down) ||
         (event->kind == INPUT_PAD && (physical_pad & ~previous_pad)))
         title_desktop_installer_user_input();
+    if (event->kind == INPUT_PAD && (physical_pad & ~previous_pad & PAD_L1) &&
+        !forever_menu_is_open(&menu))
+        forever_title_autostart_skip();
     if (input_draining) return;
     /* Cross can still be held from the PS5's own menu when the controller is back. */
     if (event->kind == INPUT_PAD && pad_unknown && physical_pad && menu.offered &&
@@ -1128,6 +1133,7 @@ static void close_menu(void)
     menu_ime_command = FOREVER_MENU_COMMAND_NONE;
     release_forwarded_input();
     forever_menu_close(&menu);
+    forever_title_autostart_menu(0);
     compositor_menu(NULL, NULL);
     pointer_cancel();
     menu_pad = 0;
@@ -1141,6 +1147,7 @@ static void open_menu(void)
 {
     struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, ""};
     int error;
+    forever_title_autostart_menu(1); /* do not start the game over the menu */
     compositor_hint_stop();
     menu_hint_started = 1;
     if (user >= 0) ime_show(user, 0);

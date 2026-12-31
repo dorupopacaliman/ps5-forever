@@ -18,12 +18,13 @@ static uint64_t input_ready_at, clock_us = 1000000;
 static uint8_t physical_keys[256];
 static uint32_t physical_pad, physical_mouse, menu_pad;
 static enum forever_menu_command menu_ime_command, last;
-static int forwarded, clicks, ime_open, game_starting, opened;
+static int forwarded, clicks, ime_open, game_starting, opened, autostart_skips;
 static const char *latest = "99.0";
 
 static uint64_t now_us(void) { return clock_us; }
 static int ime_is_open(void) { return ime_open; }
 int forever_title_game_starting(void) { return game_starting; }
+static void forever_title_autostart_skip(void) { autostart_skips++; }
 static void render_menu(void) {}
 static void title_desktop_installer_user_input(void) {}
 static void apply_menu_result(struct forever_menu_result result);
@@ -102,6 +103,14 @@ int main(void)
 {
     forever_menu_init(&menu);
     pointer_init(1920, 1080);
+    /* L1 stops the automatic start of WoW, but not while the menu is open. */
+    frames(2, 0);
+    frames(3, PAD_L1);
+    assert(autostart_skips == 1);
+    offer();
+    frames(60, 0);
+    frames(3, PAD_L1);
+    assert(autostart_skips == 1);
     /* A press at that moment was for Battle.net, also when it is held for long. */
     offer();
     frames(3, PAD_CROSS);
