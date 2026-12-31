@@ -6,18 +6,17 @@ Battle.net launcher for World of Warcraft (Retail, Classic and Forever) with a b
 
 ## Release notes (GitHub release description, shown by the catalog)
 
-### Forever Launcher 2.0.4
+### Forever Launcher 2.0.5
 
-**The launcher can now update itself.**
+**Addon updates now skip lower version numbers.**
 
-- When a newer version is out, **Update to …** is the first row of the Forever
-  menu. It downloads the new version and restarts the launcher. Install 2.0.4
-  itself by hand one last time.
-- **Addons:** the list is twice as long, with the details of the selected addon
-  beside it. Addons with an update are at the top of **Installed**, so the
-  Updates tab is gone.
-- Opening Addons while Battle.net is still starting no longer shows an error.
-- In Battle.net, press on a text box, such as the friend search or the login
-  code, to open the PS5 keyboard.
+- If an addon's source offered 2.0 while you had 2.1, for example from a newer
+  ZIP file, the launcher showed 2.0 as an update and **Update All** installed
+  it. Such an addon now says **up to date**, and its page tells you why.
+- To install the lower version anyway, remove the addon and install it again.
+- Versions that are not plain numbers, such as 2.0-beta, still count as an
+  update when they differ from yours.
+
+From 2.0.4, choose **Update to 2.0.5** in the Forever menu.
 
 [Install guide and controls](https://github.com/heydoru/ps5-forever#readme)
