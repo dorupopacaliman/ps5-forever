@@ -6,6 +6,8 @@ OUT := ../build/addon-worker
 include $(PS5_PAYLOAD_SDK)/toolchain/prospero.mk
 
 ELF := $(OUT)/addon-worker.elf
+# The SDK's crt is linked in: a new SDK revision must rebuild the helper.
+SDK_REVISION := $(wildcard $(PS5_PAYLOAD_SDK)/.ps5-sdk-revision)
 CXXFLAGS := -std=c++20 -Wall -Wextra -Werror -O2 -fno-exceptions -fno-rtti \
 	-I. -DFOREVER_ADDON_WORKER_CONSOLE -pthread
 CFLAGS := -std=c11 -O2 -w -Ithird_party/miniz
@@ -19,24 +21,24 @@ all: verify $(ELF)
 verify: verify-sources.py third_party/miniz/SOURCE.json
 	python3 verify-sources.py
 
-$(OUT)/main.o: main.cpp $(HEADERS) Makefile
+$(OUT)/main.o: main.cpp $(HEADERS) Makefile $(SDK_REVISION)
 	mkdir -p $(OUT)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
-$(OUT)/addon-worker.o: addon-worker.cpp $(HEADERS) $(wildcard third_party/miniz/*.h) Makefile
+$(OUT)/addon-worker.o: addon-worker.cpp $(HEADERS) $(wildcard third_party/miniz/*.h) Makefile $(SDK_REVISION)
 	mkdir -p $(OUT)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
-$(OUT)/update.o: update.cpp $(HEADERS) $(wildcard third_party/miniz/*.h) Makefile
+$(OUT)/update.o: update.cpp $(HEADERS) $(wildcard third_party/miniz/*.h) Makefile $(SDK_REVISION)
 	mkdir -p $(OUT)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
-$(OUT)/%.o: third_party/miniz/%.c $(wildcard third_party/miniz/*.h) Makefile
+$(OUT)/%.o: third_party/miniz/%.c $(wildcard third_party/miniz/*.h) Makefile $(SDK_REVISION)
 	mkdir -p $(OUT)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-$(ELF): $(OBJECTS)
-	$(CXX) $(LDFLAGS) -o $@ $^
+$(ELF): $(OBJECTS) $(SDK_REVISION)
+	$(CXX) $(LDFLAGS) -o $@ $(OBJECTS)
 
 send: $(ELF)
 	$(PS5_DEPLOY) -h $(PS5_HOST) -p $(PS5_PORT) $(ELF)

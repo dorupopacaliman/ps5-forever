@@ -19,6 +19,9 @@ ADDON_WORKER_ELF := ../../build/addon-worker/addon-worker.elf
 ADDON_WORKER_DIR := ../../addon-worker
 ADDON_WORKER_MINIZ := miniz miniz_tinfl miniz_tdef miniz_zip
 ADDON_WORKER_HOST_OBJECTS := $(addprefix $(HOST_OUT)/addon-worker-,$(addsuffix .o,$(ADDON_WORKER_MINIZ)))
+PS5_PAYLOAD_SDK ?= $(HOME)/ps5-payload-sdk-platform
+# The console helpers link the SDK's crt: a new SDK revision must relink them.
+SDK_REVISION := $(wildcard $(PS5_PAYLOAD_SDK)/.ps5-sdk-revision)
 PLATFORM_SRC ?= $(abspath ../../../../../PS5_PayloadSDK/platform)
 # Override B1_OUT for isolated publications; every intermediate follows it.
 B1_OUT ?= ../../build/title-psmkit-wine-b1
@@ -64,14 +67,15 @@ runtime-b1: $(HOST_OUT)/test-staged-runtime build-runtime.py runtime_profiles.py
 		--parent-title "$(B1_QUARANTINE)/parent-title" --quarantine "$(B1_QUARANTINE)" --publish "$(B1_OUT)"
 
 $(WRITEBROKER_ELF): $(WRITEBROKER_DIR)/writebroker.c $(WRITEBROKER_DIR)/Makefile \
-		writebroker-menu.h $(WINE_SRC)/include/wine/ps5_writebroker.h
+		writebroker-menu.h $(WINE_SRC)/include/wine/ps5_writebroker.h $(SDK_REVISION)
 	$(MAKE) -C "$(WRITEBROKER_DIR)" WINE_SRC="$(WINE_SRC)" all
 
 $(ADDON_WORKER_ELF): $(ADDON_WORKER_DIR)/main.cpp $(ADDON_WORKER_DIR)/addon-worker.cpp \
 		$(ADDON_WORKER_DIR)/addon-worker.hpp $(ADDON_WORKER_DIR)/protocol.h \
 		$(ADDON_WORKER_DIR)/update.cpp $(ADDON_WORKER_DIR)/update.hpp \
 		sha256.h $(ADDON_WORKER_DIR)/verify-sources.py \
-		$(ADDON_WORKER_DIR)/Makefile $(wildcard $(ADDON_WORKER_DIR)/third_party/miniz/*)
+		$(ADDON_WORKER_DIR)/Makefile $(wildcard $(ADDON_WORKER_DIR)/third_party/miniz/*) \
+		$(SDK_REVISION)
 	$(MAKE) -C "$(ADDON_WORKER_DIR)" all
 
 # Product publication: independently build/qualify maintenance first and game

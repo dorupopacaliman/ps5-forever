@@ -41,8 +41,8 @@
     {
       "name": "PS5_PayloadSDK",
       "url": "https://github.com/heydoru/ps5-forever-sdk.git",
-      "commit": "fdb2763789a50a4fcc9a98dcae13f5e336c6a1ee",
-      "content_sha256": "81c02d096acb692055f192ed8838acd9bc1274c678dd85cf17bd3022611d83b9",
+      "commit": "3de49c0e53b86544e9020bff5e407e19c8188bc9",
+      "content_sha256": "55e9c459c3fcaa625453bbcb4c75f74af6fb15f4a1b180eac421080e03296376",
       "path": "PS5_PayloadSDK",
       "original_commit": "fdb2763789a50a4fcc9a98dcae13f5e336c6a1ee"
     },
@@ -150,7 +150,7 @@
       "path": "ps5-proton/ps5-wow/dxvk/subprojects/libdisplay-info"
     }
   ],
-  "sdk_revision": "fdb2763789a50a4fcc9a98dcae13f5e336c6a1ee",
+  "sdk_revision": "3de49c0e53b86544e9020bff5e407e19c8188bc9",
   "radv_revision": "f10c4bac9b71c45a4c794ecc3c227eb6f6a56361",
   "downloads": [
     {
