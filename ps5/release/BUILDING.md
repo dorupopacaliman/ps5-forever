@@ -5,10 +5,6 @@ No console, shared SDK, remote RADV build, prefix, installed game, or Mac build
 output is used. The only network inputs during the build are pinned tool and
 source downloads; source repositories are supplied by the caller.
 
-See [DualSense in WoW](virtual-dualsense-notes.md) for controller routing, known
-issues and console verification steps, and [WoW freezes and the voice chat
-crash](freeze-notes.md) for diagnosing a freeze or crash.
-
 ## Source layout and command
 
 `deps.json` records each external checkout's GitHub URL, commit, and path
@@ -38,11 +34,12 @@ These objects must exist locally; no build stage fetches private ancestry.
 Every source that was changed for this project is a repository of the account
 that publishes the releases (`heydoru`), so that a release can still be built when
 the repository it was forked from is gone. The pinned commits are on `main`, except
-AddonForge's: its author rewrote the history, so the fork keeps the pin on the branch
-`forever-launcher-pin`. Never delete that branch or force-push over a pin. To check
-a fork, clone its branch: GitHub also answers for a commit ID that only the original
-repository has. Unchanged headers and libraries (Khronos, dxil-spirv, dxbc-spirv,
-libdisplay-info) and the `downloads` come from their own projects.
+AddonForge's: its author rewrote the history, so the fork keeps a source copy of the
+original commit on the branch `forever-launcher-pin`. Never delete that branch or
+force-push over a pin. To check a fork, clone its branch: GitHub also answers for a
+commit ID that only the original repository has. Unchanged headers and libraries
+(Khronos, dxil-spirv, dxbc-spirv, libdisplay-info) and the `downloads` come from
+their own projects.
 Public single-commit snapshots can set these selectors to their new commit IDs.
 The checkout `commit` records provenance; `content_sha256` independently pins
 tracked content and permits history-free replacement commits. Its input is the
@@ -653,8 +650,9 @@ Classic Era failure is not established.
 
 ## Addons source and packaging
 
-- `deps.json` pins AddonForge commit `0dc9ab28f207f86e33770e359f2345043ef19585`
-  and its tracked-content fingerprint. The numbered patches in
+- `deps.json` pins our source copy of AddonForge commit
+  `0dc9ab28f207f86e33770e359f2345043ef19585` and its tracked-content fingerprint.
+  The numbered patches in
   `ps5/addonforge/patches/` add the Tauri-free loopback core, per-session bearer
   token, final-channel mapping, install safety and behavioural tests.
   `0006-wago-key-control.patch` follows 0005 on that unchanged upstream base:
