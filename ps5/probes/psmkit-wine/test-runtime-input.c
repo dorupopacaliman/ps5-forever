@@ -1109,6 +1109,177 @@ static void record_wheel(const struct pointer_event *event, void *context)
     wheel_events++;
 }
 
+static unsigned tap_down, tap_up, tap_left, tap_moves, tap_wheels;
+static int tap_cancels, tap_sum;
+static void record_tap(const struct pointer_event *event, void *context)
+{
+    (void)context;
+    if (event->kind == POINTER_MOVE) tap_moves++;
+    else if (event->kind == POINTER_WHEEL) { tap_wheels++; tap_sum += event->dy; }
+    else if (event->kind != POINTER_BUTTON) assert(!"unexpected event");
+    else if (event->code != MOUSE_RIGHT) tap_left++;
+    else if (!event->down) { assert(tap_up < tap_down); tap_up++; }
+    else
+    {
+        tap_down++;
+        if (tap_cancels) pointer_cancel();
+    }
+}
+
+static uint64_t tap_time;
+static int tap_timed;
+/* As main.c: the pad's records first, then the frame. */
+static void tap_pad(struct input_event *pad, unsigned touches, int x, int y, unsigned ms)
+{
+    if (tap_timed) tap_time += ms * 1000;
+    else for (; ms; ms--) pointer_frame(tap_time += 1000, record_tap, NULL);
+    pad->pad_timestamp = tap_timed ? tap_time : 0;
+    pad->touches = touches; pad->touch_x = x; pad->touch_y = y;
+    pointer_input(pad, record_tap, NULL);
+    if (tap_timed) pointer_frame(900000000 + tap_time, record_tap, NULL); /* another clock */
+}
+
+static int tap_swipe(struct input_event *pad, const int *steps, unsigned count)
+{
+    tap_sum = 0;
+    tap_pad(pad, 2, 500, 400, 500);
+    for (unsigned i = 0; i < count; i++) tap_pad(pad, 2, 500, 400 + steps[i], 10);
+    tap_pad(pad, 0, 0, 0, 10);
+    return tap_sum;
+}
+
+/* A two-finger tap over Battle.net, with WoW's rule. */
+static void test_desktop_tap(int timed)
+{
+    const struct input_event rest = {.kind = INPUT_PAD, .connected = 1, .touch_id = 1,
+        .lx = 128, .ly = 128, .rx = 128, .ry = 128};
+    struct input_event usb = {.kind = INPUT_MOUSE_BUTTON, .code = MOUSE_RIGHT, .down = 1};
+    struct input_event pad = rest;
+#define TAPS(n) (tap_down == (n) && tap_up == (n))
+    tap_down = tap_up = tap_left = tap_moves = tap_wheels = 0;
+    tap_timed = timed;
+    pointer_init(PS5_DESKTOP_WIDTH, PS5_DESKTOP_HEIGHT);
+    tap_time = 5000000;
+    tap_pad(&pad, 0, 0, 0, 1);
+    /* Together, with a little wobble: one click, no motion, no scrolling. */
+    tap_pad(&pad, 2, 500, 400, 16); tap_pad(&pad, 2, 520, 420, 50); tap_pad(&pad, 0, 0, 0, 50);
+    assert(TAPS(1) && !tap_moves && !tap_wheels);
+    /* A second finger beside one that rests; lifted one by one without a nudge. */
+    tap_pad(&pad, 1, 500, 400, 500); tap_pad(&pad, 2, 500, 400, 400); tap_pad(&pad, 1, 500, 400, 100);
+    assert(TAPS(2));
+    tap_pad(&pad, 1, 510, 405, 79);
+    assert(!tap_moves);
+    tap_pad(&pad, 1, 520, 410, 1);
+    assert(tap_moves == 1);
+    tap_pad(&pad, 0, 0, 0, 20);
+    /* The first finger lifts first: the other one takes its place. */
+    tap_pad(&pad, 2, 500, 400, 500); pad.touch_id = 2; tap_pad(&pad, 1, 900, 700, 60); tap_pad(&pad, 0, 0, 0, 20);
+    assert(TAPS(3) && tap_moves == 1);
+    /* A new finger right after a tap moves the pointer at once. */
+    tap_pad(&pad, 2, 500, 400, 500); tap_pad(&pad, 0, 0, 0, 50);
+    tap_pad(&pad, 1, 500, 400, 10); tap_pad(&pad, 1, 510, 400, 10); tap_pad(&pad, 0, 0, 0, 10);
+    assert(TAPS(4) && tap_moves == 2);
+    /* 250 ms and 40 units are still a tap; more is not, nor is one finger. */
+    tap_pad(&pad, 2, 500, 400, 500); tap_pad(&pad, 2, 500, 440, 50); tap_pad(&pad, 0, 0, 0, 200);
+    assert(TAPS(5));
+    tap_pad(&pad, 2, 500, 400, 500); tap_pad(&pad, 0, 0, 0, 251);
+    tap_pad(&pad, 1, 500, 400, 500); tap_pad(&pad, 0, 0, 0, 50);
+    assert(TAPS(5) && !tap_wheels);
+    tap_pad(&pad, 2, 500, 400, 500); tap_pad(&pad, 2, 500, 441, 20); tap_pad(&pad, 0, 0, 0, 20);
+    assert(TAPS(5) && tap_wheels == 1);
+    /* Slow fingers scroll once the time for a tap is over. */
+    tap_pad(&pad, 2, 500, 400, 500); tap_pad(&pad, 2, 500, 403, 100);
+    assert(tap_wheels == 1);
+    tap_pad(&pad, 2, 500, 406, 200);
+    assert(tap_wheels == 2);
+    tap_pad(&pad, 0, 0, 0, 20);
+    /* The same swipe scrolls the same, in however many records it comes. */
+    assert(tap_swipe(&pad, (int[]){60}, 1) == 120);
+    assert(tap_swipe(&pad, (int[]){10, 40, 41, 60}, 4) == 120);
+    assert(tap_swipe(&pad, (int[]){39, 60}, 2) == 120);
+    assert(TAPS(5) && !tap_left);
+    /* A press with two fingers stays one right click, a press with one left. */
+    tap_pad(&pad, 2, 500, 400, 500); pad.code = PAD_TOUCHPAD; tap_pad(&pad, 2, 500, 400, 30);
+    assert(tap_down == 6 && tap_up == 5);
+    pad.code = 0; tap_pad(&pad, 2, 500, 400, 50); tap_pad(&pad, 0, 0, 0, 20);
+    assert(TAPS(6) && !tap_left);
+    tap_pad(&pad, 1, 500, 400, 500); pad.code = PAD_TOUCHPAD; tap_pad(&pad, 1, 500, 400, 30);
+    pad.code = 0; tap_pad(&pad, 1, 500, 400, 50); tap_pad(&pad, 0, 0, 0, 20);
+    assert(TAPS(6) && tap_left == 2);
+    /* A press that comes as one finger lifts is that press alone. */
+    tap_pad(&pad, 2, 500, 400, 500); pad.code = PAD_TOUCHPAD; tap_pad(&pad, 1, 500, 400, 30);
+    pad.code = 0; tap_pad(&pad, 1, 500, 400, 50); tap_pad(&pad, 0, 0, 0, 20);
+    assert(TAPS(6) && tap_left == 4);
+    /* With Circle or a USB mouse's right button held it is down already. */
+    pad.code = PAD_CIRCLE; tap_pad(&pad, 0, 0, 0, 500);
+    tap_pad(&pad, 2, 500, 400, 20); tap_pad(&pad, 0, 0, 0, 50);
+    assert(tap_down == 7 && tap_up == 6);
+    pad.code = 0; tap_pad(&pad, 0, 0, 0, 20);
+    assert(TAPS(7));
+    pointer_input(&usb, record_tap, NULL);
+    tap_pad(&pad, 2, 500, 400, 500); tap_pad(&pad, 0, 0, 0, 50);
+    assert(tap_down == 8 && tap_up == 7);
+    usb.down = 0; pointer_input(&usb, record_tap, NULL);
+    assert(TAPS(8));
+    /* Lost to a disconnect or the PS5's own menu, or cancelled: no click. */
+    tap_pad(&pad, 2, 500, 400, 500); pad.connected = 0; tap_pad(&pad, 0, 0, 0, 50); pad = rest;
+    tap_pad(&pad, 0, 0, 0, 50);
+    tap_pad(&pad, 2, 500, 400, 500); pad.intercepted = 1; tap_pad(&pad, 0, 0, 0, 50); pad = rest;
+    tap_pad(&pad, 0, 0, 0, 50);
+    tap_pad(&pad, 2, 500, 400, 500); pointer_cancel(); tap_pad(&pad, 0, 0, 0, 50);
+    assert(TAPS(8));
+    /* The click closed the menu: Battle.net gets no release, and the finger
+     * still down does not move its pointer. */
+    tap_cancels = 1;
+    tap_moves = 0;
+    tap_pad(&pad, 2, 500, 400, 500); tap_pad(&pad, 1, 500, 400, 50);
+    tap_pad(&pad, 1, 520, 400, 10); tap_pad(&pad, 1, 540, 400, 10);
+    assert(tap_down == 9 && tap_up == 8 && !tap_moves);
+    tap_pad(&pad, 0, 0, 0, 10);
+    tap_cancels = 0;
+    tap_pad(&pad, 2, 500, 400, 500); tap_pad(&pad, 0, 0, 0, 50);
+    assert(tap_down == 10 && tap_up == 9);
+    /* The same with both fingers lifted: a new finger moves at once. */
+    tap_cancels = 1;
+    tap_pad(&pad, 2, 500, 400, 500); tap_pad(&pad, 0, 0, 0, 50);
+    tap_pad(&pad, 1, 500, 400, 10); tap_pad(&pad, 1, 520, 400, 10);
+    assert(tap_down == 11 && tap_up == 9 && tap_moves == 1);
+    tap_cancels = 0;
+    /* Fingers that were down already at a cancel are no tap; new ones are. */
+    tap_pad(&pad, 2, 500, 400, 500); pointer_cancel();
+    tap_pad(&pad, 2, 500, 400, 20); tap_pad(&pad, 0, 0, 0, 30);
+    assert(tap_down == 11);
+    tap_pad(&pad, 2, 500, 400, 30); tap_pad(&pad, 0, 0, 0, 50);
+    assert(tap_down == 12 && tap_up == 10);
+    if (timed)
+    {
+        /* A record without its time ends the chance of a tap: never a scroll
+         * and a click of the same fingers. */
+        tap_wheels = 0;
+        tap_pad(&pad, 2, 500, 400, 500);
+        pad.touch_y = 410; pad.pad_timestamp = 0; pointer_input(&pad, record_tap, NULL);
+        assert(tap_wheels == 1);
+        tap_pad(&pad, 0, 0, 0, 50);
+        assert(tap_down == 12);
+        /* Late frames: both records in one poll keep their own times, also
+         * right after a cancel, before any frame. */
+        for (int i = 0; i < 2; i++)
+        {
+            pointer_cancel();
+            pad.touches = 0; pad.pad_timestamp = tap_time += 500000;
+            pointer_input(&pad, record_tap, NULL);
+            pad.touches = 2; pad.touch_x = 500; pad.touch_y = 400; pad.pad_timestamp = tap_time += 500000;
+            pointer_input(&pad, record_tap, NULL);
+            if (i) pointer_frame(900000000 + tap_time + 1, record_tap, NULL);
+            pad.touches = 0; pad.pad_timestamp = tap_time += i ? 400000 : 100000;
+            pointer_input(&pad, record_tap, NULL);
+        }
+        assert(tap_down == 13 && tap_up == 11);
+    }
+#undef TAPS
+    pointer_cancel();
+}
+
 static void test_mouse_scroll(void)
 {
     struct input_event wheel = {.kind = INPUT_MOUSE_WHEEL, .dx = 2, .dy = -3};
@@ -1936,6 +2107,8 @@ int main(void)
     struct input_event device = {.kind = INPUT_MOUSE_MOVE, .dx = -100, .dy = 75};
     struct pointer_event pointer = {.kind = POINTER_MOVE};
     test_mouse_scroll();
+    test_desktop_tap(0);
+    test_desktop_tap(1);
     test_mouse_scroll_startup();
     {
         const unsigned chord = PAD_L3 | PAD_R3;

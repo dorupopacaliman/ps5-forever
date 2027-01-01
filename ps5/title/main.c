@@ -701,6 +701,11 @@ static void on_pointer(const struct pointer_event *event, void *context)
         return;
     }
 #endif
+#ifdef PS5_TITLE_EMBEDDED
+    /* A two-finger tap is the user's input too, with no button held. */
+    if (pad_event && event->kind == POINTER_BUTTON && event->code == MOUSE_RIGHT && event->down)
+        title_desktop_installer_user_input();
+#endif
     switch (event->kind)
     {
     case POINTER_KEY:

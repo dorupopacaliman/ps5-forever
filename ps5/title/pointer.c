@@ -1,12 +1,19 @@
 /* Pad, touchpad, mouse and keyboard into one pointer and key stream
  * (pointer.h). */
 #include <stdlib.h>
+#include <string.h>
 #include "pointer.h"
 
 #define DEADZONE 24          /* of 128, before the stick moves anything */
 #define STICK_SPEED 1400.0f  /* pixels per second at full deflection */
 #define TOUCH_SCALE 1.0f     /* display pixels per touchpad unit */
 #define TOUCH_SCROLL 2.0f    /* wheel units (120 a detent) per touchpad unit */
+/* A two-finger tap, as in WoW (runtime-input.c): at most this long, and moved
+ * at most this far. After it one finger moves nothing for the grace, so that
+ * lifting the fingers one by one does not nudge the pointer. */
+#define TOUCH_TAP_US 250000
+#define TOUCH_TAP_MOVE 40
+#define TOUCH_LIFT_GRACE_US 80000
 #define SCROLL_RATE 8.0f     /* detents per second at full right-stick deflection */
 #define REPEAT_DELAY_US 350000
 #define REPEAT_INTERVAL_US 110000
@@ -43,6 +50,12 @@ static uint64_t last_frame;
 static int repeat_key = -1;     /* index in pad_keys */
 static uint64_t repeat_at;
 static float scroll_touch_x, scroll_touch_y;
+/* The two fingers now on the touchpad; no longer a tap once pressed, moved or
+ * too late. lifted: there were fewer since pointer_cancel(), so they are new
+ * and not left from a press that closed the menu. */
+static struct { int active, tap, pad_clock, lifted; uint64_t began, ended; uint16_t x, y; } two;
+static unsigned cancels;
+static int mouse_right;        /* a USB mouse holds the right button */
 /* The pad's buttons as mouse buttons: which a touchpad press is, and what
  * the pad holds down. */
 static uint32_t touch_click;
@@ -74,10 +87,12 @@ static void pad_key(unsigned index, int down, int repeat, pointer_handler handle
 
 void pointer_cancel(void)
 {
+    cancels++;
     pad_buttons = 0;
     lx = ly = rx = ry = 128;
     touching = touch_id = 0;
-    touch_click = held_left = held_right = text_chord = 0;
+    touch_click = held_left = held_right = mouse_right = text_chord = 0;
+    memset(&two, 0, sizeof(two));
     scroll_x = scroll_y = scroll_touch_x = scroll_touch_y = 0;
     repeat_key = -1;
     repeat_at = last_frame = 0;
@@ -117,6 +132,72 @@ void pointer_set_position(int x, int y)
     if (y >= height) y = height - 1;
     px = x;
     py = y;
+}
+
+/* When the pad took this record, in microseconds: a late frame must not change
+ * how long a touch was. Without a time of its own, the last frame's. */
+static uint64_t pad_time(const struct input_event *e)
+{
+    return e->pad_timestamp ? e->pad_timestamp : last_frame;
+}
+
+/* Since a time of the same clock; another clock, or none yet, is long ago. */
+static uint64_t since(uint64_t then, const struct input_event *e)
+{
+    uint64_t now = pad_time(e);
+    return then && now >= then && two.pad_clock == !!e->pad_timestamp ? now - then : UINT64_MAX;
+}
+
+/* 0: the click made the owner call pointer_cancel(). */
+static int two_finger_tap(const struct input_event *e, pointer_handler handler, void *context)
+{
+    if (e->touches < 2)
+    {
+        int tap = two.active && two.tap && since(two.began, e) <= TOUCH_TAP_US && e->connected && !e->intercepted && !(e->code & PAD_TOUCHPAD) &&
+                  !held_right && !mouse_right;
+        unsigned before = cancels;
+        if (two.active)
+        {
+            two.ended = pad_time(e);
+            two.pad_clock = !!e->pad_timestamp;
+        }
+        two.active = 0;
+        two.lifted = e->connected && !e->intercepted;
+        if (tap)
+        {
+            uint64_t ended = two.ended;
+            handler(&(struct pointer_event){.kind = POINTER_BUTTON, .code = MOUSE_RIGHT, .down = 1}, context);
+            if (cancels != before)
+            {
+                /* It closed the menu: Battle.net never saw the press, so it
+                 * gets no release, and the finger still down moves nothing. */
+                two.ended = e->touches ? ended : 0;
+                two.pad_clock = !!e->pad_timestamp;
+                two.lifted = 1;
+                return 0;
+            }
+            handler(&(struct pointer_event){.kind = POINTER_BUTTON, .code = MOUSE_RIGHT}, context);
+        }
+        if (!e->touches) two.ended = 0;
+        return 1;
+    }
+    if (!two.active || !touching || e->touch_id != touch_id)
+    {
+        two.x = e->touch_x;
+        two.y = e->touch_y;
+    }
+    if (!two.active)
+    {
+        two.active = 1;
+        two.tap = two.lifted;
+        two.pad_clock = !!e->pad_timestamp;
+        two.began = pad_time(e);
+        scroll_touch_x = scroll_touch_y = 0;
+    }
+    int dx = (int)e->touch_x - two.x, dy = (int)e->touch_y - two.y;
+    if ((e->code & PAD_TOUCHPAD) || dx * dx + dy * dy > TOUCH_TAP_MOVE * TOUCH_TAP_MOVE ||
+        since(two.began, e) > TOUCH_TAP_US) two.tap = 0;
+    return 1;
 }
 
 static void pad_input(const struct input_event *e, pointer_handler handler, void *context)
@@ -162,16 +243,17 @@ static void pad_input(const struct input_event *e, pointer_handler handler, void
     lx = e->lx; ly = e->ly; rx = e->rx; ry = e->ry;
 
     /* The touchpad as a trackpad: a finger's motion, not its position; two
-     * fingers scroll instead. Taps do nothing: only a press clicks. */
+     * fingers scroll instead, once they can't be a tap any more. */
+    if (!two_finger_tap(e, handler, context)) return;
     if (e->touches && touching && e->touch_id == touch_id)
     {
         int dx = (int)e->touch_x - touch_x, dy = (int)e->touch_y - touch_y;
-        if (e->touches == 2 && (dx || dy))
+        if (e->touches == 2)
         {
             /* Fingers moving up scroll down, as on a laptop trackpad. */
             scroll_touch_y += dy * TOUCH_SCROLL;
             scroll_touch_x -= dx * TOUCH_SCROLL;
-            if ((int)scroll_touch_y || (int)scroll_touch_x)
+            if (!two.tap && ((int)scroll_touch_y || (int)scroll_touch_x))
             {
                 handler(&(struct pointer_event){.kind = POINTER_WHEEL, .dx = (int)scroll_touch_x,
                                                 .dy = (int)scroll_touch_y}, context);
@@ -179,7 +261,7 @@ static void pad_input(const struct input_event *e, pointer_handler handler, void
                 scroll_touch_y -= (int)scroll_touch_y;
             }
         }
-        else if (dx || dy)
+        else if ((dx || dy) && since(two.ended, e) >= TOUCH_LIFT_GRACE_US)
         {
             px += dx * TOUCH_SCALE;
             py += dy * TOUCH_SCALE;
@@ -205,6 +287,7 @@ void pointer_input(const struct input_event *e, pointer_handler handler, void *c
         emit_move(handler, context);
         break;
     case INPUT_MOUSE_BUTTON:
+        if (e->code == MOUSE_RIGHT) mouse_right = e->down;
         handler(&(struct pointer_event){.kind = POINTER_BUTTON, .code = e->code, .down = e->down}, context);
         break;
     case INPUT_MOUSE_WHEEL:

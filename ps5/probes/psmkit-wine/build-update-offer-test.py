@@ -25,6 +25,7 @@ def main():
         '-std=gnu11', '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-pthread',
         '-DFOREVER_VERSION="12.34.56"',
         '-I' + str(args.output.parent), str(here / 'test-update-offer.c'), str(title / 'forever-menu.c'),
+        str(title / 'pointer.c'),
         '-o', str(args.output)], check=True)
 
 

@@ -2,12 +2,13 @@
  * a mouse moves it and clicks; with the DualSense alone the left stick or a
  * finger on the touchpad moves it, two fingers on the touchpad scroll,
  * pressing the touchpad clicks (the left button with one finger on it, the
- * right with two; a tap does nothing), Cross is the left button, Circle the
- * right, the right stick scrolls, the D-pad gives the arrow keys, R1/L1
- * Tab/Shift+Tab, Triangle Enter, L2 Escape and Square Backspace. Options is
- * reserved for the maintenance menu, R2 is unmapped, and L3+R3 pressed
- * together toggle the on-screen keyboard. Keyboard keys pass through. Held
- * D-pad keys repeat (350 ms, then every 110 ms; research CONTROLLER-DATA.md). */
+ * right with two), a short tap with two fingers is a right click, Cross is
+ * the left button, Circle the right, the right stick scrolls, the D-pad gives
+ * the arrow keys, R1/L1 Tab/Shift+Tab, Triangle Enter, L2 Escape and Square
+ * Backspace. Options is reserved for the maintenance menu, R2 is unmapped, and
+ * L3+R3 pressed together toggle the on-screen keyboard. Keyboard keys pass
+ * through. Held D-pad keys repeat (350 ms, then every 110 ms; research
+ * CONTROLLER-DATA.md). */
 #ifndef PS5_TITLE_POINTER_H
 #define PS5_TITLE_POINTER_H
 

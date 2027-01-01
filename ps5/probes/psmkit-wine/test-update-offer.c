@@ -1,5 +1,5 @@
 /* The update question that comes by itself, with the launcher's own input code
- * (title/main.c) and menu: only a press that is meant for it may answer it. */
+ * (title/main.c, pointer.c) and menu: only a press that is meant for it may answer it. */
 #include <assert.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -18,26 +18,39 @@ static uint64_t input_ready_at, clock_us = 1000000;
 static uint8_t physical_keys[256];
 static uint32_t physical_pad, physical_mouse, menu_pad;
 static enum forever_menu_command menu_ime_command, last;
-static int forwarded, ime_open, game_starting, opened;
+static int forwarded, clicks, ime_open, game_starting, opened;
 static const char *latest = "99.0";
 
 static uint64_t now_us(void) { return clock_us; }
 static int ime_is_open(void) { return ime_open; }
 int forever_title_game_starting(void) { return game_starting; }
 static void render_menu(void) {}
-void pointer_cancel(void) {}
 static void title_desktop_installer_user_input(void) {}
-static void on_pointer(const struct pointer_event *event, void *context) { (void)event; (void)context; }
-void pointer_input(const struct input_event *event, pointer_handler handler, void *context)
+static void apply_menu_result(struct forever_menu_result result);
+static void on_pointer(const struct pointer_event *event, void *context)
 {
-    (void)event; (void)handler; (void)context;
-    if (!forever_menu_is_open(&menu)) forwarded++; /* to Battle.net */
+    (void)context;
+    if (forever_menu_is_open(&menu))
+    {
+        if (event->kind == POINTER_BUTTON && event->down && event->code == MOUSE_RIGHT)
+            apply_menu_result(forever_menu_back(&menu));
+        return;
+    }
+    forwarded++; /* to Battle.net */
+    if (event->kind == POINTER_BUTTON && event->down && event->code == MOUSE_RIGHT) clicks++;
 }
-static void close_menu(void) { menu.page = FOREVER_MENU_CLOSED; input_draining = 1; }
+static int physical_input_neutral(void);
+static void close_menu(void)
+{
+    menu.page = FOREVER_MENU_CLOSED;
+    pointer_cancel();
+    input_draining = !physical_input_neutral();
+}
 static void open_menu(void)
 {
     struct forever_menu_values values = {0};
     snprintf(values.latest, sizeof(values.latest), "%s", latest);
+    pointer_cancel();
     forever_menu_open(&menu, &values);
     menu_pad = physical_pad;
     opened++;
@@ -53,7 +66,8 @@ static void apply_menu_result(struct forever_menu_result result)
 static void sample(uint32_t pad, int connected, int intercepted)
 {
     on_input(&(struct input_event){.kind = INPUT_PAD, .code = pad, .connected = connected,
-                                   .intercepted = intercepted, .ry = 128}, NULL);
+                                   .intercepted = intercepted,
+                                   .lx = 128, .ly = 128, .rx = 128, .ry = 128}, NULL);
 }
 static void frame_end(void)
 {
@@ -62,6 +76,15 @@ static void frame_end(void)
     clock_us += 16667;
 }
 static void frame(uint32_t pad) { sample(pad, 1, 0); frame_end(); }
+static void touch(int fingers, uint32_t pad, int ms)
+{
+    clock_us += ms * 1000;
+    on_input(&(struct input_event){.kind = INPUT_PAD, .code = pad, .connected = 1, .touches = fingers,
+        .touch_id = 1, .touch_x = 500, .touch_y = 400, .pad_timestamp = clock_us,
+        .lx = 128, .ly = 128, .rx = 128, .ry = 128}, NULL);
+    if (input_draining) end_draining(now_us());
+    pointer_frame(now_us(), on_pointer, NULL);
+}
 static void frames(int count, uint32_t pad) { while (count--) frame(pad); }
 static void away(int off) { sample(0, !off, !off); frame_end(); }
 
@@ -78,6 +101,7 @@ static void offer(void)
 int main(void)
 {
     forever_menu_init(&menu);
+    pointer_init(1920, 1080);
     /* A press at that moment was for Battle.net, also when it is held for long. */
     offer();
     frames(3, PAD_CROSS);
@@ -154,6 +178,29 @@ int main(void)
     title_desktop_update_offer();
     frames(5, 0);
     assert(!forever_menu_is_open(&menu));
+
+    /* A press with two fingers closes the menu. Lifting them afterwards is no
+     * tap on Battle.net; the next tap is, and one in the menu closes it. */
+    touch(0, 0, 500);
+    open_menu();
+    clicks = 0;
+    touch(0, 0, 500);
+    touch(2, 0, 500);
+    touch(2, PAD_TOUCHPAD, 20);
+    assert(!forever_menu_is_open(&menu) && input_draining);
+    touch(2, 0, 30);
+    assert(!input_draining);
+    touch(2, 0, 20);
+    touch(0, 0, 30);
+    assert(!clicks);
+    touch(2, 0, 50);
+    touch(0, 0, 50);
+    assert(clicks == 1);
+    open_menu();
+    touch(0, 0, 500);
+    touch(2, 0, 50);
+    touch(0, 0, 50);
+    assert(!forever_menu_is_open(&menu) && clicks == 1);
 
     /* Triangle in Find: the same sample does nothing else. */
     menu.page = FOREVER_MENU_ADDON_PAGE;

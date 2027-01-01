@@ -119,7 +119,7 @@ int input_keyboard_set_process_privilege(void);
 /* One-shot transition from NULL to zeroed keyboard open parameters. */
 void input_keyboard_request_zero_param_phase(void);
 /* Calls handler for every state transition or queue record since the last
- * call. A pad event comes once per poll with the latest state. */
+ * call. A pad event comes for every record, in time order, with its time. */
 void input_poll(void (*handler)(const struct input_event *event, void *context), void *context);
 /* Pad batches with several records, and those not already in time order,
  * since the previous take. */

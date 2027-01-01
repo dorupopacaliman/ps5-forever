@@ -381,7 +381,7 @@ $(HOST_OUT)/test-addon-worker-request: test-addon-worker-request.c build-addon-w
 	python3 build-addon-worker-request-test.py --output "$@" --cc "$(HOST_CC)"
 
 $(HOST_OUT)/test-update-offer: test-update-offer.c build-update-offer-test.py build-desktop-surface-test.py \
-		../../title/main.c ../../title/forever-menu.c ../../title/forever-menu.h ../../title/input.h ../../title/pointer.h
+		../../title/main.c ../../title/forever-menu.c ../../title/forever-menu.h ../../title/input.h ../../title/pointer.c ../../title/pointer.h
 	python3 build-update-offer-test.py --output "$@" --cc "$(HOST_CC)"
 
 $(HOST_OUT)/test-forever-menu-diag: test-forever-menu-diag.c ../../title/menu-diag.h \
