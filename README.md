@@ -72,7 +72,6 @@ Exit Game can take about 15 seconds. The picture may stay still while you wait.
 | Two-finger press in Battle.net | Right-click |
 | Two-finger tap in WoW | Right-click |
 | Two-finger press in WoW | Focus UI |
-| L1 + R1 + Down in WoW | Open chat |
 | Tap L3 + R3 | Open the on-screen keyboard |
 | Hold L3 + R3 in WoW | Voice-to-Text, when enabled |
 
