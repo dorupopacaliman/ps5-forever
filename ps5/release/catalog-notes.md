@@ -6,17 +6,18 @@ Battle.net launcher for World of Warcraft (Retail, Classic and Forever) with a b
 
 ## Release notes (GitHub release description, shown by the catalog)
 
-### Forever Launcher 2.0.5
+### Forever Launcher 2.0.6
 
-**Addon updates now skip lower version numbers.**
+**Updates download only the files that changed.**
 
-- If an addon's source offered 2.0 while you had 2.1, for example from a newer
-  ZIP file, the launcher showed 2.0 as an update and **Update All** installed
-  it. Such an addon now says **up to date**, and its page tells you why.
-- To install the lower version anyway, remove the addon and install it again.
-- Versions that are not plain numbers, such as 2.0-beta, still count as an
-  update when they differ from yours.
+- An update now downloads the files that differ from yours, often a few dozen
+  MB, instead of all 390 MB. Getting 2.0.6 itself still downloads everything;
+  updates after it are the quick ones.
+- When there is a newer version, the launcher asks at every start: **Cross**
+  updates, **Circle** closes the question until the next start.
+- **Addons:** **Triangle** opens the search from anywhere in Find. **L3** jumps
+  to the top of a list, and from there to its end.
 
-From 2.0.4, choose **Update to 2.0.5** in the Forever menu.
+From 2.0.4 on, choose **Update to 2.0.6** in the Forever menu.
 
 [Install guide and controls](https://github.com/heydoru/ps5-forever#readme)
