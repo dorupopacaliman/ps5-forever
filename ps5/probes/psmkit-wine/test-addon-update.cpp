@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
+#include <filesystem>
 #include <fcntl.h>
 #include <fstream>
 #include <map>
@@ -99,15 +100,89 @@ static std::string archive(const Tree &tree, const std::string &top = "PPSA99030
     return path;
 }
 
-static int stage(const std::string &path, std::string &error, int stop_at = -1, bool wrong_digest = false)
+static Digest hash_of(const std::string &bytes)
 {
-    std::ifstream file(path, std::ios::binary);
-    const std::string bytes(std::istreambuf_iterator<char>(file), {});
     sha256_context hash;
     Digest digest;
     sha256_init(&hash);
     sha256_update(&hash, reinterpret_cast<const unsigned char *>(bytes.data()), bytes.size());
     sha256_final(&hash, digest.data());
+    return digest;
+}
+
+static std::string text_of(const std::string &path)
+{
+    std::ifstream file(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(file), {});
+}
+
+/* As release/package.py makes it. */
+static std::string index_of(const std::string &zip_path)
+{
+    const auto zip = text_of(zip_path);
+    const auto number = [&](std::size_t at, int bytes)
+    {
+        std::uint64_t value = 0;
+        for (int i = 0; i < bytes; i++) value |= static_cast<std::uint64_t>(static_cast<unsigned char>(zip[at + i])) << (i * 8);
+        return value;
+    };
+    const auto append = [](std::string &text, std::uint64_t value)
+    { for (int i = 0; i < 8; i++) text += static_cast<char>(value >> (i * 8)); };
+    const auto last = zip.rfind("PK\5\6");
+    const auto files = number(last + 10, 2), directory = number(last + 16, 4);
+    std::string index = AW_INDEX_MAGIC;
+    append(index, files);
+    append(index, directory);
+    const auto whole = hash_of(zip);
+    index.append(reinterpret_cast<const char *>(whole.data()), whole.size());
+    std::vector<std::uint64_t> starts;
+    for (std::size_t at = directory; starts.size() < files;
+         at += 46 + number(at + 28, 2) + number(at + 30, 2) + number(at + 32, 2)) starts.push_back(number(at + 42, 4));
+    starts.push_back(directory);
+    for (std::size_t i = 0; i < files; i++)
+    {
+        const auto digest = hash_of(zip.substr(starts[i], starts[i + 1] - starts[i]));
+        index.append(reinterpret_cast<const char *>(digest.data()), digest.size());
+    }
+    return index + zip.substr(directory);
+}
+
+static bool by_parts;        // every test runs both ways
+static int fetches, bad_part = -1; // that one arrives damaged
+static std::uint64_t fetched;
+
+static int stage_index(const std::string &zip_path, const std::string &index, std::string &error, int stop_at = -1,
+                       bool wrong_digest = false)
+{
+    const auto zip = text_of(zip_path);
+    auto digest = hash_of(index);
+    if (wrong_digest) digest[0] ^= 1;
+    { std::ofstream(root + "/index", std::ios::binary) << index; }
+    const int descriptor = open((root + "/index").c_str(), O_RDONLY);
+    error.clear();
+    fetches = 0;
+    fetched = 0;
+    const int result = update_stage_parts(app, descriptor, index.size(), digest,
+        [&](std::uint64_t offset, std::uint64_t size, const Digest &part, std::uint64_t before, std::uint64_t all)
+        {
+            auto bytes = zip.substr(offset, size);
+            assert(bytes.size() == size && before == fetched && before + size <= all && hash_of(bytes) == part);
+            fetched += size;
+            if (fetches++ == bad_part) bytes[size / 2] ^= 1;
+            { std::ofstream(root + "/part", std::ios::binary) << bytes; }
+            return open((root + "/part").c_str(), O_RDONLY);
+        },
+        [&](std::uint64_t done, std::uint64_t total) { assert(done <= total); return stop_at < 0 || stop_at--; }, error);
+    close(descriptor);
+    assert(!result == error.empty());
+    return result;
+}
+
+static int stage(const std::string &path, std::string &error, int stop_at = -1, bool wrong_digest = false)
+{
+    if (by_parts) return stage_index(path, index_of(path), error, stop_at, wrong_digest);
+    const auto bytes = text_of(path);
+    auto digest = hash_of(bytes);
     if (wrong_digest) digest[0] ^= 1;
     const int descriptor = open(path.c_str(), O_RDONLY);
     error.clear();
@@ -127,18 +202,29 @@ static int apply(std::string &error)
 }
 
 static const std::string big(3u << 20, 'n');
+/* The rest of the launcher, which stays: a real directory is never a small one. */
+static Tree with_the_rest(Tree tree)
+{
+    for (int i = 0; i < 40; i++)
+        tree["wine-title/lib/wine/x86_64-windows/one-of-the-many-that-stay-" + std::to_string(i)] = std::string(200, 'r');
+    /* It does not get smaller, so that the parts are less than half of it. */
+    std::string noise;
+    for (unsigned i = 0, value = 1; i < 20000; i++) noise += static_cast<char>((value = value * 1103515245 + 12345) >> 16);
+    tree["wine-title/noise"] = noise;
+    return tree;
+}
 static Tree before()
 {
-    return {{"eboot.bin", "old eboot"}, {"game.bin", "old game"}, {"sce_sys/param.json", "{\"titleId\": \"PPSA99030\"}"},
+    return with_the_rest({{"eboot.bin", "old eboot"}, {"game.bin", "old game"}, {"sce_sys/param.json", "{\"titleId\": \"PPSA99030\"}"},
             {"sce_module/libc.prx", "libc"}, {"wine-title/a.dll", "same"}, {"wine-title/b.dll", "old b"},
             {"wine-title/gone.dll", "not in the new one"}, {"wine-title/z.dll", "same, and last"},
-            {"wine/direct-game", "the user's"}};
+            {"wine/direct-game", "the user's"}});
 }
 static Tree release()
 {
-    return {{"eboot.bin", "new eboot"}, {"game.bin", big}, {"sce_sys/param.json", "{\"titleId\": \"PPSA99030\", \"v\": 2}"},
+    return with_the_rest({{"eboot.bin", "new eboot"}, {"game.bin", big}, {"sce_sys/param.json", "{\"titleId\": \"PPSA99030\", \"v\": 2}"},
             {"sce_module/libc.prx", "libc"}, {"wine-title/a.dll", "same"}, {"wine-title/b.dll", "new b"},
-            {"wine-title/deep/er/c.dll", "added"}, {"wine-title/empty", ""}, {"wine-title/z.dll", "same, and last"}};
+            {"wine-title/deep/er/c.dll", "added"}, {"wine-title/empty", ""}, {"wine-title/z.dll", "same, and last"}});
 }
 static Tree after()
 {
@@ -207,7 +293,7 @@ static void test_refused()
     tree.erase("eboot.bin");
     refused(archive(tree), -EBADMSG);
     put(root + "/text.zip", "not a ZIP file");
-    refused(root + "/text.zip", -EBADMSG);
+    if (!by_parts) refused(root + "/text.zip", -EBADMSG);
     /* Stopped at every step that reports. */
     const auto zip = archive(release());
     for (int step = 0;; step++)
@@ -390,6 +476,63 @@ static void test_other_version()
     }
 }
 
+/* Only of what differs, and never anything but what the release has. */
+static void test_parts()
+{
+    const auto zip = archive(release());
+    const auto index = index_of(zip);
+    std::string error;
+    by_parts = false;
+    empty_app(before());
+    assert(!stage(zip, error));
+    const auto whole = tree_of(app);
+    by_parts = true;
+    empty_app(before());
+    assert(!stage(zip, error) && tree_of(app) == whole && fetches == 6);
+    assert(fetched < std::filesystem::file_size(zip) / 2);
+    /* A part that arrives damaged. */
+    for (bad_part = 0; bad_part < 6; bad_part++)
+    {
+        empty_app(before());
+        assert(stage(zip, error) == -EBADMSG && fetches == bad_part + 1 && tree_of(app) == before());
+    }
+    bad_part = -1;
+    /* A list that is right in itself, but not for a ZIP like ours. */
+    const auto refused = [&](std::string wrong)
+    {
+        empty_app(before());
+        const int result = stage_index(zip, wrong, error);
+        assert(result == -EBADMSG && !fetches && tree_of(app) == before());
+    };
+    refused("");
+    refused(index.substr(0, AW_INDEX_HEADER_BYTES - 1));
+    refused(index.substr(0, AW_INDEX_HEADER_BYTES + 40));
+    refused(index.substr(0, index.size() - 1));
+    refused("X" + index.substr(1));
+    for (const std::size_t at : {8, 9, 15, 16, 17, 23})
+    {
+        auto wrong = index;
+        wrong[at] ^= 1;
+        refused(wrong);
+    }
+    auto second = index; // where the second file begins, in the directory
+    const auto files = static_cast<unsigned char>(index[8]);
+    const auto directory = AW_INDEX_HEADER_BYTES + files * sizeof(Digest);
+    second[index.find("PK\1\2", directory + 4) + 42] = 0;
+    second[index.find("PK\1\2", directory + 4) + 43] = 0;
+    refused(second);
+    /* Too much of it, then the whole ZIP is better. */
+    auto old = before();
+    old["wine-title/noise"] = "other";
+    empty_app(old);
+    assert(stage(zip, error) == -E2BIG && !fetches && tree_of(app) == old);
+    /* A folder of another program, an unfinished update: as for the ZIP. */
+    empty_app(before());
+    assert(!stage(zip, error));
+    put(app + "/.forever-update/applying", "");
+    assert(stage(zip, error) == -EBUSY && begun());
+}
+
 static void test_find_app()
 {
     std::string error;
@@ -412,12 +555,17 @@ int main()
     assert(mkdtemp(folder));
     root = folder;
     app = root + "/app";
-    test_update();
-    test_refused();
-    test_power_loss();
-    test_write_errors();
-    test_damaged();
-    test_other_version();
+    for (const bool parts : {false, true})
+    {
+        by_parts = parts;
+        test_update();
+        test_refused();
+        test_power_loss();
+        test_write_errors();
+        test_damaged();
+        test_other_version();
+    }
+    test_parts();
     test_find_app();
     assert(!system(("rm -rf '" + root + "'").c_str()));
     std::puts("addon-update: all tests passed");

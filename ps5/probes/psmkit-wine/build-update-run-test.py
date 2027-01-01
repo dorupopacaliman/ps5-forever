@@ -22,7 +22,7 @@ def main():
         'forever_request_canceled', 'pw_addon_worker_get_u32', 'pw_addon_worker_put_u32',
         'pw_writebroker_transfer')]
     functions.append('static struct forever_request forever_update_installing = {PTHREAD_MUTEX_INITIALIZER, 0, -1};')
-    functions += [module.definition(source, name) for name in ('pw_update_marked', 'pw_update_run', 'pw_update_finish')]
+    functions += [module.definition(source, name) for name in ('pw_update_marked', 'pw_update_u64', 'forever_update_whole', 'pw_update_run', 'pw_update_finish')]
     args.output.parent.mkdir(parents=True, exist_ok=True)
     (args.output.parent / 'update-run.inc').write_text('\n\n'.join(functions) + '\n')
     subprocess.run(shlex.split(args.cc) + [

@@ -79,9 +79,17 @@ void forever_menu_open(struct forever_menu_state *menu, const struct forever_men
     menu->confirmation_selected = 0;
     menu->addon_confirmation = FOREVER_MENU_COMMAND_NONE;
     menu->voice_downloading = 0;
-    menu->updating = 0;
+    menu->updating = menu->offered = 0;
     if (values) menu->values = *values;
     menu->status[0] = 0;
+}
+
+int forever_menu_offer_update(struct forever_menu_state *menu)
+{
+    if (!forever_menu_newer(menu->values.latest)) return 0;
+    menu->page = FOREVER_MENU_CONFIRM_UPDATE;
+    menu->offered = menu->confirmation_selected = 1;
+    return 1;
 }
 
 int forever_menu_is_open(const struct forever_menu_state *menu)
@@ -151,6 +159,29 @@ static void addon_selection_visible(struct forever_menu_state *menu)
         section_at(menu, menu->addon_scroll - 1)) menu->addon_scroll--;
 }
 
+static void selection_moved(struct forever_menu_state *menu)
+{
+    menu->addon_updating[0] = 0;
+    menu->addon_typing = 0;
+    addon_selection_visible(menu);
+    if (!menu->addon_loading) menu->status[0] = 0;
+}
+
+/* To the first row, or from there to the last. The Wago key is always in view. */
+static void jump(struct forever_menu_state *menu)
+{
+    size_t before = menu->addon_selected;
+    if (nothing_listed(menu)) return;
+    menu->addon_selected = 0;
+    skip_section(menu, 1);
+    if (menu->addon_selected == before)
+    {
+        menu->addon_selected = menu->addon_count - 1;
+        skip_section(menu, -1);
+    }
+    selection_moved(menu);
+}
+
 void forever_menu_move(struct forever_menu_state *menu, int direction)
 {
     if (!direction || menu->page == FOREVER_MENU_CLOSED || menu->page == FOREVER_MENU_PROGRESS ||
@@ -170,10 +201,7 @@ void forever_menu_move(struct forever_menu_state *menu, int direction)
         size_t count = menu->addon_count + (wago_row(menu) ? 1 : 0);
         if (count) menu->addon_selected = (menu->addon_selected + (direction > 0 ? 1 : count - 1)) % count;
         skip_section(menu, direction);
-        menu->addon_updating[0] = 0;
-        menu->addon_typing = 0;
-        addon_selection_visible(menu);
-        if (!menu->addon_loading) menu->status[0] = 0;
+        selection_moved(menu);
         return;
     }
     for (size_t i = 0; i < sizeof(selectable) / sizeof(selectable[0]); i++)
@@ -611,6 +639,8 @@ struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
     if (question)
     {
         /* The other three leave for a progress page, or a notice on failure. */
+        if (!menu->confirmation_selected && menu->offered)
+            return (struct forever_menu_result){.command = FOREVER_MENU_COMMAND_CLOSE};
         if (!menu->confirmation_selected || menu->page == FOREVER_MENU_CONFIRM_RESET_SETTINGS)
         {
             menu->page = FOREVER_MENU_MAIN;
@@ -749,6 +779,20 @@ struct forever_menu_result forever_menu_addon_button(
         if (!menu->addon_loading)
             copy_status(menu, menu->addon_sort_downloads ?
                         "Sorted by downloads." : "Sorted by name.");
+        return none();
+    }
+    if (button == FOREVER_ADDON_TRIANGLE && menu->addon_tab == FOREVER_ADDON_FIND)
+    {
+        /* To the row that shows what is typed. */
+        menu->addon_suite[0] = 0;
+        first_view(menu);
+        menu->addon_selected = 0;
+        selection_moved(menu);
+        return addon_result(menu, FOREVER_MENU_COMMAND_ADDONS_SEARCH_IME, NULL);
+    }
+    if (button == FOREVER_ADDON_L3)
+    {
+        jump(menu);
         return none();
     }
     if (menu->addon_loading) return none();
@@ -1155,13 +1199,13 @@ struct forever_menu_result forever_menu_back(struct forever_menu_state *menu)
         menu->addon_loading = FOREVER_ADDON_IDLE;
         return addon_result(menu, FOREVER_MENU_COMMAND_ADDONS_CLOSE, NULL);
     }
-    if (question)
+    if (question && !menu->offered)
     {
         menu->page = FOREVER_MENU_MAIN;
         menu->selected = question->item;
         return none();
     }
-    if (menu->page == FOREVER_MENU_MAIN || menu->page == FOREVER_MENU_NOTICE)
+    if (question || menu->page == FOREVER_MENU_MAIN || menu->page == FOREVER_MENU_NOTICE)
         return (struct forever_menu_result){.command = FOREVER_MENU_COMMAND_CLOSE};
     if (menu->page == FOREVER_MENU_PROGRESS && menu->updating)
         return (struct forever_menu_result){.command = FOREVER_MENU_COMMAND_UPDATE_CANCEL};
@@ -1657,8 +1701,8 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
         snprintf(text, size,
                  " Update Forever Launcher to %s?\n"
                  " ---------------------------------------------\n"
-                 " Downloads about 400 MB, closes Battle.net and restarts\n"
-                 " the launcher. Your login, settings, games and addons stay.\n"
+                 " Downloads the update, closes Battle.net and restarts the\n"
+                 " launcher. Your login, settings, games and addons stay.\n"
                  " Do not turn off the PS5 while it restarts.\n"
                  "\n"
                  "\n%s Cancel\n%s Update\n", menu->values.latest,
@@ -1726,15 +1770,18 @@ const char *forever_menu_footer(const struct forever_menu_state *menu)
     static const char key[] = "\xe2\x9c\x95 Wago key   L2/R2 WoW version   \xe2\x97\x8b Back";
     const struct forever_addon_row *row;
     if (menu->page == FOREVER_MENU_PROGRESS && menu->updating) return "\xe2\x97\x8b Cancel";
+    if (menu->page == FOREVER_MENU_CONFIRM_UPDATE && menu->offered)
+        return menu->confirmation_selected ? "\xe2\x9c\x95 Update   \xe2\x97\x8b Not now" :
+                                             "\xe2\x9c\x95 Select   \xe2\x97\x8b Not now";
     if (menu->page != FOREVER_MENU_ADDON_PAGE)
         return "\xe2\x9c\x95 Select   \xe2\x97\x8b Back   OPTIONS Close";
     row = selected_addon(menu);
     if (row ? row->needs_key : wago_row(menu)) return key;
     if (menu->addon_tab == FOREVER_ADDON_FIND)
-        return "\xe2\x9c\x95 Select   \xe2\x96\xa1 Sort   L2/R2 WoW version   \xe2\x97\x8b Back";
+        return "\xe2\x9c\x95 Select   \xe2\x96\xa1 Sort   \xe2\x96\xb3 Search   L3 Top/Bottom   L2/R2 WoW version   \xe2\x97\x8b Back";
     if (menu->addon_tab == FOREVER_ADDON_ZIPS)
-        return "\xe2\x9c\x95 Install   \xe2\x96\xa1 Look again   R3 Delete   L2/R2 WoW version   "
+        return "\xe2\x9c\x95 Install   \xe2\x96\xa1 Look again   R3 Delete   L3 Top/Bottom   L2/R2 WoW version   "
                "\xe2\x97\x8b Back";
-    return "\xe2\x96\xa1 Update   \xe2\x96\xb3 Update all   R3 Remove   L2/R2 WoW version   "
+    return "\xe2\x96\xa1 Update   \xe2\x96\xb3 Update all   R3 Remove   L3 Top/Bottom   L2/R2 WoW version   "
            "\xe2\x97\x8b Back";
 }

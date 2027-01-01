@@ -45,7 +45,7 @@ static struct
         int status, eof_error;
     } responses[36];
     int response_count, created, range_calls, resume_logs, wait_count, cancel_backoff;
-    uint64_t ranges[36], hop_lengths[36];
+    uint64_t ranges[36], range_ends[36], hop_lengths[36];
     int hop_logs, hops[36], hop_statuses[36], first_reads, first_results[6];
     char hosts[36][FOREVER_DOWNLOAD_HOST_BYTES], urls[36][512];
     unsigned waits[5];
@@ -122,11 +122,12 @@ int sceHttp2DeleteRequest(int request)
 int sceHttp2AbortRequest(int request) { assert(request == 5); return 0; }
 int sceHttp2AddRequestHeader(int request, const char *name, const char *value, unsigned mode)
 {
-    unsigned long long offset;
+    unsigned long long offset, end = 0;
     assert(request == 5 && !strcmp(name, "Range") && !mode);
-    assert(sscanf(value, "bytes=%llu-", &offset) == 1);
-    assert(download_http.created > 1);
+    assert(sscanf(value, "bytes=%llu-%llu", &offset, &end) >= 1);
+    assert(download_http.created > 1 || end);
     download_http.ranges[download_http.created - 1] = offset;
+    download_http.range_ends[download_http.created - 1] = end;
     download_http.range_calls++;
     return 0;
 }
@@ -327,7 +328,7 @@ static void test_voice_download(void)
     assert(!strcmp(step, "download length mismatch") && text_is("download/model", "old"));
 
     download = download_case("abcd");
-    assert(download_run(&download, &step) == EFBIG);
+    assert(download_run(&download, &step) == EINVAL);
     assert(!strcmp(step, "download exceeds expected length") && text_is("download/model", "old"));
 
     download = download_case("abd");
@@ -488,7 +489,7 @@ static void test_voice_resume(void)
     assert(download_http.created == 1 && download_http.deleted == 1 &&
            download_http.wait_count == 1 && !download_http.range_calls);
 
-    assert(!forever_download_content_range("Content-Range: bytes 2-2/*\r\n", 28, 2, 3));
+    assert(!forever_download_content_range("Content-Range: bytes 2-2/*\r\n", 28, 2, 3, 3));
     static const char *const bad_ranges[] = {
         "Content-Length: 1\r\n",
         "Content-Range: bytes 1-2/3\r\n",
@@ -499,7 +500,7 @@ static void test_voice_resume(void)
         "Content-Range: bytes 2-2/3junk\r\n",
     };
     for (size_t i = 0; i < sizeof(bad_ranges) / sizeof(bad_ranges[0]); i++)
-        assert(forever_download_content_range(bad_ranges[i], strlen(bad_ranges[i]), 2, 3) == EINVAL);
+        assert(forever_download_content_range(bad_ranges[i], strlen(bad_ranges[i]), 2, 3, 3) == EINVAL);
 }
 
 static void redirect_response(int at, int status, const char *location)
@@ -641,6 +642,91 @@ static void test_download_redirects(void)
     overlong[sizeof(overlong) - 1] = 0;
     assert(forever_download_location(overlong, sizeof(overlong),
                                     FOREVER_VOICE_MODEL_URL, url) == EINVAL);
+}
+
+static void answer_with(int at, const char *body, int status, const char *headers)
+{
+    download_http.responses[at].body = body;
+    download_http.responses[at].status = status;
+    download_http.responses[at].length = strlen(body);
+    download_http.responses[at].headers = headers;
+}
+
+/* Parts of a file: "abc" is at 1000 of 5000 bytes. */
+static void test_download_parts(void)
+{
+    static const char found[] = "Location: https://cdn.example/file?good-for=minutes\r\n";
+    static const char all_of_it[] = "Content-Range: bytes 1000-1002/5000\r\n";
+    char resolved[FOREVER_DOWNLOAD_URL_BYTES] = "";
+    const char *step;
+    struct forever_download part, download = download_case("");
+    memset(&download_info, 0, sizeof(download_info));
+    download.resume = 1;
+    download.offset = 1000;
+    download.whole = 5000;
+    download.resumed = NULL; /* it counts from the start of the part */
+    download.resolved = resolved;
+    part = download;
+    download_http.response_count = 2;
+    redirect_response(0, 302, found);
+    answer_with(1, "abc", 206, all_of_it);
+    assert(!download_run(&download, &step) && text_is("download/model", "abc"));
+    assert(download_http.range_calls == 2 && download_http.ranges[0] == 1000 && download_http.ranges[1] == 1000);
+    assert(download_http.range_ends[1] == 1002 && !strcmp(resolved, "https://cdn.example/file?good-for=minutes"));
+    assert(download_info.requests == 2 && download_info.bytes == 3);
+
+    /* The next part goes there at once; the rest of it after a break as well. */
+    download_case("");
+    download = part;
+    download_http.response_count = 2;
+    answer_with(0, "a", 206, all_of_it);
+    download_http.responses[0].length = 3; /* the break */
+    answer_with(1, "bc", 206, "Content-Range: bytes 1001-1002/5000\r\n");
+    assert(!download_run(&download, &step) && text_is("download/model", "abc"));
+    assert(!strcmp(download_http.urls[0], resolved) && !strcmp(download_http.urls[1], resolved));
+    assert(download_http.ranges[1] == 1001 && download_http.range_ends[1] == 1002);
+    assert(download_info.requests == 4 && download_info.bytes == 6);
+
+    /* It is not good any more: asked for again, once, and without a wait. */
+    download_case("");
+    download = part;
+    download_http.response_count = 3;
+    answer_with(0, "expired", 403, NULL);
+    redirect_response(1, 302, "Location: https://cdn.example/file?new\r\n");
+    answer_with(2, "abc", 206, all_of_it);
+    assert(!download_run(&download, &step) && text_is("download/model", "abc"));
+    assert(!strcmp(download_http.urls[1], FOREVER_VOICE_MODEL_URL) && !download_http.wait_count);
+    assert(!strcmp(resolved, "https://cdn.example/file?new") && download_info.attempt == 1);
+    download_case("");
+    download = part;
+    download_http.response_count = 2;
+    answer_with(0, "expired", 403, NULL);
+    answer_with(1, "gone", 404, NULL);
+    assert(download_run(&download, &step) == 404 && !resolved[0] && text_is("download/model", "old"));
+
+    /* The whole file, another part, or a part of another file is never taken. */
+    static const struct { const char *body, *headers; int status; } wrong[] = {
+        {"abc", all_of_it, 200}, {"abc", "Content-Range: bytes 1001-1003/5000\r\n", 206},
+        {"abc", "Content-Range: bytes 1000-1003/5000\r\n", 206},
+        {"abc", "Content-Range: bytes 1000-1002/*\r\n", 206}, {"abc", "Content-Range: bytes 1000-1002/5001\r\n", 206}, {"abc", "", 206}, {"abd", all_of_it, 206}};
+    for (size_t i = 0; i < sizeof(wrong) / sizeof(wrong[0]); i++)
+    {
+        download_case("");
+        download = part;
+        download_http.response_count = 1;
+        answer_with(0, wrong[i].body, wrong[i].status, wrong[i].headers);
+        assert(download_run(&download, &step) && text_is("download/model", "old"));
+    }
+    /* Outside of the file: not even asked for. */
+    static const uint64_t outside[][2] = {{4998, 3}, {5000, 3}, {UINT64_MAX, 3}, {0, 0}};
+    for (size_t i = 0; i < sizeof(outside) / sizeof(outside[0]); i++)
+    {
+        download_case("");
+        download = part;
+        download.offset = outside[i][0];
+        download.size = outside[i][1];
+        assert(download_run(&download, &step) == EINVAL && !download_http.created);
+    }
 }
 
 static void test_mouse_scroll_menu(void)
@@ -2024,7 +2110,7 @@ static void test_addon_book(void)
 }
 
 /* One request to GitHub: `body` with `status`, or no answer at all. */
-static int update_check(const char *body, int status, long long now, int *asked)
+static int update_check(const char *body, int status, struct forever_release *release)
 {
     const char *step;
     char path[1024], other[1100];
@@ -2034,9 +2120,8 @@ static int update_check(const char *body, int status, long long now, int *asked)
     download_http.chunk = 7;
     download_http.status = status;
     make_path(path, sizeof(path), "state/latest-release.txt");
-    int result = forever_update_check(path, now, &download, &step);
-    *asked = download_http.created;
-    if (*asked) assert(!strcmp(download_http.urls[0], FOREVER_UPDATE_URL));
+    int result = forever_update_check(path, &download, release, &step);
+    assert(download_http.created == 1 && !strcmp(download_http.urls[0], FOREVER_UPDATE_URL));
     snprintf(other, sizeof(other), "%s.reply", path);
     assert(access(other, F_OK));
     snprintf(other, sizeof(other), "%s.part", path);
@@ -2050,34 +2135,28 @@ static void test_update_check(void)
     static const char *const bad[] = {"", "{}", "{\"tag_name\"}", "{\"tag_name\":null}", "{\"tag_name\":\"2.0",
         "{\"tag_name\":\"\"}", "{\"tag_name\":\"2.0 now\"}", "{\"tag_name\":\"9.9\"", "{\"tag_name\":\"...\"}", "{\"tag_name\":\"2\"}",
         "{\"a\":{\"tag_name\":\"9.9\"}}", "[{\"tag_name\":\"9.9\"}]", "{\"a\":\"tag_name\"}", "{\"tag_name\":\"9.9\"]", "{\"tag_name\":\"9.9\"}x", "{\"tag_name\":\"1.11111111111111111111111\"}"};
-    const long long day = FOREVER_UPDATE_SECONDS, start = 1798000000;
-    struct forever_update update;
     struct forever_release release;
-    char path[1024];
-    int asked;
+    char path[1024], version[24];
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) assert(forever_update_parse(bad[i], &release));
     make_path(path, sizeof(path), "state/latest-release.txt");
-    forever_update_load(path, &update);
-    assert(!update.asked && !update.latest[0]);
+    forever_update_load(path, version);
+    assert(!version[0]);
     put("state/other", "");
-    assert(!update_check(answer, 200, start, &asked) && asked == 1);
-    assert(text_is("state/latest-release.txt", "1798000000 2.0.4\n"));
-    forever_update_load(path, &update);
-    assert(update.asked == start && !strcmp(update.latest, "2.0.4"));
-    /* Once a day. */
-    assert(!update_check(answer, 200, start + day - 1, &asked) && !asked);
-    /* No answer: what is known stays, and it is not asked again at once. */
-    assert(update_check("{}", 403, start + day, &asked) && asked == 1);
-    assert(!update_check(answer, 200, start + day + 60, &asked) && !asked);
-    assert(update_check("{}", 200, start + 2 * day, &asked) && asked == 1);
-    assert(text_is("state/latest-release.txt", "1798172800 2.0.4\n"));
-    /* The clock was set back, or the file is damaged. */
-    assert(!update_check(answer, 200, start, &asked) && asked == 1);
-    put("state/latest-release.txt", "what?");
-    assert(!update_check(answer, 200, start, &asked) && asked == 1);
-    put("state/latest-release.txt", "1798000000 <b>");
-    forever_update_load(path, &update);
-    assert(!update.latest[0]);
+    /* Every time; without an answer what is known stays. */
+    for (int again = 0; again < 2; again++)
+        assert(!update_check(answer, 200, &release) && !strcmp(release.version, "2.0.4"));
+    assert(text_is("state/latest-release.txt", "2.0.4\n"));
+    assert(update_check("{}", 403, &release) && update_check("{}", 200, &release));
+    forever_update_load(path, version);
+    assert(!strcmp(version, "2.0.4"));
+    /* A damaged file, and that of 2.0.5 and before. */
+    static const char *const other[] = {"what?", "<b>\n", "1798000000 2.0.4\n", "\n2.0.4"};
+    for (size_t i = 0; i < sizeof(other) / sizeof(other[0]); i++)
+    {
+        put("state/latest-release.txt", other[i]);
+        forever_update_load(path, version);
+        assert(!version[0]);
+    }
 }
 
 /* What is installed: the one PPSA99030.zip among the release's own files. */
@@ -2088,6 +2167,8 @@ static void test_update_release(void)
     "\"size\": " size ",\"digest\":" digest "}"
 #define RELEASE(assets) "{\"name\":\"PPSA99030.zip\",\"size\":7,\"tag_name\":\"2.0.5\",\"assets\": [" assets "],\"body\":\"a \\\" }\"}"
     static const struct { const char *json; uint64_t size; } cases[] = {
+        {RELEASE(ASSET("PPSA99030.files", "0", "null") "," ASSET("PPSA99030.zip", "5", "\"sha256:" DIGEST "\"")), 5},
+        {RELEASE(ASSET("PPSA99030.files", "7", "\"sha256:" DIGEST "\"")), 0},
         {RELEASE(ASSET("PPSA99030.zip.sha256", "80", "\"sha256:" DIGEST "\"") "," ASSET("PPSA99030.zip", "390846462", "\"sha256:" DIGEST "\"")), 390846462},
         {RELEASE(ASSET("PPSA99030.zip", "5", "\"sha256:" DIGEST "\"")), 5},
         {RELEASE(""), 0},
@@ -2105,8 +2186,8 @@ static void test_update_release(void)
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
     {
         assert(!forever_update_parse(cases[i].json, &release));
-        assert(!strcmp(release.version, "2.0.5") && release.size == cases[i].size);
-        if (release.size) assert(!strcmp(release.sha256, DIGEST));
+        assert(!strcmp(release.version, "2.0.5") && release.archive.size == cases[i].size);
+        if (release.archive.size) assert(!strcmp(release.archive.sha256, DIGEST));
         /* Cut off anywhere it is no answer. */
         char cut[2048];
         for (size_t length = 0; length < strlen(cases[i].json); length++)
@@ -2114,6 +2195,33 @@ static void test_update_release(void)
             snprintf(cut, sizeof(cut), "%.*s", (int)length, cases[i].json);
             assert(forever_update_parse(cut, &release));
         }
+    }
+    /* The index beside it, in any order; two of them are none. */
+#define ZIP_FILE ASSET("PPSA99030.zip", "5", "\"sha256:" DIGEST "\"")
+#define INDEX_FILE ASSET("PPSA99030.files", "7", "\"sha256:" DIGEST "\"")
+    assert(!forever_update_parse(RELEASE(ZIP_FILE "," INDEX_FILE), &release));
+    assert(release.archive.size == 5 && release.index.size == 7 && !strcmp(release.index.sha256, DIGEST));
+    assert(!forever_update_parse(RELEASE(INDEX_FILE "," ZIP_FILE), &release));
+    assert(release.archive.size == 5 && release.index.size == 7);
+    assert(!forever_update_parse(RELEASE(ZIP_FILE "," INDEX_FILE "," INDEX_FILE), &release));
+    assert(release.archive.size == 5 && !release.index.size);
+    assert(!forever_update_parse(RELEASE(ZIP_FILE "," ASSET("PPSA99030.files", "8388609", "\"sha256:" DIGEST "\"")), &release));
+    assert(release.archive.size == 5 && !release.index.size);
+    {
+        /* An index is that of one ZIP. */
+        char path[1024], header[AW_INDEX_HEADER_BYTES + 1];
+        make_path(path, sizeof(path), "state/index");
+        memset(header, 'x', sizeof(header));
+        memset(header + AW_INDEX_ZIP_HASH, 0x5a, 32);
+        char digest[65];
+        for (int i = 0; i < 32; i++) memcpy(digest + i * 2, "5a", 3);
+        assert(forever_update_index_check(path, digest) == ENOENT && forever_update_index_check(root, digest) == EISDIR);
+        assert(!forever_write_file(path, header, sizeof(header)) && !forever_update_index_check(path, digest));
+        digest[63] = 'b';
+        assert(forever_update_index_check(path, digest) == EBADMSG);
+        digest[63] = 'a';
+        assert(!forever_write_file(path, header, AW_INDEX_HEADER_BYTES - 1));
+        assert(forever_update_index_check(path, digest) == EBADMSG);
     }
     /* Into memory: exactly as many bytes as there may be, and no file. */
     char memory[4] = "???";
@@ -2202,8 +2310,128 @@ static void test_new_version(void)
     assert(!menu.updating && forever_menu_back(&menu).command == FOREVER_MENU_COMMAND_CLOSE);
 }
 
+/* The question that comes by itself at a start. */
+static void test_offered_update(void)
+{
+    static struct forever_menu_state menu;
+    struct forever_menu_values values = {.latest = "13.0"};
+    char text[FOREVER_MENU_TEXT_BYTES];
+    forever_menu_init(&menu);
+    for (int again = 0; again < 2; again++) /* no answer is remembered */
+    {
+        forever_menu_open(&menu, &values);
+        assert(forever_menu_offer_update(&menu));
+        forever_menu_render(&menu, text, sizeof(text));
+        assert(strstr(text, "to 13.0?") && strstr(text, "> Update"));
+        assert(strstr(forever_menu_footer(&menu), "Update") && strstr(forever_menu_footer(&menu), "Not now"));
+        assert(forever_menu_back(&menu).command == FOREVER_MENU_COMMAND_CLOSE);
+    }
+    forever_menu_move(&menu, 1);
+    assert(strstr(forever_menu_footer(&menu), "Select"));
+    assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_CLOSE);
+    forever_menu_move(&menu, 1);
+    assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_UPDATE);
+    /* The same question from the row is as it was. */
+    forever_menu_open(&menu, &values);
+    menu.selected = FOREVER_MENU_UPDATE;
+    forever_menu_select(&menu);
+    assert(!menu.confirmation_selected && strstr(forever_menu_footer(&menu), "Back"));
+    assert(forever_menu_back(&menu).command == FOREVER_MENU_COMMAND_NONE && menu.page == FOREVER_MENU_MAIN);
+    snprintf(values.latest, sizeof(values.latest), "12.34.56");
+    forever_menu_open(&menu, &values);
+    assert(!forever_menu_offer_update(&menu) && menu.page == FOREVER_MENU_MAIN);
+}
+
+/* Triangle searches from anywhere in Find; L3 goes to the top, and to the end. */
+static void test_addon_shortcuts(void)
+{
+    static struct forever_menu_state menu;
+    static struct forever_addon_snapshot snapshot;
+    char key[32], name[32];
+    memset(&snapshot, 0, sizeof(snapshot));
+    snapshot.tab = FOREVER_ADDON_FIND;
+    for (int i = 0; i < 60; i++)
+    {
+        snprintf(key, sizeof(key), "cat:a%02d", i);
+        snprintf(name, sizeof(name), "Addon %02d", i);
+        add_row(&snapshot, key, name, "One of many.");
+    }
+    add_row(&snapshot, "cat:s", "Suite", "Everything.")->modules = 1;
+    add_row(&snapshot, "cat:s:Two", "Suite: Two", "Second.")->part = 1;
+    open_find(&menu, &snapshot);
+    assert(menu.addon_count == 62);
+    menu.addon_selected = 40;
+    assert(forever_menu_addon_button(&menu, FOREVER_ADDON_TRIANGLE).command == FOREVER_MENU_COMMAND_ADDONS_SEARCH_IME);
+    assert(!menu.addon_selected && !menu.addon_scroll);
+    assert(forever_menu_addon_button(&menu, FOREVER_ADDON_L3).command == FOREVER_MENU_COMMAND_NONE);
+    assert(menu.addon_selected == 61 && menu.addon_scroll);
+    forever_menu_addon_button(&menu, FOREVER_ADDON_L3);
+    assert(!menu.addon_selected && !menu.addon_scroll);
+    menu.addon_selected = 30;
+    forever_menu_addon_button(&menu, FOREVER_ADDON_L3);
+    assert(!menu.addon_selected);
+    /* Out of a suite's modules, and while something is installed. */
+    menu.addon_selected = 61;
+    forever_menu_select(&menu);
+    assert(menu.addon_suite[0]);
+    menu.addon_loading = 1;
+    assert(forever_menu_addon_button(&menu, FOREVER_ADDON_TRIANGLE).command == FOREVER_MENU_COMMAND_ADDONS_SEARCH_IME);
+    assert(!menu.addon_suite[0] && !menu.addon_selected && menu.addon_count == 62);
+    /* What was searched for is still there to be changed. */
+    menu.addon_loading = 0;
+    assert(forever_menu_find_set_query(&menu, "Addon 1"));
+    menu.addon_selected = 5;
+    forever_menu_addon_button(&menu, FOREVER_ADDON_TRIANGLE);
+    assert(!strcmp(menu.addon_query, "Addon 1") && !menu.addon_selected);
+    /* Nothing listed. */
+    memset(&snapshot, 0, sizeof(snapshot));
+    snapshot.tab = FOREVER_ADDON_ZIPS;
+    menu.addon_tab = FOREVER_ADDON_ZIPS;
+    forever_menu_addon_snapshot(&menu, &snapshot);
+    assert(forever_menu_addon_button(&menu, FOREVER_ADDON_L3).command == FOREVER_MENU_COMMAND_NONE);
+    /* A heading is no row: not above the first ZIP file, nor below the last. */
+    for (int usb = 0; usb < 2; usb++)
+    {
+        snapshot.count = 0;
+        for (int i = 0; i < 3; i++)
+        {
+            snprintf(key, sizeof(key), "zip:%d", i);
+            add_row(&snapshot, key, key, "")->usb = usb;
+        }
+        forever_menu_addon_snapshot(&menu, &snapshot);
+        assert(menu.addon_count == 5);
+        menu.addon_selected = 3; /* the third or the second file */
+        forever_menu_addon_button(&menu, FOREVER_ADDON_L3);
+        assert(!strcmp(row_name(&menu, menu.addon_selected), "zip:0"));
+        forever_menu_addon_button(&menu, FOREVER_ADDON_L3);
+        assert(!strcmp(row_name(&menu, menu.addon_selected), "zip:2"));
+    }
+    snapshot.tab = FOREVER_ADDON_INSTALLED;
+    installed(&snapshot, 30, 3, 0);
+    forever_menu_init(&menu);
+    forever_menu_open(&menu, NULL);
+    menu.page = FOREVER_MENU_ADDON_PAGE;
+    menu.addon_tab = FOREVER_ADDON_INSTALLED;
+    forever_menu_addon_snapshot(&menu, &snapshot);
+    size_t first = menu.addon_selected;
+    assert(forever_menu_addon_row(&menu, first));
+    forever_menu_addon_button(&menu, FOREVER_ADDON_L3);
+    assert(menu.addon_selected == menu.addon_count - 1 && forever_menu_addon_row(&menu, menu.addon_selected));
+    forever_menu_addon_button(&menu, FOREVER_ADDON_L3);
+    assert(menu.addon_selected == first);
+    /* The Wago key below the list is always in view, and not its end. */
+    menu.wago_status = FOREVER_WAGO_NOT_SET + 1;
+    forever_menu_addon_button(&menu, FOREVER_ADDON_L3);
+    assert(menu.addon_selected == menu.addon_count - 1);
+    forever_menu_move(&menu, 1);
+    forever_menu_addon_button(&menu, FOREVER_ADDON_L3);
+    assert(menu.addon_selected == first);
+}
+
 int main(void)
 {
+    test_offered_update();
+    test_addon_shortcuts();
     test_addon_book();
     test_new_version();
     test_voice_language_menu();
@@ -2216,6 +2444,7 @@ int main(void)
     test_voice_download();
     test_voice_resume();
     test_download_redirects();
+    test_download_parts();
     test_mouse_scroll_menu();
     test_touchpad_mouse_menu();
     test_voice_menu();

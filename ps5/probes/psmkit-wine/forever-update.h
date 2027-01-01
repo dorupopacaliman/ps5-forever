@@ -1,25 +1,20 @@
-/* The newest release on GitHub: its version, for a line in the menu, is asked for
- * at most once a day and kept in a file, "<asked> <version>". What is installed
- * is never taken from that file, but asked for again (forever_update_newest). */
+/* The newest release on GitHub: its version is asked for at every start and kept
+ * in a file, for a line in the menu also without a network. What is installed is
+ * never taken from that file, but asked for again (forever_update_newest). */
 #ifndef FOREVER_UPDATE_H
 #define FOREVER_UPDATE_H
 
 #include <stdlib.h>
 #include "forever-download.h"
 #include "forever-setup.h"
+#include "../../addon-worker/protocol.h"
 
 #define FOREVER_UPDATE_URL "https://api.github.com/repos/heydoru/ps5-forever/releases/latest"
 #define FOREVER_UPDATE_DOWNLOAD_URL "https://github.com/heydoru/ps5-forever/releases/download/"
 #define FOREVER_UPDATE_ASSET "PPSA99030.zip"
+#define FOREVER_UPDATE_INDEX "PPSA99030.files" /* release/package.py: to download only what changed */
 #define FOREVER_UPDATE_MAX_BYTES (2ull << 30)
 #define FOREVER_UPDATE_REPLY_BYTES (256 * 1024)
-#define FOREVER_UPDATE_SECONDS (24 * 60 * 60)
-
-struct forever_update
-{
-    long long asked; /* seconds since 1970, also when there was no answer */
-    char latest[24];
-};
 
 /* Two or three numbers with dots between them, as this project's releases are named. */
 static inline int forever_update_version(const char *text, size_t length, char version[24])
@@ -37,10 +32,17 @@ static inline int forever_update_version(const char *text, size_t length, char v
     return 0;
 }
 
+struct forever_asset
+{
+    char sha256[65];
+    uint64_t size; /* zero: there is none that can be used */
+};
+
 struct forever_release
 {
-    char version[24], sha256[65];
-    uint64_t size; /* zero: nothing to install, only a version */
+    char version[24];
+    struct forever_asset archive; /* without it: nothing to install, only a version */
+    struct forever_asset index;
 };
 
 static inline int forever_update_is(const char *text, size_t length, const char *name)
@@ -48,14 +50,16 @@ static inline int forever_update_is(const char *text, size_t length, const char 
     return length == strlen(name) && !memcmp(text, name, length);
 }
 
-/* The release's own "tag_name" and its one PPSA99030.zip in GitHub's whole
+/* The release's own "tag_name" and its one file of each name in GitHub's whole
  * answer: not one in a text, in something else nested, or in an answer that was
  * cut off. */
 static inline int forever_update_parse(const char *json, struct forever_release *release)
 {
     static const char digest_kind[] = "sha256:";
-    struct forever_release found = {0}, asset = {0};
-    int depth = 0, assets = 0, named = 0, count = 0;
+    static const char *const names[] = {FOREVER_UPDATE_ASSET, FOREVER_UPDATE_INDEX};
+    struct forever_release found = {0};
+    struct forever_asset asset = {{0}, 0}, *const kept[] = {&found.archive, &found.index};
+    int depth = 0, assets = 0, named = -1, count[2] = {0};
     const char *at = json + strspn(json, " \t\r\n");
     if (*at != '{') return EINVAL;
     for (; *at; at++)
@@ -64,15 +68,14 @@ static inline int forever_update_parse(const char *json, struct forever_release 
         size_t length, value_length = 0;
         if (*at == '{' || *at == '[')
         {
-            if (++depth == 3) named = 0, asset = (struct forever_release){0};
+            if (++depth == 3) named = -1, asset = (struct forever_asset){{0}, 0};
         }
         else if (*at == '}' || *at == ']')
         {
-            if (depth == 3 && assets && named)
+            if (depth == 3 && assets && named >= 0)
             {
-                count++;
-                memcpy(found.sha256, asset.sha256, sizeof(found.sha256));
-                found.size = asset.size;
+                count[named]++;
+                *kept[named] = asset;
             }
             if (!--depth) break;
         }
@@ -93,7 +96,10 @@ static inline int forever_update_parse(const char *json, struct forever_release 
             if (depth == 1 && forever_update_is(begin, length, "tag_name") &&
                 forever_update_version(value, value_length, found.version)) return EINVAL;
             if (depth == 3 && forever_update_is(begin, length, "name"))
-                named = forever_update_is(value, value_length, FOREVER_UPDATE_ASSET);
+            {
+                named = -1;
+                for (int i = 0; i < 2; i++) if (forever_update_is(value, value_length, names[i])) named = i;
+            }
             if (depth == 3 && forever_update_is(begin, length, "digest") &&
                 value_length == sizeof(digest_kind) - 1 + 64 &&
                 !memcmp(value, digest_kind, sizeof(digest_kind) - 1) &&
@@ -108,7 +114,9 @@ static inline int forever_update_parse(const char *json, struct forever_release 
         }
     }
     if (*at != '}' || at[1 + strspn(at + 1, " \t\r\n")] || !found.version[0]) return EINVAL;
-    if (count != 1 || !found.sha256[0] || found.size > FOREVER_UPDATE_MAX_BYTES) found.size = 0;
+    for (int i = 0; i < 2; i++)
+        if (count[i] != 1 || !kept[i]->sha256[0] ||
+            kept[i]->size > (i ? AW_INDEX_MAX_BYTES : FOREVER_UPDATE_MAX_BYTES)) kept[i]->size = 0;
     *release = found;
     return 0;
 }
@@ -136,51 +144,46 @@ static inline int forever_update_newest(int tmpl, struct forever_download *downl
     return result;
 }
 
-/* Without a file, or with one that says something else, nothing is known. */
-static inline void forever_update_load(const char *path, struct forever_update *update)
+/* Zero when the index at `path` was made from the ZIP with this hash: the two
+ * are uploaded by hand, and that of another build would leave old files. */
+static inline int forever_update_index_check(const char *path, const char *sha256)
 {
-    char text[64], version[32] = {0};
-    *update = (struct forever_update){0};
-    if (forever_read_file(path, text, sizeof(text)) < 0 ||
-        sscanf(text, "%18lld %31s", &update->asked, version) < 1) return;
-    forever_update_version(version, strlen(version), update->latest);
+    unsigned char header[AW_INDEX_HEADER_BYTES];
+    char hex[65];
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    ssize_t count = fd < 0 ? -1 : read(fd, header, sizeof(header));
+    int error = errno;
+    if (fd >= 0) close(fd);
+    if (count < 0) return error;
+    if (count != (ssize_t)sizeof(header)) return EBADMSG;
+    for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", header[AW_INDEX_ZIP_HASH + i]);
+    return strcmp(hex, sha256) ? EBADMSG : 0;
 }
 
-static inline int forever_update_save(const char *path, const struct forever_update *update)
+/* Empty without a file, or with one that says something else. */
+static inline void forever_update_load(const char *path, char version[24])
 {
     char text[64];
-    int length = snprintf(text, sizeof(text), "%lld %s\n", update->asked, update->latest);
-    return forever_write_file(path, text, (size_t)length);
+    int length = forever_read_file(path, text, sizeof(text));
+    version[0] = 0;
+    if (length > 0) forever_update_version(text, strcspn(text, "\n"), version);
 }
 
-/* Also when the console's clock was set back. */
-static inline int forever_update_due(const struct forever_update *update, long long now)
+/* Asks GitHub and keeps the version in `path`; without an answer, what is there
+ * stays. `download` brings what cancels and observes the request. */
+static inline int forever_update_check(const char *path, struct forever_download *download,
+                                       struct forever_release *release, const char **step)
 {
-    return update->asked > now || now - update->asked >= FOREVER_UPDATE_SECONDS;
-}
-
-/* Asks GitHub when a day has passed. Zero: nothing was due, or `path` has the
- * answer. `download` brings what cancels and observes the request. */
-static inline int forever_update_check(const char *path, long long now, struct forever_download *download,
-                                       const char **step)
-{
-    struct forever_https http = {-1, -1, -1, -1};
-    struct forever_release release;
-    struct forever_update update;
-    int result;
-    forever_update_load(path, &update);
-    if (!forever_update_due(&update, now)) return 0;
-    /* First of all: what fails is not tried again at every start. */
-    update.asked = now;
-    *step = "saving the time of the check";
-    if ((result = forever_update_save(path, &update))) return result;
+    struct forever_https http;
+    char text[32];
+    int result, length;
     if (!(result = forever_https_open(&http, step)))
-        result = forever_update_newest(http.tmpl, download, &release, step);
+        result = forever_update_newest(http.tmpl, download, release, step);
     forever_https_close(&http);
     if (result) return result;
     *step = "saving the answer";
-    memcpy(update.latest, release.version, sizeof(update.latest));
-    return forever_update_save(path, &update);
+    length = snprintf(text, sizeof(text), "%s\n", release->version);
+    return forever_write_file(path, text, (size_t)length);
 }
 
 #endif

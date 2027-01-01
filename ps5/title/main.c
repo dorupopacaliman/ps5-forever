@@ -55,7 +55,9 @@ static char pending_menu_status[FOREVER_MENU_STATUS_BYTES];
 static struct forever_addon_snapshot pending_addon_snapshot;
 static char pending_addon_error[FOREVER_MENU_STATUS_BYTES];
 static struct forever_addon_zip pending_addon_zip;
-static int pending_menu_status_kind, input_draining;
+static int pending_menu_status_kind, input_draining, pending_update_offer;
+static uint64_t input_ready_at; /* until then input_draining goes on, also with nothing held */
+static int pad_unknown = 1; /* no sample with nothing pressed since the controller was away */
 /* Each kind waits for the desktop on its own, so none overwrites another. */
 static int pending_addon_list, pending_addon_details;
 static enum { ADDON_TEXT_NONE, ADDON_TEXT_PROGRESS, ADDON_TEXT_ERROR, ADDON_TEXT_PAUSE } pending_addon_text;
@@ -87,6 +89,7 @@ void pw_elf_sha256(const void *, size_t, uint8_t[32]);
 int forever_title_menu_action(enum forever_menu_command, int);
 void forever_title_voice_cancel(void);
 void forever_title_update_cancel(void);
+int forever_title_game_starting(void);
 void io_log(const char *, ...) __attribute__((format(printf, 1, 2)));
 #endif
 
@@ -130,6 +133,14 @@ void title_desktop_menu_status(const char *text, int notice)
     pthread_mutex_lock(&message_mutex);
     snprintf(pending_menu_status, sizeof(pending_menu_status), "%s", text ? text : "");
     pending_menu_status_kind = notice == FOREVER_MENU_STATUS_COMMITTED ? 4 : notice ? 2 : 1;
+    pthread_mutex_unlock(&message_mutex);
+}
+
+/* There is a newer version: asked about as soon as nothing else is open. */
+void title_desktop_update_offer(void)
+{
+    pthread_mutex_lock(&message_mutex);
+    pending_update_offer = 1;
     pthread_mutex_unlock(&message_mutex);
 }
 
@@ -767,18 +778,18 @@ static void on_input(const struct input_event *event, void *context)
     {
         physical_pad = event->connected ? event->code & ~PAD_INTERCEPTED : 0;
         physical_stick = event->connected ? event->ry : 128;
+        pad_unknown = !event->connected || event->intercepted || (pad_unknown && physical_pad);
     }
     if ((event->kind == INPUT_KEY && event->down) ||
         (event->kind == INPUT_MOUSE_BUTTON && event->down) ||
         (event->kind == INPUT_PAD && (physical_pad & ~previous_pad)))
         title_desktop_installer_user_input();
-    if (input_draining)
+    if (input_draining) return;
+    /* Cross can still be held from the PS5's own menu when the controller is back. */
+    if (event->kind == INPUT_PAD && pad_unknown && physical_pad && menu.offered &&
+        menu.page == FOREVER_MENU_CONFIRM_UPDATE)
     {
-        if (physical_input_neutral())
-        {
-            pointer_cancel();
-            input_draining = 0;
-        }
+        menu_pad = physical_pad;
         return;
     }
     if (menu_ime_command) return;
@@ -815,9 +826,13 @@ static void on_input(const struct input_event *event, void *context)
                 apply_menu_result(forever_menu_addon_button(&menu, FOREVER_ADDON_SQUARE));
             else if (changed & physical_pad & PAD_TRIANGLE)
                 apply_menu_result(forever_menu_addon_button(&menu, FOREVER_ADDON_TRIANGLE));
-            else if (changed & physical_pad & PAD_R3)
+            /* Both together are no click of either. */
+            else if ((changed & physical_pad & PAD_L3) && !(physical_pad & PAD_R3))
+                apply_menu_result(forever_menu_addon_button(&menu, FOREVER_ADDON_L3));
+            else if ((changed & physical_pad & PAD_R3) && !(physical_pad & PAD_L3))
                 apply_menu_result(forever_menu_addon_button(&menu, FOREVER_ADDON_R3));
         }
+        if (menu_ime_command) return; /* Triangle has just opened the keyboard */
         if (changed & physical_pad & PAD_CROSS)
             apply_menu_result(forever_menu_select(&menu));
         else if (changed & physical_pad & PAD_CIRCLE)
@@ -1059,6 +1074,14 @@ static int physical_input_neutral(void)
     for (unsigned i = 0; i < sizeof(physical_keys); i++)
         if (physical_keys[i]) return 0;
     return 1;
+}
+
+static void end_draining(uint64_t now)
+{
+    if (now < input_ready_at || !physical_input_neutral()) return;
+    pointer_cancel();
+    menu_pad = 0;
+    input_draining = 0;
 }
 
 static void release_forwarded_input(void)
@@ -1474,7 +1497,9 @@ static int desktop_open(void)
     memset(forwarded_keys, 0, sizeof(forwarded_keys));
     physical_pad = menu_pad = physical_mouse = forwarded_mouse = 0;
     physical_stick = 128;
-    input_draining = pending_menu_status_kind = 0;
+    input_draining = pending_menu_status_kind = pending_update_offer = 0;
+    input_ready_at = 0;
+    pad_unknown = 1;
     pending_addon_list = pending_addon_details = 0;
     pending_addon_text = ADDON_TEXT_NONE;
     menu_ime_command = FOREVER_MENU_COMMAND_NONE;
@@ -1494,13 +1519,35 @@ static int desktop_open(void)
 }
 
 #ifdef PS5_TITLE_EMBEDDED
+/* Nobody waits for this question, and Cross says yes: what is pressed at that
+ * moment is still for Battle.net, and does not count. */
+static void update_offer_frame(void)
+{
+    int offer;
+    pthread_mutex_lock(&message_mutex);
+    if (menu.page == FOREVER_MENU_CONFIRM_UPDATE || menu.updating) pending_update_offer = 0;
+    offer = pending_update_offer && !forever_menu_is_open(&menu) && !input_draining && !ime_is_open();
+    if (offer) pending_update_offer = 0;
+    pthread_mutex_unlock(&message_mutex);
+    if (!offer || forever_title_game_starting()) return;
+    open_menu();
+    if (!forever_menu_offer_update(&menu))
+    {
+        close_menu();
+        return;
+    }
+    input_draining = 1;
+    render_menu();
+    input_ready_at = now_us() + FOREVER_MENU_CLICK_GUARD_US;
+}
+
 static void menu_stick(uint64_t now)
 {
     static struct forever_menu_stick stick;
-    /* Pressing the stick is R3: it must not move on to another addon. */
+    /* A pressed stick, R3 or L3, must not move on to another addon. */
     int step = forever_menu_stick_step(&stick, menu.page, physical_stick,
         forever_menu_is_open(&menu) && !menu_ime_command && !input_draining &&
-        !(physical_pad & PAD_R3), now);
+        !(physical_pad & (PAD_R3 | PAD_L3)), now);
     if (!step) return;
     forever_menu_move(&menu, step);
     render_menu();
@@ -1613,6 +1660,7 @@ static void desktop_frame(void)
 
     input_poll(on_input, NULL);
 #ifdef PS5_TITLE_EMBEDDED
+    if (input_draining) end_draining(now);
     menu_stick(now);
 #endif
 #if defined(PS5_TITLE_EMBEDDED) && defined(FOREVER_MENU_DIAG)
@@ -1645,6 +1693,7 @@ static void desktop_frame(void)
     hub_poll(now);
     text_focus_frame(now_us());
 #ifdef PS5_TITLE_EMBEDDED
+    update_offer_frame();
     title_desktop_installer_tick(now);
 #endif
     pointer_position(&x, &y);

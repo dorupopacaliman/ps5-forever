@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include "sha256.h"
 
@@ -76,6 +77,9 @@ static inline int forever_https_open(struct forever_https *http, const char **st
 struct forever_download_info
 {
     int status, attempt;
+    /* Of every download with this info: what took how long. */
+    unsigned requests;
+    uint64_t bytes, read_ms, all_ms;
 };
 
 struct forever_download
@@ -86,6 +90,9 @@ struct forever_download
     const char *sha256; /* 64 lowercase hex digits, or NULL for the MZ installer */
     int mz;
     int resume; /* only with an exact size and a hash; never the installer or `memory` */
+    uint64_t offset, whole; /* `size` bytes from `offset` of a file of `whole` bytes, when that is not zero */
+    char *resolved; /* FOREVER_DOWNLOAD_URL_BYTES, empty at first: where the redirects of `url` end,
+                     * to go there at once for the next part of the same file */
     struct forever_download_info *info;
     int (*canceled)(void *);
     void (*request)(void *, int); /* -1 unregisters before deleting the request */
@@ -272,9 +279,9 @@ static inline int forever_download_location(const char *headers, size_t bytes, c
     return 0;
 }
 
-/* The resumed response must cover exactly the missing suffix of this model. */
+/* The response must cover exactly what was asked for: `first` up to `end`. */
 static inline int forever_download_content_range(const char *headers, size_t bytes,
-                                                  uint64_t offset, uint64_t size)
+                                                  uint64_t first, uint64_t end, uint64_t whole)
 {
     const char *at = NULL, *limit;
     size_t value_bytes = 0;
@@ -285,9 +292,9 @@ static inline int forever_download_content_range(const char *headers, size_t byt
     at += 6;
     if (forever_download_number(&at, limit, &start) || at == limit || *at++ != '-' ||
         forever_download_number(&at, limit, &last) || at == limit || *at++ != '/' ||
-        start != offset || !size || last != size - 1) return EINVAL;
-    if (at < limit && *at == '*') at++;
-    else if (forever_download_number(&at, limit, &total) || total != size) return EINVAL;
+        start != first || !end || last != end - 1) return EINVAL;
+    if (at < limit && *at == '*' && end == whole) at++;
+    else if (forever_download_number(&at, limit, &total) || total != whole) return EINVAL;
     return at == limit ? 0 : EINVAL;
 }
 
@@ -304,6 +311,13 @@ static inline int forever_download_backoff(const struct forever_download *downlo
     return forever_download_canceled(download) ? ECANCELED : 0;
 }
 
+static inline uint64_t forever_download_ms(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
+}
+
 /* Returns zero only after fsync + close + atomic rename. An error or cancel
  * removes .part without touching an existing published file. Memory is bounded
  * independently of model size, and a chunked response still has an exact cap. */
@@ -317,13 +331,18 @@ static inline int forever_download_run(int tmpl, const struct forever_download *
     int resumable = download->resume && download->size && download->sha256;
     int attempts = resumable ? 6 : 1;
     uint64_t cap = download->size ? download->size : download->cap;
+    uint64_t begun = forever_download_ms(), whole = download->whole ? download->whole : download->size;
     *total = *length = 0;
-    if (download->info) *download->info = (struct forever_download_info){0};
+    if (download->info) download->info->status = download->info->attempt = 0;
     if (download->sha256) sha256_init(&hash);
 #define FOREVER_DOWNLOAD_CALL(label, call) \
     do { *step = label; if ((result = (call)) < 0) goto done; } while (0)
 #define FOREVER_DOWNLOAD_CANCEL() \
     do { if (forever_download_canceled(download)) { *step = "canceled"; result = ECANCELED; goto done; } } while (0)
+    *step = "invalid download range";
+    if (download->whole && (!download->size || download->offset >= download->whole ||
+                            download->size > download->whole - download->offset))
+    { result = EINVAL; goto done; }
     *step = "invalid HTTPS URL";
     if (!download->url || strncmp(download->url, "https://", 8) || !download->url[8])
     { result = EINVAL; goto done; }
@@ -334,21 +353,30 @@ static inline int forever_download_run(int tmpl, const struct forever_download *
         uint64_t offset = *total, received = 0;
         size_t origin_bytes = 0;
         *length = 0;
+        int known = download->resolved && download->resolved[0];
+        const char *start = known ? download->resolved : download->url;
         if (download->info)
-            *download->info = (struct forever_download_info){.attempt = attempt};
+        {
+            download->info->status = 0;
+            download->info->attempt = attempt;
+        }
         *step = "invalid HTTPS URL";
-        if (forever_download_host(download->url, host, &origin_bytes))
+        if (forever_download_host(start, host, &origin_bytes))
         { result = EINVAL; goto done; }
-        memcpy(url, download->url, strlen(download->url) + 1);
+        memcpy(url, start, strlen(start) + 1);
         for (int hop = 0; ; hop++)
         {
             FOREVER_DOWNLOAD_CANCEL();
             FOREVER_DOWNLOAD_CALL("creating request", req = sceHttp2CreateRequestWithURL(tmpl, "GET", url, 0));
             if (download->request) download->request(download->opaque, req);
-            if (offset)
+            if (download->info) download->info->requests++;
+            if (offset || download->whole)
             {
                 char range[48];
-                snprintf(range, sizeof(range), "bytes=%llu-", (unsigned long long)offset);
+                int used = snprintf(range, sizeof(range), "bytes=%llu-", (unsigned long long)(download->offset + offset));
+                if (download->whole)
+                    snprintf(range + used, sizeof(range) - (size_t)used, "%llu",
+                             (unsigned long long)(download->offset + download->size - 1));
                 FOREVER_DOWNLOAD_CALL("setting download range", sceHttp2AddRequestHeader(req, "Range", range, 0));
             }
             FOREVER_DOWNLOAD_CANCEL();
@@ -374,17 +402,28 @@ static inline int forever_download_run(int tmpl, const struct forever_download *
             sceHttp2DeleteRequest(req);
             req = -1;
         }
+        if (known && status != 200 && status != 206)
+        {
+            /* Such an address is good for some minutes only. */
+            download->resolved[0] = 0;
+            if (download->request) download->request(download->opaque, -1);
+            sceHttp2DeleteRequest(req);
+            req = -1;
+            attempt--;
+            continue;
+        }
         if (attempt > 1 && download->resumed)
             download->resumed(download->opaque, attempt, offset, status);
-        if (offset && status == 206)
+        if ((offset || download->whole) && status == 206)
         {
             char *headers = NULL;
             size_t header_bytes = 0;
             FOREVER_DOWNLOAD_CALL("reading Content-Range", sceHttp2GetAllResponseHeaders(req, &headers, &header_bytes));
             *step = "invalid Content-Range";
-            if ((result = forever_download_content_range(headers, header_bytes, offset, download->size))) goto done;
+            if ((result = forever_download_content_range(headers, header_bytes,
+                download->offset + offset, download->offset + download->size, whole))) goto done;
         }
-        else if (status == 200)
+        else if (status == 200 && !download->whole)
         {
             if (offset)
             {
@@ -404,6 +443,7 @@ static inline int forever_download_run(int tmpl, const struct forever_download *
             result = status;
             goto done;
         }
+        if (download->resolved) memcpy(download->resolved, url, strlen(url) + 1);
         *step = "announced length mismatch";
         if ((*length && *length > cap - offset) ||
             (download->size && *length && *length != download->size - offset))
@@ -419,7 +459,13 @@ static inline int forever_download_run(int tmpl, const struct forever_download *
         {
             FOREVER_DOWNLOAD_CANCEL();
             *step = "reading download";
+            uint64_t reading = download->info ? forever_download_ms() : 0;
             result = sceHttp2ReadData(req, buffer, sizeof(buffer));
+            if (download->info)
+            {
+                download->info->read_ms += forever_download_ms() - reading;
+                if (result > 0) download->info->bytes += (uint64_t)result;
+            }
             if (first_read && download->first_read)
                 download->first_read(download->opaque, result);
             first_read = 0;
@@ -442,7 +488,7 @@ static inline int forever_download_run(int tmpl, const struct forever_download *
             FOREVER_DOWNLOAD_CANCEL();
             *step = "download exceeds expected length";
             if (count > sizeof(buffer) || count > cap - *total || (*length && count > *length - received))
-            { result = EFBIG; goto done; }
+            { result = EINVAL; goto done; }
             for (size_t i = 0; *total + i < 2 && i < count; i++) first[*total + i] = buffer[i];
             *step = "writing download";
             if (download->memory) memcpy((char *)download->memory + *total, buffer, count);
@@ -492,6 +538,7 @@ done:
     if (download->request && req >= 0) download->request(download->opaque, -1);
     if (req >= 0) sceHttp2DeleteRequest(req);
     if (result && !download->memory) unlink(download->part);
+    if (download->info) download->info->all_ms += forever_download_ms() - begun;
 #undef FOREVER_DOWNLOAD_CANCEL
 #undef FOREVER_DOWNLOAD_CALL
     return result;

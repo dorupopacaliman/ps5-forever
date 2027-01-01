@@ -19,7 +19,7 @@ int main(void)
         {"pad LEFT", PAD_LEFT}, {"pad RIGHT", PAD_RIGHT}, {"pad CROSS", PAD_CROSS},
         {"pad CIRCLE", PAD_CIRCLE}, {"pad L1", PAD_L1}, {"pad R1", PAD_R1},
         {"pad SQUARE", PAD_SQUARE}, {"pad TRIANGLE", PAD_TRIANGLE}, {"pad R3", PAD_R3},
-        {"pad L2", PAD_L2},
+        {"pad L2", PAD_L2}, {"pad L3", PAD_L3},
     };
     for (size_t i = 0; i < sizeof(pads) / sizeof(pads[0]); i++)
     {

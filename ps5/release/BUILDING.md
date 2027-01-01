@@ -75,6 +75,8 @@ Outputs under `ps5-wow/ps5/build/`:
 - `whisper/{include,lib}`: target speech-engine headers and five static archives.
 - `title-psmkit-wine-b1/`: independently qualified maintenance and game roles.
 - `release/PPSA99030.zip`: catalog archive, with size and SHA-256 in the output.
+- `release/PPSA99030.files`: its index, uploaded with it so that the launcher can
+  download only what changed.
 - `release/logs/`: complete per-stage logs and `timings.tsv` (seconds/status).
 
 ### Voice-to-Text dependencies
@@ -939,17 +941,25 @@ Classic Era failure is not established.
 
 ## The launcher's own update
 
-`forever-update.h` asks GitHub's `releases/latest` for the version, at most once a
-day, and again for the size and SHA-256 of `PPSA99030.zip` when the user chooses
-**Update**. So a release needs exactly one asset with that name, a tag that is
+`forever-update.h` asks GitHub's `releases/latest` for the version at every start,
+and again for the size and SHA-256 of the assets when the user chooses
+**Update**. So a release needs exactly one `PPSA99030.zip`, a tag that is
 the number in `param.json` (`2.0.5`), and has to be marked as the latest.
+
+It also needs the `PPSA99030.files` that `package.py` writes beside that ZIP: the
+SHA-256 of the ZIP and of each file's part of it, and the ZIP's own directory. With it the
+launcher downloads only the parts of the files that differ, as ranges of
+`PPSA99030.zip`. It downloads the whole ZIP without the index, with that of another
+ZIP, when GitHub does not give a part as it should be, or when more than 128 files
+or half of the ZIP differ. `write_index` makes the index for a ZIP that exists.
 
 `addon-worker.elf` does the rest with another startup frame (`AW_UPDATE_MAGIC` in
 `ps5/addon-worker/protocol.h`), because the title cannot write its own folder:
 
 1. **Stage**, while Battle.net runs: it finds the real folder in ShadowMountPlus's
-   `mount.lnk`, checks the ZIP file, and puts the files that differ in
-   `PPSA99030/.forever-update` with a plan. A release with another
+   `mount.lnk`, checks the ZIP file, or the index and then each part that it asks
+   the launcher for (`AW_UPDATE_STAGE_PARTS`), and puts the files that differ in
+   `PPSA99030/.forever-update` with a plan. Both ways end the same. A release with another
    `sce_module/` is refused: the system loads that before the launcher runs.
 2. The launcher ends Wine and restarts.
 3. **Apply**, the first thing `eboot.bin` does (`pw_update_finish`): it replaces the

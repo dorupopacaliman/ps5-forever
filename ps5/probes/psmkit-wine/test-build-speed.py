@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Small host contracts for configure reuse and byte-identical ZIP assembly."""
 import ast
+import hashlib
 import importlib.util
 import os
 from pathlib import Path
 import shlex
+import struct
 import tempfile
 import zipfile
 
@@ -136,4 +138,26 @@ printf 'CFLAGS = %s\\nCXXFLAGS = -g -O2\\ni386_CFLAGS = %s\\nx86_64_CFLAGS = %s\
         output = root / f'parallel-{jobs}.zip'
         package.write_archive(output, entries, names, jobs)
         assert output.read_bytes() == serial.read_bytes(), jobs
-print('build-speed: configure stamp, compile index and parallel/serial ZIP bytes PASS')
+
+    # The index: every part of the ZIP by its hash, then the ZIP's own directory.
+    index, digest = package.write_index(serial)
+    assert digest == hashlib.sha256(serial.read_bytes()).hexdigest()
+    assert index == root / 'serial.files'
+    data, listed = serial.read_bytes(), index.read_bytes()
+    magic, count, end = struct.unpack_from('<8sQQ', listed)
+    assert magic == b'FUPLIST1' and count == len(entries) and data[end:end + 4] == b'PK\1\2'
+    assert listed[24:56] == hashlib.sha256(data).digest()
+    assert listed[56 + 32 * count:] == data[end:]
+    with zipfile.ZipFile(serial) as archive:
+        starts = [info.header_offset for info in archive.infolist()] + [end]
+    for i in range(count):
+        assert listed[56 + 32 * i:88 + 32 * i] == hashlib.sha256(data[starts[i]:starts[i + 1]]).digest()
+    # Bytes in front of the first file, as of a self-extracting ZIP, are refused.
+    odd = root / 'odd.zip'
+    odd.write_bytes(b'more' + data)
+    try:
+        package.write_index(odd)
+        raise AssertionError('accepted')
+    except SystemExit:
+        pass
+print('build-speed: configure stamp, compile index, parallel/serial ZIP bytes and ZIP index PASS')

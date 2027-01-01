@@ -124,7 +124,7 @@ test: $(HOST_OUT)/test-protocol $(HOST_OUT)/test-supervisor-admission $(HOST_OUT
 		$(HOST_OUT)/test-addonforge-client $(HOST_OUT)/test-addonforge-session $(HOST_OUT)/test-addonforge-security $(HOST_OUT)/test-addon-trash-native \
 		$(HOST_OUT)/test-addon-native-worker $(HOST_OUT)/test-addon-update $(HOST_OUT)/test-update-run $(HOST_OUT)/addon-worker-host $(HOST_OUT)/test-addon-worker-elf \
 		$(HOST_OUT)/test-addon-worker-request $(HOST_OUT)/test-registry-save \
-		$(HOST_OUT)/test-forever-menu-diag \
+		$(HOST_OUT)/test-forever-menu-diag $(HOST_OUT)/test-update-offer \
 		$(HOST_OUT)/test-title-icon $(HOST_OUT)/test-desktop-surface \
 		$(HOST_OUT)/test-cursor $(HOST_OUT)/test-cursor-hub \
 		$(HOST_OUT)/test-cursor-peer $(HOST_OUT)/test-file-security \
@@ -181,6 +181,7 @@ test: $(HOST_OUT)/test-protocol $(HOST_OUT)/test-supervisor-admission $(HOST_OUT
 	$(HOST_OUT)/test-registry-save
 	$(HOST_OUT)/test-registry-writer
 	$(HOST_OUT)/test-forever-menu-diag
+	$(HOST_OUT)/test-update-offer
 	$(HOST_OUT)/test-title-icon
 	$(HOST_OUT)/test-desktop-surface
 	$(HOST_OUT)/test-cursor
@@ -331,7 +332,7 @@ $(HOST_OUT)/test-forever-exit: test-forever-exit.c build-forever-exit-test.py \
 	python3 build-forever-exit-test.py --output "$@" --cc "$(HOST_CC)"
 
 $(HOST_OUT)/test-forever-menu: test-forever-menu.c forever-menu-settings.h forever-download.h forever-update.h ../../title/voice-model.h writebroker-menu.h \
-		forever-setup.h $(PREFIX_INIT_HEADER) wow-channels.h sha256.h ../../title/forever-menu.c ../../title/forever-menu.h
+		forever-setup.h $(PREFIX_INIT_HEADER) wow-channels.h sha256.h ../../addon-worker/protocol.h ../../title/forever-menu.c ../../title/forever-menu.h
 	mkdir -p $(HOST_OUT)
 	$(HOST_CC) -std=gnu11 -O2 -g -Wall -Wextra -Werror $(PREFIX_INIT_INCLUDES) \
 		-DFOREVER_VERSION='"12.34.56"' test-forever-menu.c \
@@ -375,6 +376,10 @@ $(HOST_OUT)/test-addon-worker-request: test-addon-worker-request.c build-addon-w
 		build-desktop-surface-test.py native-entry.c sha256.h ../../addon-worker/protocol.h
 	python3 build-addon-worker-request-test.py --output "$@" --cc "$(HOST_CC)"
 
+$(HOST_OUT)/test-update-offer: test-update-offer.c build-update-offer-test.py build-desktop-surface-test.py \
+		../../title/main.c ../../title/forever-menu.c ../../title/forever-menu.h ../../title/input.h ../../title/pointer.h
+	python3 build-update-offer-test.py --output "$@" --cc "$(HOST_CC)"
+
 $(HOST_OUT)/test-forever-menu-diag: test-forever-menu-diag.c ../../title/menu-diag.h \
 		../../title/input.h
 	mkdir -p $(HOST_OUT)
@@ -406,7 +411,7 @@ $(HOST_OUT)/test-addon-update: test-addon-update.cpp $(ADDON_WORKER_DIR)/update.
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror $< $(ADDON_WORKER_HOST_OBJECTS) -o $@
 
 $(HOST_OUT)/test-update-run: test-update-run.c build-update-run-test.py build-desktop-surface-test.py \
-		native-entry.c $(ADDON_WORKER_DIR)/protocol.h
+		native-entry.c $(ADDON_WORKER_DIR)/protocol.h ../../release/package.py
 	python3 build-update-run-test.py --output "$@" --cc "$(HOST_CC)"
 
 $(HOST_OUT)/addon-worker-host: $(ADDON_WORKER_DIR)/main.cpp \
