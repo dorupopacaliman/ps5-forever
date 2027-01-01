@@ -732,7 +732,7 @@ static int serve_statfs(int client, const struct wb_write *request)
     if (transfer(client, path, request->path_length, 0)) return -1;
     path[request->path_length] = 0;
     if (memchr(path, 0, request->path_length)) return -1;
-    if (!wb_path_root(path)) reply.result = -EACCES;
+    if (!wb_statfs_path(path)) reply.result = -EACCES;
     else if (statfs(path, &info)) reply.result = -errno;
     else
     {

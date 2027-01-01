@@ -82,7 +82,8 @@ static const struct test_statfs expected_statfs = {
 static int test_statfs(const char *path, struct test_statfs *info)
 {
     __atomic_fetch_add(&statfs_calls, 1, __ATOMIC_SEQ_CST);
-    assert(!strcmp(path, WB_USER_ROOT "space"));
+    assert(!strcmp(path, WB_USER_ROOT "space") || !strcmp(path, WB_USER_ROOT) ||
+           !strcmp(path, "/data/forever"));
     *info = expected_statfs;
     if (__atomic_load_n(&negative_available, __ATOMIC_SEQ_CST)) info->f_bavail = -4;
     return 0;
@@ -276,8 +277,10 @@ static void protocol_tests(void)
         {.magic = WB_STATFS_MAGIC, .path_length = 1, .reserved = 1},
     };
     static const char *const refused[] = {
-        "/tmp/outside", WB_USER_ROOT "../outside", "/data/forever-other/space", WB_USER_ROOT,
+        "/tmp/outside", WB_USER_ROOT "../outside", "/data/forever-other/space", "/data/forever-other",
+        "/data", "/data/", "/", "/data/foreve", WB_USER_ROOT "..", WB_USER_ROOT "/",
     };
+    static const char *const roots[] = {"/data/forever", WB_USER_ROOT};
     int fd = connection();
     {
         struct wb_write capability = {.magic = WB_MENU_CAPS_MAGIC};
@@ -331,6 +334,13 @@ static void protocol_tests(void)
     }
     reply = query(fd, WB_USER_ROOT "space");
     check(!reply.result, "refused query preserves request stream");
+    for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++)
+    {
+        reply = query(fd, roots[i]);
+        check(reply.magic == WB_MAGIC && !reply.result && reply.bavail == (uint64_t)expected.f_bavail,
+              "the user data folder itself (drive W:) has its real space");
+        check(!wb_path_root(roots[i]), "the user data folder itself is never a path to write");
+    }
     close(fd);
     for (size_t i = 0; i < sizeof(malformed) / sizeof(malformed[0]); i++)
     {
@@ -835,6 +845,11 @@ static void client_tests(void)
     check(get_full_size_info(1, fd, &info) == STATUS_SUCCESS && connected == attempts &&
           info.TotalAllocationUnits.QuadPart == (INT64_C(64) << 30) / 4096,
           "outside title root uses existing shim without connecting");
+    handle_path = "/data/forever";
+    check(get_full_size_info(1, fd, &info) == STATUS_SUCCESS &&
+          info.CallerAvailableAllocationUnits.QuadPart ==
+              (int64_t)((uint64_t)expected.f_bsize * expected.f_bavail / 4096),
+          "drive W: gives Windows its real space");
     handle_path = WB_USER_ROOT "space";
     title_enabled = 0;
     check(get_full_size_info(1, fd, &info) == STATUS_SUCCESS && connected == attempts,
@@ -991,7 +1006,7 @@ static void pool_tests(void)
 int main(void)
 {
     int fd;
-    assert(WB_VERSION == 6);
+    assert(WB_VERSION == 7);
     wine_ps5_title_critical_signals(&ps5_title_block_set);
     assert(mkdtemp(directory));
     snprintf(token_path, sizeof(token_path), "%s/token", directory);
