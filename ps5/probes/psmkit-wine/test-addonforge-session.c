@@ -414,7 +414,7 @@ int main(void)
     /* A WoW the service does not know: said on every list, nothing else asked. */
     LOCKED(channel_error = 1; requests[0] = 0; menu.addon_loading = 1);
     assert(!addonforge_session_action(FOREVER_MENU_COMMAND_ADDONS_REFRESH, 0, NULL));
-    UNTIL(strstr(requests, "list_archives"));
+    UNTIL(strstr(requests, "list_archives") && !menu.addon_loading); /* asked, and answered */
     LOCKED(
         assert(!menu.addon_loading && !strcmp(menu.status, "The fixture says no."));
         assert(!strcmp(menu.addon_lists[FOREVER_ADDON_FIND].notice, "The fixture says no."));
