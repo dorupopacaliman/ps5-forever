@@ -37,8 +37,8 @@ instructions.
 | Noto and Droid fonts | OFL-1.1 / Apache-2.0 | `wine-title/share/wine/fonts/`; Noto Sans menu glyph rasters in `ps5/title/menu-font.h`; notices in `ps5/release/licenses/fonts/` |
 | Wine built-in fonts | LGPL-2.1-or-later; Tahoma also retains the Bitstream Vera copyright/licence | `wine-title/share/wine/fonts/`; original font notices are included in `licenses/fonts/` |
 | `ps5/title/compositor.c` (adapted part, lines 67-68), `ps5/title/tools/make-title-background.py` and `ps5/title/tools/make-title-art.py`, from ps5-forever by Mihawk | MIT, notices kept in the files | title screen drawing, background and placeholder icon |
-| `ps5/probes/psmkit-wine/title-icon.h`, from ps5-forever `examples/battlenet/icon.c` by Mihawk | MIT, notice kept in the file | the home-screen icon made from the installed Battle.net launcher |
-| [stb_image](https://github.com/nothings/stb) v2.30 (Sean Barrett) | Public domain or MIT | decoding that launcher's PNG icon |
+| `ps5/probes/psmkit-wine/title-icon.h`, from ps5-forever `examples/battlenet/icon.c` by Mihawk | MIT, notice kept in the file | the home-screen icon made from the installed WoW Forever or Battle.net |
+| [stb_image](https://github.com/nothings/stb) v2.30 (Sean Barrett) | Public domain or MIT | decoding that program's PNG icon |
 
 ## Not included
 
