@@ -326,7 +326,7 @@ static void test_cursor_idle(void)
     compositor_compose();
     check(image[20 * DISPLAY_WIDTH + 10] == BACKGROUND,
           "three seconds without position change repaints idle cursor");
-    compositor_hint_start(3000000);
+    compositor_hint_start("OPTIONS  Forever menu", 3000000);
     compositor_menu("Forever menu\n> Frame generation", "");
     compositor_cursor_tick(4000000);
     compositor_compose();
@@ -456,7 +456,7 @@ static void write_addon_preview(const char *name)
 static void test_menu_overlay(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1, "99.99.99"};
+    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1, 0, "99.99.99"};
     static struct forever_addon_snapshot snapshot = {0};
     struct display_rect panel, title = {0}, selected = {0}, hdr = {0};
     struct display_rect fg_value = {0}, hdr_value = {0}, hud_value = {0}, addons_value = {0};
@@ -476,7 +476,7 @@ static void test_menu_overlay(void)
     compositor_init(0, 0);
     check(compositor_menu_text_supported("OPTIONS  Forever menu"),
           "start-up hint has no fallback glyphs");
-    compositor_hint_start(1000);
+    compositor_hint_start("OPTIONS  Forever menu", 1000);
     compositor_compose();
     check(compositor_hint_active() && compositor_hint_bounds(&hint),
           "start-up hint is shown when started");
@@ -505,7 +505,7 @@ static void test_menu_overlay(void)
     check(!compositor_hint_active() && !compositor_hint_bounds(&hint),
           "start-up hint is removed after ten seconds");
     compositor_init(0, 0);
-    compositor_hint_start(20000000);
+    compositor_hint_start("OPTIONS  Forever menu", 20000000);
     compositor_compose();
     check(compositor_hint_active() && compositor_hint_bounds(&hint),
           "a subsequent app start shows the same hint again");
@@ -638,8 +638,13 @@ static void test_menu_overlay(void)
     compositor_compose();
     check(menu_rect.top >= 0 && menu_rect.bottom <= DISPLAY_HEIGHT,
           "voice failure status wraps without leaving the screen");
+    check(menu_row_height < MENU_ROW_HEIGHT && menu_row_height >= MENU_ROW_HEIGHT_LEAST,
+          "the rows move together for it");
     write_addon_preview("voice-error");
     forever_menu_status(&menu, "");
+    forever_menu_render(&menu, text, sizeof(text));
+    compositor_menu(text, forever_menu_footer(&menu));
+    check(menu_row_height == MENU_ROW_HEIGHT, "and are as high as before after it");
     menu.selected = FOREVER_MENU_ADDONS;
     assert(forever_menu_select(&menu).command == FOREVER_MENU_COMMAND_ADDONS_OPEN);
     for (int i = 0; i <= FOREVER_ADDON_TAB_COUNT; i++)

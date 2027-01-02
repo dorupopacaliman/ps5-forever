@@ -19,6 +19,21 @@ static uint8_t physical_keys[256];
 static uint32_t physical_pad, physical_mouse, menu_pad;
 static enum forever_menu_command menu_ime_command, last;
 static int forwarded, clicks, ime_open, game_starting, opened;
+/* The automatic start of WoW: when it is due, and what came of it. */
+#define AUTOSTART_COUNTDOWN_US 5000000ull
+static uint64_t autostart_at;
+static int autostart_client, autostart_l1, wow_ready, wow_started, wow_canceled, wow_refused, tabs;
+static char hint[64];
+static void compositor_hint_start(const char *text, uint64_t now) { (void)now; snprintf(hint, sizeof(hint), "%s", text); }
+static void compositor_hint_stop(void) { hint[0] = 0; }
+int forever_title_autostart_ready(void) { return wow_started || wow_canceled ? 0 : wow_ready; }
+static void forever_title_autostart_cancel(const char *why) { assert(!strcmp(why, "L1")); wow_canceled++; }
+static int forever_title_autostart_launch(void)
+{
+    if (wow_refused) return wow_canceled = 1;
+    wow_started++;
+    return 0;
+}
 static const char *latest = "99.0";
 
 static uint64_t now_us(void) { return clock_us; }
@@ -37,6 +52,7 @@ static void on_pointer(const struct pointer_event *event, void *context)
         return;
     }
     forwarded++; /* to Battle.net */
+    if (event->kind == POINTER_KEY && event->down && event->code == 0x2b) tabs++;
     if (event->kind == POINTER_BUTTON && event->down && event->code == MOUSE_RIGHT) clicks++;
 }
 static int physical_input_neutral(void);
@@ -73,6 +89,7 @@ static void frame_end(void)
 {
     if (input_draining) end_draining(now_us());
     update_offer_frame();
+    autostart_frame(now_us());
     clock_us += 16667;
 }
 static void frame(uint32_t pad) { sample(pad, 1, 0); frame_end(); }
@@ -96,6 +113,119 @@ static void offer(void)
     title_desktop_update_offer();
     frame(0);
     assert(menu.page == FOREVER_MENU_CONFIRM_UPDATE && menu.offered);
+}
+
+static void autostart_again(void)
+{
+    menu.page = FOREVER_MENU_CLOSED;
+    wow_ready = wow_started = wow_canceled = tabs = 0;
+    hint[0] = 0; /* "Starting..." goes by itself */
+    frames(60, 0);
+    assert(!autostart_at && !hint[0]);
+    wow_ready = 1;
+}
+
+static void test_autostart(void)
+{
+    latest = "99.0";
+    /* Five whole seconds on the screen, once. */
+    autostart_again();
+    frame(0);
+    assert(!strcmp(hint, "WoW Forever starts in 5    L1  Cancel"));
+    frames(290, 0);
+    assert(!wow_started && !strcmp(hint, "WoW Forever starts in 1    L1  Cancel"));
+    frames(20, 0);
+    assert(wow_started == 1 && !strcmp(hint, "Starting WoW Forever..."));
+    frames(1000, 0);
+    assert(wow_started == 1);
+
+    /* L1 stops it and is not Battle.net's Shift+Tab, however long it is held,
+     * while another button pressed meanwhile is Battle.net's. */
+    autostart_again();
+    frames(298, 0);
+    forwarded = 0;
+    frames(100, PAD_L1);
+    assert(wow_canceled == 1 && !wow_started && !hint[0] && !forwarded);
+    frames(2, PAD_L1 | PAD_R1);
+    assert(tabs == 1);
+    frames(3, 0);
+    frames(3, PAD_L1); /* without a countdown it is what it was */
+    assert(tabs == 2 && wow_canceled == 1);
+    frames(1000, 0);
+    assert(!wow_started);
+    /* Held since before the countdown: that press was for Battle.net. */
+    autostart_again();
+    wow_ready = 0;
+    frames(3, PAD_L1);
+    wow_ready = 1;
+    frames(3, PAD_L1);
+    assert(!wow_canceled && autostart_at);
+    frames(2, 0);
+    frames(2, PAD_L1);
+    assert(wow_canceled == 1);
+
+    /* The menu, its question, the keyboard and work that began all start the
+     * five seconds again. */
+    for (int way = 0; way < 4; way++)
+    {
+        autostart_again();
+        frames(290, 0);
+        if (way == 0) frame(PAD_OPTIONS);
+        else if (way == 1) title_desktop_update_offer();
+        else if (way == 2) ime_open = 1;
+        else wow_ready = 0;
+        frames(600, 0);
+        assert(!wow_started && !autostart_at && !hint[0] && forever_menu_is_open(&menu) == (way < 2));
+        ime_open = 0;
+        wow_ready = 1;
+        if (way < 2) close_menu();
+        frames(290, 0);
+        assert(!wow_started && autostart_at);
+        frames(20, 0);
+        assert(wow_started == 1);
+    }
+    /* L1 in the open menu belongs to the menu. */
+    autostart_again();
+    open_menu();
+    frames(5, 0);
+    frames(5, PAD_L1);
+    assert(!wow_canceled);
+    /* The controller goes away with L1 held. */
+    autostart_again();
+    frames(5, 0);
+    frames(2, PAD_L1);
+    forwarded = tabs = 0;
+    for (int i = 0; i < 10; i++) away(i & 1);
+    frames(5, PAD_L1); /* still held when it is back */
+    assert(!tabs && !forwarded);
+    frames(2, 0);
+    frames(2, PAD_L1);
+    assert(tabs == 1 && wow_canceled == 1);
+    /* Back with L1 held: that press was for the PS5's own menu. */
+    autostart_again();
+    frames(5, 0);
+    away(0);
+    frames(5, PAD_L1);
+    assert(!wow_canceled && autostart_at);
+    frames(2, 0);
+    frames(2, PAD_L1);
+    assert(wow_canceled == 1);
+    /* Battle.net restarted between two looks: five seconds for the new one. */
+    autostart_again();
+    frames(290, 0);
+    wow_ready = 2;
+    frames(290, 0);
+    assert(!wow_started);
+    frames(20, 0);
+    assert(wow_started == 1);
+    /* Play was pressed at the last moment. */
+    autostart_again();
+    wow_refused = 1;
+    frames(400, 0);
+    assert(!wow_started && !autostart_at && !hint[0]);
+    wow_refused = 0;
+    autostart_again();
+    wow_ready = 0;
 }
 
 int main(void)
@@ -208,6 +338,8 @@ int main(void)
     frames(60, 0);
     frame(PAD_TRIANGLE | PAD_CROSS);
     assert(menu_ime_command == FOREVER_MENU_COMMAND_ADDONS_SEARCH_IME && last == menu_ime_command);
+    menu_ime_command = FOREVER_MENU_COMMAND_NONE;
+    test_autostart();
     puts("update offer: all tests passed");
     return 0;
 }

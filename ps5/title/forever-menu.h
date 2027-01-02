@@ -29,11 +29,12 @@
 #define FOREVER_MENU_LINE_TOUCHPAD_MOUSE 8
 #define FOREVER_MENU_LINE_VOICE 9
 #define FOREVER_MENU_LINE_VOICE_LANGUAGE 10
-#define FOREVER_MENU_LINE_RESET_SETTINGS 12
-#define FOREVER_MENU_LINE_REINSTALL 13
-#define FOREVER_MENU_LINE_UNINSTALL 14
-#define FOREVER_MENU_LINE_CLOSE 16
-#define FOREVER_MENU_LINE_EXIT 17
+#define FOREVER_MENU_LINE_AUTOSTART 11
+#define FOREVER_MENU_LINE_RESET_SETTINGS 13
+#define FOREVER_MENU_LINE_REINSTALL 14
+#define FOREVER_MENU_LINE_UNINSTALL 15
+#define FOREVER_MENU_LINE_CLOSE 17
+#define FOREVER_MENU_LINE_EXIT 18
 #define FOREVER_MENU_LINE_CANCEL 7
 #define FOREVER_MENU_LINE_CONFIRM 8
 #define FOREVER_MENU_LINE_ADDON_TABS 2
@@ -71,6 +72,7 @@ enum forever_menu_item
     FOREVER_MENU_TOUCHPAD_MOUSE,
     FOREVER_MENU_VOICE,
     FOREVER_MENU_VOICE_LANGUAGE,
+    FOREVER_MENU_AUTOSTART,
     FOREVER_MENU_ADDONS,
     FOREVER_MENU_UPDATE,
     FOREVER_MENU_RESET_SETTINGS,
@@ -111,6 +113,7 @@ enum forever_menu_command
     FOREVER_MENU_COMMAND_WAGO_REMOVE,
     FOREVER_MENU_COMMAND_SET_VOICE_LANGUAGE,
     FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE,
+    FOREVER_MENU_COMMAND_SET_AUTOSTART,
     FOREVER_MENU_COMMAND_RESET_SETTINGS,
     FOREVER_MENU_COMMAND_UPDATE,
     FOREVER_MENU_COMMAND_UPDATE_CANCEL,
@@ -224,6 +227,7 @@ struct forever_menu_values
     int voice;
     int voice_english; /* 0: Auto (detect per hold), 1: English */
     int touchpad_mouse; /* 1: the touchpad moves and clicks the mouse in WoW */
+    int autostart; /* 1: WoW Forever starts by itself after the sign-in */
     char latest[FOREVER_VERSION_BYTES]; /* the newest release on GitHub, as last seen */
 };
 
@@ -302,7 +306,7 @@ struct forever_menu_state
  * on but the pinned speech model has not been downloaded yet. */
 #define FOREVER_MENU_LOAD_VOICE_UPDATE 1
 #define FOREVER_MENU_VOICE_UPDATE_TEXT \
-    "A more accurate speech model is available: turn Voice-to-Text Off, then On, to download it (574 MB)."
+    "New voice model (574 MB): turn Voice-to-Text Off, then On, to get it."
 
 /* A release with this number is newer than this launcher. */
 int forever_menu_newer(const char *version);

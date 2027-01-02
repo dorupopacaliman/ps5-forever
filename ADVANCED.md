@@ -52,6 +52,16 @@ HDMI 2.1 VRR display. The game asks for 120 Hz and falls back to 60 Hz.
 - **Addons that use the touchpad:** turn off **Touchpad mouse in WoW** in the
   Forever menu.
 
+## Start WoW Forever automatically
+
+Turn on **Start WoW Forever automatically** in the Forever menu. From the next
+start of the launcher, WoW Forever starts by itself five seconds after Battle.net
+has signed in. Press **L1** during the countdown to stay in Battle.net this time.
+
+It waits while the Forever menu is open, while addons or the speech model are
+being installed, and until Battle.net says the game is up to date. It tries once;
+after that, use **Play** as usual.
+
 ## Start one WoW version directly
 
 Put its folder name, for example `_classic_era_` or `_retail_`, in

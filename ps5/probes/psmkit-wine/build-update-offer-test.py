@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Build the launcher's own input code (title/main.c) with the real menu, for the
-update question that comes by itself."""
+update question and the WoW start that come by themselves."""
 import argparse
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -20,7 +20,8 @@ def main():
     spec.loader.exec_module(module)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     (args.output.parent / 'update-offer.inc').write_text('\n\n'.join(module.definition(title / 'main.c', name) for name in (
-        'title_desktop_update_offer', 'physical_input_neutral', 'end_draining', 'on_input', 'update_offer_frame')) + '\n')
+        'autostart_stop', 'title_desktop_update_offer', 'physical_input_neutral', 'end_draining', 'on_input', 'update_offer_frame',
+        'autostart_frame')) + '\n')
     subprocess.run(shlex.split(args.cc) + [
         '-std=gnu11', '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-pthread',
         '-DFOREVER_VERSION="12.34.56"',

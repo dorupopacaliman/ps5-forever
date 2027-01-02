@@ -25,8 +25,10 @@ static void forever_addon_trash_shutdown(void);
 #if !PW_RUNTIME_HEADLESS
 static void forever_title_voice_shutdown(void);
 static void forever_update_shutdown(void);
+void forever_title_autostart_cancel(const char *why);
 #endif
 #include "title-icon.h"
+#include "autostart.h"
 #endif
 #if defined(PW_PARENT_ROLE) && PW_RUNTIME_GPU
 #include <ps5platform/klog.h>
@@ -1496,6 +1498,7 @@ void __attribute__((noreturn)) pw_native_exit(int status)
     pw_voice_shutdown();
     pw_mic_shutdown();
 #elif !PW_RUNTIME_HEADLESS
+    forever_title_autostart_cancel("exit");
     forever_title_voice_shutdown();
     forever_update_shutdown();
 #endif
@@ -2033,6 +2036,7 @@ void title_desktop_menu_status(const char *, int);
 void title_desktop_update_offer(void);
 
 #define FOREVER_UPDATE_PATH FOREVER_STATE "/latest-release.txt"
+#define FOREVER_AUTOSTART_FILE FOREVER_DRIVE_C "/wineps5-autostart.txt"
 
 int forever_title_menu_load(struct forever_menu_values *values)
 {
@@ -2048,9 +2052,11 @@ int forever_title_menu_load(struct forever_menu_values *values)
         FOREVER_DRIVE_C "/wineps5-voice.txt", &values->voice_english);
     int touchpad = forever_menu_read_switch(
         FOREVER_DRIVE_C "/wineps5-mouse.txt", "touchpad_mouse", 1, &values->touchpad_mouse);
+    int autostart = forever_menu_read_switch(FOREVER_AUTOSTART_FILE, "wow", 0, &values->autostart);
     struct stat model;
     forever_update_load(FOREVER_UPDATE_PATH, values->latest);
-    if (error || language || touchpad) return error ? error : language ? language : touchpad;
+    if (error || language || touchpad || autostart)
+        return error ? error : language ? language : touchpad ? touchpad : autostart;
     /* On, but still served by the previous pin: offer the new model. */
     if (values->voice && (stat(FOREVER_VOICE_MODEL_PATH, &model) ||
                           (uint64_t)model.st_size != FOREVER_VOICE_MODEL_BYTES))
@@ -2221,7 +2227,9 @@ void forever_title_voice_cancel(void)
 static void forever_title_voice_shutdown(void)
 {
     pthread_mutex_lock(&forever_voice_download.lifecycle);
+    pthread_mutex_lock(&forever_voice_download.lock); /* the automatic WoW start reads it */
     forever_voice_download.stopping = 1;
+    pthread_mutex_unlock(&forever_voice_download.lock);
     forever_title_voice_cancel();
     if (forever_voice_download.joinable)
     {
@@ -2502,13 +2510,13 @@ static int forever_addons_helper_attempt(void *opaque)
 }
 
 /* `boot` for START, which waits for the helper. */
-static int forever_addons_control(const char *command, struct forever_addons_worker_boot *boot)
+static int forever_addons_control(const char *command, struct forever_addons_worker_boot *boot,
+                                  unsigned attempts, unsigned timeout_ms)
 {
     char response[32] = {0}, wire[256];
     size_t used = 0;
     int fd = -1, error = 0, length;
     int64_t deadline, started = io_now_ms();
-    unsigned timeout_ms = boot ? 10000 : 750000;
     length = snprintf(wire, sizeof(wire), "AUTH %s %s\n",
                       forever_addons_control_token, command);
     if (length < 0 || (size_t)length >= sizeof(wire)) return -EFBIG;
@@ -2528,7 +2536,7 @@ static int forever_addons_control(const char *command, struct forever_addons_wor
         /* Whatever becomes of it: the helper is there, so STOP will reach it too. */
         forever_addons_start_sent = 1;
     }
-    for (unsigned attempt = 0; fd < 0 && attempt < 100; attempt++)
+    for (unsigned attempt = 0; fd < 0 && attempt < attempts; attempt++)
     {
         deadline = io_now_ms() + 1000;
         fd = pw_writebroker_connect_port(ADDONFORGE_CONTROL_PORT, deadline);
@@ -2565,7 +2573,8 @@ static int forever_addons_control(const char *command, struct forever_addons_wor
     memset(wire, 0, sizeof(wire));
     response[used] = 0;
     if (error || strcmp(response, "OK\n"))
-        io_log("forever addons helper answer=%.10s errno=%d start=%d ms=%lld", response, error, boot != NULL,
+        io_log("forever addons helper command=%s answer=%.10s errno=%d ms=%lld",
+               boot ? "START" : command, response, error, /* START has secrets after it */
                (long long)(io_now_ms() - started));
     if (error) return -error;
     if (strcmp(response, "OK\n")) return -EIO;
@@ -2627,7 +2636,7 @@ static int forever_addons_start(const char *core_token, const char *worker_token
     atomic_store(&forever_addon_core_active, 1);
     started = !pthread_create(&thread, NULL, forever_addons_worker_boot, &boot);
     snprintf(control, sizeof(control), "START %s %s", core_token, worker_token);
-    error = forever_addons_control(control, &boot);
+    error = forever_addons_control(control, &boot, 0, 10000);
     memset(control, 0, sizeof(control));
     if (started) pthread_join(thread, NULL);
     else forever_addons_worker_boot(&boot);
@@ -2637,8 +2646,12 @@ static int forever_addons_start(const char *core_token, const char *worker_token
 static int forever_addons_stop(const char *worker_token)
 {
     int worker_error = pw_title_addon_worker_stop(worker_token);
-    int error = forever_addons_start_sent ? forever_addons_control("STOP", NULL) : 0;
-    if (worker_error) io_log("forever addon worker stop result=%d", worker_error);
+    int error = forever_addons_start_sent ? forever_addons_control("STOP", NULL, 100, 750000) : 0;
+    if (worker_error)
+    {
+        io_log("forever addon worker stop result=%d", worker_error);
+        forever_title_autostart_cancel("addon worker"); /* it may still be writing */
+    }
     if (!error)
     {
         forever_addons_start_sent = 0;
@@ -2662,6 +2675,87 @@ static int forever_addons_init(void)
     };
     int error = forever_addons_control_secret_init();
     return error ? error : addonforge_session_init(&host);
+}
+
+/* WoW Forever by itself after the sign-in (autostart.h). Once at most in each
+ * start of the launcher, and not again after L1, Off in the menu or Play. */
+#define PW_BATTLENET_LOGS FOREVER_DRIVE_C "/users/steamuser/AppData/Local/Battle.net/Logs"
+static struct autostart_log autostart_log = {.file = -1}; /* the thread's, once it runs */
+static atomic_int autostart_client; /* the Battle.net that WoW Forever can be started in, or zero */
+static atomic_int autostart_over;
+
+void forever_title_autostart_cancel(const char *why)
+{
+    if (!atomic_exchange(&autostart_over, 1)) io_log("forever: automatic WoW start off why=%s", why);
+}
+
+static void *pw_autostart_thread(void *unused)
+{
+    int client, last = 0;
+    (void)unused;
+    for (; !atomic_load(&autostart_over); usleep(500000))
+    {
+        client = autostart_log_poll(&autostart_log, PW_BATTLENET_LOGS, &autostart_client);
+        if (autostart_log.launched) forever_title_autostart_cancel("Play");
+        atomic_store(&autostart_client, client);
+        if (client != last) io_log("forever: automatic WoW start ready=%d", client);
+        last = client;
+    }
+    if (autostart_log.file >= 0) close(autostart_log.file);
+    return NULL;
+}
+
+/* Before Battle.net starts: its new log is the one after the newest now. */
+static void pw_autostart_arm(void)
+{
+    char name[sizeof(autostart_log.name)];
+    pthread_t thread;
+    int enabled = 0, error = forever_menu_read_switch(FOREVER_AUTOSTART_FILE, "wow", 0, &enabled);
+    if (!error && enabled && (error = autostart_log_newer(&autostart_log, PW_BATTLENET_LOGS, name)) >= 0)
+    {
+        if (error) autostart_log_follow(&autostart_log, name);
+        if (!(error = -pthread_create(&thread, NULL, pw_autostart_thread, NULL))) pthread_detach(thread);
+    }
+    io_log("forever: automatic WoW start enabled=%d result=%d", enabled, error);
+    if (!enabled || error) atomic_store(&autostart_over, 1);
+}
+
+/* Nothing may be lost that the user has begun: an addon service at work (also
+ * after its page was closed), the speech model, an update, a start of WoW. */
+int forever_title_autostart_ready(void)
+{
+    int busy, client = atomic_load(&autostart_client); /* another one counts down from the beginning */
+    if (!client || atomic_load(&autostart_over) ||
+        atomic_load(&forever_addon_core_active)) return 0;
+    pthread_mutex_lock(&forever_voice_download.lock);
+    busy = forever_voice_download.busy || forever_voice_download.stopping;
+    pthread_mutex_unlock(&forever_voice_download.lock);
+    pthread_mutex_lock(&forever_menu_lifetime_lock);
+    busy |= forever_menu_operation != FOREVER_MENU_IDLE;
+    pthread_mutex_unlock(&forever_menu_lifetime_lock);
+    pthread_mutex_lock(&game_lock);
+    busy |= game_relaunch_pending || game_refused;
+    pthread_mutex_unlock(&game_lock);
+    return busy ? 0 : client;
+}
+
+static void *pw_autostart_play(void *unused)
+{
+    (void)unused;
+    /* One attempt: the helper listens by now, and a late start is not wanted. */
+    io_log("forever: automatic WoW start asked result=%d", forever_addons_control("PLAY", NULL, 1, 10000));
+    return NULL;
+}
+
+/* Nothing when Play was pressed at the last moment. */
+int forever_title_autostart_launch(void)
+{
+    pthread_t thread;
+    int error;
+    if (atomic_exchange(&autostart_over, 1)) return -ECANCELED;
+    if (!(error = pthread_create(&thread, NULL, pw_autostart_play, NULL))) pthread_detach(thread);
+    io_log("forever: automatic WoW start begins result=%d", -error);
+    return -error;
 }
 
 unsigned forever_title_addons_epoch(void)
@@ -2976,6 +3070,14 @@ int forever_title_menu_action(enum forever_menu_command command, int enabled)
         permission_message = forever_setting_permission_message(result);
         if (permission_message) forever_say(permission_message);
         return result;
+    case FOREVER_MENU_COMMAND_SET_AUTOSTART:
+        /* Read when the launcher starts. Off also stops a start that is due,
+         * and On is for the next time even before it was read. */
+        forever_title_autostart_cancel("menu");
+        result = forever_menu_rewrite_switch(FOREVER_AUTOSTART_FILE, "wow", enabled);
+        permission_message = forever_setting_permission_message(result);
+        if (permission_message) forever_say(permission_message);
+        return result;
     case FOREVER_MENU_COMMAND_SET_VOICE:
         if (enabled) return forever_title_voice_enable();
         return forever_menu_rewrite_switch(FOREVER_DRIVE_C "/wineps5-voice.txt", "voice", 0);
@@ -3028,6 +3130,7 @@ int forever_title_menu_action(enum forever_menu_command command, int enabled)
 #endif
         return result;
     case FOREVER_MENU_COMMAND_RESET_SETTINGS:
+        forever_title_autostart_cancel("reset");
         result = forever_menu_reset_settings(FOREVER_DRIVE_C, FOREVER_APP_SHARE, FOREVER_PREFIX);
         io_log("forever: all settings reset result=%d", result);
         permission_message = forever_setting_permission_message(result);
@@ -4219,6 +4322,7 @@ int main(int argc, char **argv)
     {
         result = forever_addons_init();
         io_log("forever addons control entropy result=%d source=urandom", result);
+        if (!result) pw_autostart_arm(); /* before Battle.net makes its log */
     }
 #endif
 #endif

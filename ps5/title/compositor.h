@@ -26,7 +26,7 @@ void compositor_cursor_tick(uint64_t now_us);
 /* Font and message panel adapted from ps5-forever examples/battlenet/cpu_desktop.c
  * (commit 6cf23f2d, Copyright (C) 2026 Mihawk, MIT) */
 void compositor_message(const char *text);
-void compositor_hint_start(uint64_t now_us);
+void compositor_hint_start(const char *text, uint64_t now_us);
 void compositor_hint_tick(uint64_t now_us);
 void compositor_hint_stop(void);
 int compositor_hint_active(void);

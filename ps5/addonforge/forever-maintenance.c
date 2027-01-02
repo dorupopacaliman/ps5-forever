@@ -1,5 +1,6 @@
-/* Small maintenance-role Windows parent: starts Battle.net, and starts/stops
- * addonforge-core only while the native Add-ons page is open. */
+/* Small maintenance-role Windows parent: starts Battle.net, starts/stops
+ * addonforge-core only while the native Add-ons page is open, and has
+ * Battle.net start WoW Forever when the launcher asks for it. */
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <windows.h>
@@ -152,6 +153,22 @@ static DWORD start_core(const char *token, const char *worker_token)
     return ERROR_SUCCESS;
 }
 
+/* Battle.net ignores this command while it starts; it acts on it when a second
+ * Battle.net.exe hands it to the running, signed-in one. The case matters. */
+static DWORD play_wow_forever(void)
+{
+    static const char battlenet[] = "C:\\Program Files (x86)\\Battle.net\\Battle.net.exe";
+    STARTUPINFOA startup = {.cb = sizeof(startup)};
+    PROCESS_INFORMATION process;
+    char command[] = "Battle.net.exe \"--exec=launch WoWF\"";
+    if (!CreateProcessA(battlenet, command, NULL, NULL, FALSE, 0, NULL,
+                        "C:\\Program Files (x86)\\Battle.net", &startup, &process))
+        return GetLastError();
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return ERROR_SUCCESS;
+}
+
 static void answer(SOCKET socket, const char *text)
 {
     send_all(socket, text, strlen(text));
@@ -187,6 +204,8 @@ static void serve(SOCKET client)
     }
     if (request.action == ADDONFORGE_CONTROL_STOP)
         error = (int)stop_core();
+    else if (request.action == ADDONFORGE_CONTROL_PLAY)
+        error = (int)play_wow_forever();
     else
         error = (int)start_core(request.core_token, request.worker_token);
     if (!error) answer(client, "OK\n");

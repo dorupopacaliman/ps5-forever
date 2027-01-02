@@ -2,6 +2,7 @@
  * linear image. Only damaged screen rectangles are recomposed. */
 #include <fcntl.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -74,6 +75,7 @@ static uint64_t cursor_owner = UINT64_MAX;
 #define MENU_PANEL_PADDING 40
 #define MENU_TITLE_HEIGHT 72
 #define MENU_ROW_HEIGHT 47
+#define MENU_ROW_HEIGHT_LEAST (FOREVER_FONT_REGULAR_ASCENT + FOREVER_FONT_REGULAR_DESCENT)
 #define MENU_SEPARATOR_HEIGHT 16
 #define MENU_BLANK_HEIGHT 14
 #define MENU_FOOTER_HEIGHT 58
@@ -94,6 +96,7 @@ struct menu_layout_line
     unsigned rows;
 };
 static char menu_text[FOREVER_MENU_TEXT_BYTES], menu_footer[160];
+static int menu_row_height = MENU_ROW_HEIGHT;
 static struct display_rect menu_spine; /* between the pages */
 static struct display_rect menu_rect;
 static struct menu_layout_line menu_lines[MENU_MAX_LINES];
@@ -118,7 +121,6 @@ static struct display_rect cursor_rect(void)
 #define MESSAGE_COLUMNS ((DISPLAY_WIDTH - 4 * MESSAGE_PADDING) / FONT_WIDTH)
 static char message[640];
 static struct display_rect message_rect;
-#define HINT_TEXT "OPTIONS  Forever menu"
 #define HINT_DURATION_US 10000000ull
 #define HINT_PADDING_X 28
 #define HINT_PADDING_Y 14
@@ -127,6 +129,7 @@ static struct display_rect message_rect;
 static struct display_rect hint_rect;
 static uint64_t hint_deadline;
 static int hint_active;
+static char hint_text[64];
 
 static int intersect(struct display_rect *rect, const struct display_rect *clip)
 {
@@ -190,7 +193,7 @@ static void layout_hint(void)
         hint_rect = (struct display_rect){0};
     else
     {
-        int width = menu_text_width(HINT_TEXT, sizeof(HINT_TEXT) - 1, 0) +
+        int width = menu_text_width(hint_text, strlen(hint_text), 0) +
                     2 * HINT_PADDING_X;
         int height = FOREVER_FONT_REGULAR_ASCENT + FOREVER_FONT_REGULAR_DESCENT +
                      2 * HINT_PADDING_Y;
@@ -212,8 +215,10 @@ static void layout_hint(void)
     }
 }
 
-void compositor_hint_start(uint64_t now_us)
+void compositor_hint_start(const char *text, uint64_t now_us)
 {
+    if (hint_active && strcmp(hint_text, text)) add_damage(hint_rect);
+    snprintf(hint_text, sizeof(hint_text), "%s", text);
     hint_active = 1;
     hint_deadline = now_us + HINT_DURATION_US;
     layout_hint();
@@ -320,7 +325,7 @@ static int menu_line_height(const struct menu_layout_line *line)
 {
     if (line->separator) return MENU_SEPARATOR_HEIGHT;
     if (line->blank && !menu_line_reserved(menu_text + line->begin, line->length)) return MENU_BLANK_HEIGHT;
-    return MENU_ROW_HEIGHT * (int)line->rows;
+    return menu_row_height * (int)line->rows;
 }
 
 static int menu_page_mark(const char *text, size_t length)
@@ -328,7 +333,7 @@ static int menu_page_mark(const char *text, size_t length)
     return length == 1 && !memcmp(text, FOREVER_MENU_PAGE_MARK, 1);
 }
 
-static void layout_menu(void)
+static void layout_menu_rows(void)
 {
     const char *at = menu_text;
     int book = strstr(menu_text, "\n" FOREVER_MENU_PAGE_MARK "\n") != NULL;
@@ -385,8 +390,8 @@ static void layout_menu(void)
             /* The right page is as high as the list beside it. */
             if (page == 2 && y + height > page_bottom)
             {
-                line->rows = line->separator ? 0 : (unsigned)((page_bottom - y) / MENU_ROW_HEIGHT);
-                height = (int)line->rows * MENU_ROW_HEIGHT;
+                line->rows = line->separator ? 0 : (unsigned)((page_bottom - y) / menu_row_height);
+                height = (int)line->rows * menu_row_height;
                 if (!height) line->separator = !(line->blank = 1);
             }
         }
@@ -406,6 +411,15 @@ static void layout_menu(void)
         menu_lines[i].rect.top += top;
         menu_lines[i].rect.bottom += top;
     }
+}
+
+/* The rows move together only when the menu is too high for the screen: with an
+ * update and a long message at once. */
+static void layout_menu(void)
+{
+    menu_row_height = MENU_ROW_HEIGHT;
+    for (layout_menu_rows(); menu_rect.top < 0 && menu_row_height > MENU_ROW_HEIGHT_LEAST; layout_menu_rows())
+        menu_row_height--;
 }
 
 void compositor_menu(const char *text, const char *footer)
@@ -517,7 +531,7 @@ int compositor_menu_value_bounds(int line, struct display_rect *rect)
     right = layout->rect.right - MENU_TEXT_MARGIN;
     *rect = (struct display_rect){
         right - menu_value(layout, &value, &length),
-        layout->rect.top, right, layout->rect.top + MENU_ROW_HEIGHT};
+        layout->rect.top, right, layout->rect.top + menu_row_height};
     return 1;
 }
 
@@ -1176,7 +1190,7 @@ static void draw_menu_text(const char *text, size_t length, int bold, int x, int
 
 static int menu_baseline(int top)
 {
-    return top + (MENU_ROW_HEIGHT - FOREVER_FONT_REGULAR_ASCENT -
+    return top + (menu_row_height - FOREVER_FONT_REGULAR_ASCENT -
                   FOREVER_FONT_REGULAR_DESCENT) / 2 + FOREVER_FONT_REGULAR_ASCENT;
 }
 
@@ -1204,7 +1218,7 @@ static void draw_menu_wrapped_text(
         while (length && *text == ' ') { text++; length--; }
         /* The last row that there is takes the rest, cut. */
         part = row + 1 == line->rows ? length : menu_wrap_length(text, length, 0, room);
-        draw_menu_cut(text, part, left, line->rect.top + (int)row * MENU_ROW_HEIGHT, room, color, damage, image);
+        draw_menu_cut(text, part, left, line->rect.top + (int)row * menu_row_height, room, color, damage, image);
         text += part;
         length -= part;
     }
@@ -1331,11 +1345,11 @@ static void draw_hint(const struct display_rect *damage, uint32_t *image)
                          y < hint_rect.top + 2 || y >= hint_rect.bottom - 2;
             image[(size_t)y * DISPLAY_WIDTH + x] = border ? MENU_BORDER : MENU_PANEL;
         }
-    int width = menu_text_width(HINT_TEXT, sizeof(HINT_TEXT) - 1, 0);
+    int width = menu_text_width(hint_text, strlen(hint_text), 0);
     int baseline = hint_rect.top +
         (hint_rect.bottom - hint_rect.top - FOREVER_FONT_REGULAR_ASCENT -
          FOREVER_FONT_REGULAR_DESCENT) / 2 + FOREVER_FONT_REGULAR_ASCENT;
-    draw_menu_text(HINT_TEXT, sizeof(HINT_TEXT) - 1, 0,
+    draw_menu_text(hint_text, strlen(hint_text), 0,
                    (hint_rect.left + hint_rect.right - width) / 2,
                    baseline, MENU_TEXT, &hint_rect, damage, image);
 }

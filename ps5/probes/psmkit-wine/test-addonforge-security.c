@@ -40,6 +40,13 @@ int main(void)
     snprintf(line, sizeof(line), "AUTH %s STOP", secret);
     assert(!addonforge_control_parse(line, secret, &request));
     assert(request.action == ADDONFORGE_CONTROL_STOP);
+    snprintf(line, sizeof(line), "AUTH %s PLAY", secret);
+    assert(!addonforge_control_parse(line, secret, &request));
+    assert(request.action == ADDONFORGE_CONTROL_PLAY);
+    snprintf(line, sizeof(line), "AUTH %s PLAY calc.exe", secret);
+    assert(addonforge_control_parse(line, secret, &request) == -EINVAL);
+    snprintf(line, sizeof(line), "AUTH %064d PLAY", 0);
+    assert(addonforge_control_parse(line, secret, &request) == -EACCES);
     snprintf(line, sizeof(line), "AUTH %064d STOP", 0);
     assert(addonforge_control_parse(line, secret, &request) == -EACCES);
     assert(addonforge_control_parse("STOP", secret, &request) == -EINVAL);

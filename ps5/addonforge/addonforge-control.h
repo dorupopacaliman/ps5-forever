@@ -15,6 +15,7 @@ enum addonforge_control_action
 {
     ADDONFORGE_CONTROL_START,
     ADDONFORGE_CONTROL_STOP,
+    ADDONFORGE_CONTROL_PLAY, /* start WoW Forever */
 };
 
 struct addonforge_control_request
@@ -81,10 +82,10 @@ static inline int addonforge_control_parse(
     action = space + 1;
     if ((space = strchr(action, ' '))) { *space = 0; argument = space + 1; }
     if (!addonforge_secret_equal(secret, expected_secret)) return -EACCES;
-    if (!strcmp(action, "STOP") && !argument)
+    if ((!strcmp(action, "STOP") || !strcmp(action, "PLAY")) && !argument)
     {
         memset(request, 0, sizeof(*request));
-        request->action = ADDONFORGE_CONTROL_STOP;
+        request->action = *action == 'S' ? ADDONFORGE_CONTROL_STOP : ADDONFORGE_CONTROL_PLAY;
         return 0;
     }
     if (!strcmp(action, "START") && argument &&

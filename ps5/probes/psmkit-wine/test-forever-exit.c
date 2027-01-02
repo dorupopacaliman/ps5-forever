@@ -9,6 +9,7 @@
 #include "../../title/forever-menu.h"
 
 #define FOREVER_DRIVE_C "/test/drive_c"
+#define FOREVER_AUTOSTART_FILE FOREVER_DRIVE_C "/wineps5-autostart.txt"
 #define FOREVER_APP_SHARE "/test/share"
 #define FOREVER_PREFIX "/test/prefix"
 #include "forever-exit-types.inc"
@@ -43,8 +44,21 @@ static int test_pthread_join(pthread_t thread, void **result)
     joins++;
     return 0;
 }
+static int autostart_cancels, autostart_writes, autostart_value;
+static void forever_title_autostart_cancel(const char *why)
+{
+    assert(!strcmp(why, "menu"));
+    autostart_cancels++;
+}
 static int forever_menu_rewrite_switch(const char *path, const char *key, int enabled)
 {
+    if (!strcmp(path, FOREVER_AUTOSTART_FILE))
+    {
+        assert(!strcmp(key, "wow"));
+        autostart_writes++;
+        autostart_value = enabled;
+        return 0;
+    }
     assert(!strcmp(path, FOREVER_DRIVE_C "/wineps5-voice.txt"));
     assert(!strcmp(key, "voice") && !enabled);
     setting_writes++;
@@ -261,6 +275,13 @@ int main(void)
     assert(language_writes == 1 && !strcmp(language_value, "en"));
     assert(!forever_title_menu_action(FOREVER_MENU_COMMAND_SET_VOICE_LANGUAGE, 0));
     assert(language_writes == 2 && !strcmp(language_value, "auto"));
+    assert(!creates && !setting_writes && forever_menu_operation == FOREVER_MENU_IDLE);
+    /* The automatic start counts from the next session, whatever is chosen in this one. */
+    fixture();
+    assert(!forever_title_menu_action(FOREVER_MENU_COMMAND_SET_AUTOSTART, 1));
+    assert(autostart_writes == 1 && autostart_value == 1 && autostart_cancels == 1);
+    assert(!forever_title_menu_action(FOREVER_MENU_COMMAND_SET_AUTOSTART, 0));
+    assert(autostart_writes == 2 && !autostart_value && autostart_cancels == 2);
     assert(!creates && !setting_writes && forever_menu_operation == FOREVER_MENU_IDLE);
     test_racing_admission();
     puts("forever exit: graceful/forced child shutdown, lifetime/voice exclusion and admission races PASS");

@@ -262,6 +262,7 @@ static inline int forever_menu_reset_settings(const char *drive_c, const char *s
         {"wineps5-hdr-output.txt", FOREVER_HDR_OUTPUT_DEFAULT},
         {"wineps5-mouse.txt", "invert_scroll=on\ntouchpad_mouse=on\n"},
         {"wineps5-voice.txt", "voice=off\nvoice_language=auto\n"},
+        {"wineps5-autostart.txt", "wow=off\n"},
     };
     int first = forever_install_wow_config(share, prefix);
     int error = forever_apply_wow_config(share, prefix);

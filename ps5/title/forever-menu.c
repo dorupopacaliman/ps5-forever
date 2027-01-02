@@ -20,6 +20,7 @@ static const enum forever_menu_item selectable[] = {
     FOREVER_MENU_TOUCHPAD_MOUSE,
     FOREVER_MENU_VOICE,
     FOREVER_MENU_VOICE_LANGUAGE,
+    FOREVER_MENU_AUTOSTART,
     FOREVER_MENU_RESET_SETTINGS,
     FOREVER_MENU_REINSTALL,
     FOREVER_MENU_UNINSTALL,
@@ -723,6 +724,9 @@ struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
     case FOREVER_MENU_TOUCHPAD_MOUSE:
         return (struct forever_menu_result){
             .command = FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE, .enabled = !menu->values.touchpad_mouse};
+    case FOREVER_MENU_AUTOSTART:
+        return (struct forever_menu_result){
+            .command = FOREVER_MENU_COMMAND_SET_AUTOSTART, .enabled = !menu->values.autostart};
     case FOREVER_MENU_VOICE:
         if (menu->voice_downloading) return none();
         return (struct forever_menu_result){
@@ -1268,6 +1272,7 @@ struct forever_menu_result forever_menu_click_line(struct forever_menu_state *me
         case FOREVER_MENU_LINE_TOUCHPAD_MOUSE: menu->selected = FOREVER_MENU_TOUCHPAD_MOUSE; break;
         case FOREVER_MENU_LINE_VOICE: menu->selected = FOREVER_MENU_VOICE; break;
         case FOREVER_MENU_LINE_VOICE_LANGUAGE: menu->selected = FOREVER_MENU_VOICE_LANGUAGE; break;
+        case FOREVER_MENU_LINE_AUTOSTART: menu->selected = FOREVER_MENU_AUTOSTART; break;
         case FOREVER_MENU_LINE_ADDONS: menu->selected = FOREVER_MENU_ADDONS; break;
         case FOREVER_MENU_LINE_RESET_SETTINGS: menu->selected = FOREVER_MENU_RESET_SETTINGS; break;
         case FOREVER_MENU_LINE_REINSTALL: menu->selected = FOREVER_MENU_REINSTALL; break;
@@ -1329,6 +1334,7 @@ void forever_menu_commit(struct forever_menu_state *menu, enum forever_menu_comm
     case FOREVER_MENU_COMMAND_SET_HUD: menu->values.hud = !!enabled; break;
     case FOREVER_MENU_COMMAND_SET_INVERT_SCROLL: menu->values.invert_scroll = !!enabled; break;
     case FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE: menu->values.touchpad_mouse = !!enabled; break;
+    case FOREVER_MENU_COMMAND_SET_AUTOSTART: menu->values.autostart = !!enabled; break;
     case FOREVER_MENU_COMMAND_SET_VOICE: menu->values.voice = !!enabled; break;
     case FOREVER_MENU_COMMAND_SET_VOICE_LANGUAGE: menu->values.voice_english = !!enabled; break;
     default: return;
@@ -1608,6 +1614,7 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
                  "%s Touchpad mouse in WoW\t%s\n"
                  "%s Voice-to-Text\t%s\n"
                  "%s Voice language\t%s\n"
+                 "%s Start WoW Forever automatically\t%s\n"
                  " ---------------------------------------------\n"
                  "%s Reset all settings\n"
                  "%s Reinstall Battle.net\n"
@@ -1628,6 +1635,7 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
                  mark(menu->selected == FOREVER_MENU_VOICE), menu->values.voice ? "On" : "Off",
                  mark(menu->selected == FOREVER_MENU_VOICE_LANGUAGE),
                  menu->values.voice_english ? "English" : "Auto",
+                 mark(menu->selected == FOREVER_MENU_AUTOSTART), menu->values.autostart ? "On" : "Off",
                  mark(menu->selected == FOREVER_MENU_RESET_SETTINGS),
                  mark(menu->selected == FOREVER_MENU_REINSTALL),
                  mark(menu->selected == FOREVER_MENU_UNINSTALL),

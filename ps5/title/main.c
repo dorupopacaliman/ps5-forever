@@ -71,6 +71,9 @@ static int menu_hint_started;
 static struct forever_installer_continue installer_continue;
 
 int forever_title_menu_load(struct forever_menu_values *);
+int forever_title_autostart_ready(void);
+void forever_title_autostart_cancel(const char *why);
+int forever_title_autostart_launch(void);
 int forever_title_addons_action(enum forever_menu_command, unsigned,
                                 enum forever_addon_tab, const char *);
 unsigned forever_title_addons_epoch(void);
@@ -552,7 +555,7 @@ static void maybe_start_menu_hint(uint64_t now)
 {
     if (menu_hint_started) return;
     menu_hint_started = 1;
-    compositor_hint_start(now);
+    compositor_hint_start("OPTIONS  Forever menu", now);
 }
 #endif
 
@@ -768,6 +771,20 @@ static void on_pointer(const struct pointer_event *event, void *context)
     }
 }
 
+#ifdef PS5_TITLE_EMBEDDED
+#define AUTOSTART_COUNTDOWN_US 5000000ull
+static uint64_t autostart_at; /* when WoW starts by itself; zero without a countdown */
+static int autostart_client;  /* the Battle.net it is for */
+static int autostart_l1;      /* L1 canceled it and is still held */
+
+static void autostart_stop(void)
+{
+    if (!autostart_at) return;
+    autostart_at = 0;
+    compositor_hint_stop();
+}
+#endif
+
 static void on_input(const struct input_event *event, void *context)
 {
 #ifdef PS5_TITLE_EMBEDDED
@@ -789,6 +806,21 @@ static void on_input(const struct input_event *event, void *context)
         (event->kind == INPUT_MOUSE_BUTTON && event->down) ||
         (event->kind == INPUT_PAD && (physical_pad & ~previous_pad)))
         title_desktop_installer_user_input();
+    /* L1 during the countdown is for the countdown, not for Battle.net. */
+    struct input_event rest = *event;
+    if (event->kind == INPUT_PAD)
+    {
+        /* While the controller is away nobody knows what is held. */
+        if (!(physical_pad & PAD_L1)) autostart_l1 &= !event->connected || event->intercepted;
+        else if (autostart_at && !(previous_pad & PAD_L1) && !pad_unknown)
+        {
+            autostart_l1 = 1;
+            autostart_stop();
+            forever_title_autostart_cancel("L1");
+        }
+        if (autostart_l1) rest.code &= ~PAD_L1;
+        event = &rest;
+    }
     if (input_draining) return;
     /* Cross can still be held from the PS5's own menu when the controller is back. */
     if (event->kind == INPUT_PAD && pad_unknown && physical_pad && menu.offered &&
@@ -1139,8 +1171,9 @@ static void close_menu(void)
 
 static void open_menu(void)
 {
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, ""};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, 0, ""};
     int error;
+    autostart_stop();
     compositor_hint_stop();
     menu_hint_started = 1;
     if (user >= 0) ime_show(user, 0);
@@ -1298,6 +1331,8 @@ static void apply_menu_result(struct forever_menu_result result)
         forever_menu_commit(&menu, result.command, result.enabled);
         if (result.command == FOREVER_MENU_COMMAND_SET_INVERT_SCROLL)
             pointer_set_invert_scroll(result.enabled);
+        if (result.command == FOREVER_MENU_COMMAND_SET_AUTOSTART && result.enabled)
+            forever_menu_status(&menu, "Works from the next start of Forever Launcher.");
     }
     else
     {
@@ -1494,7 +1529,7 @@ static int desktop_open(void)
     fprintf(stderr, "input user=%d status=%#x %s\n", user, result, input_describe());
     pointer_init(DISPLAY_WIDTH, DISPLAY_HEIGHT);
 #ifdef PS5_TITLE_EMBEDDED
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, ""};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, 0, ""};
     forever_title_menu_load(&values);
     pointer_set_invert_scroll(values.invert_scroll);
     forever_menu_init(&menu);
@@ -1509,6 +1544,8 @@ static int desktop_open(void)
     pending_addon_text = ADDON_TEXT_NONE;
     menu_ime_command = FOREVER_MENU_COMMAND_NONE;
     menu_hint_started = 0;
+    autostart_at = 0;
+    autostart_l1 = 0;
     title_desktop_installer_mode(0);
 #ifdef FOREVER_MENU_DIAG
     memset(&menu_diag, 0, sizeof(menu_diag));
@@ -1544,6 +1581,31 @@ static void update_offer_frame(void)
     input_draining = 1;
     render_menu();
     input_ready_at = now_us() + FOREVER_MENU_CLICK_GUARD_US;
+}
+
+/* WoW is about to start by itself: what is on the screen stays usable for these
+ * seconds, and everything that opens over Battle.net starts them again. */
+static void autostart_frame(uint64_t now)
+{
+    char text[64];
+    int client = 0;
+    if (forever_menu_is_open(&menu) || input_draining || ime_is_open() ||
+        !(client = forever_title_autostart_ready()))
+    {
+        autostart_stop();
+        return;
+    }
+    if (!autostart_at || client != autostart_client) autostart_at = now + AUTOSTART_COUNTDOWN_US;
+    autostart_client = client;
+    if (now >= autostart_at)
+    {
+        autostart_stop();
+        if (!forever_title_autostart_launch()) compositor_hint_start("Starting WoW Forever...", now);
+        return;
+    }
+    snprintf(text, sizeof(text), "WoW Forever starts in %u    L1  Cancel",
+             (unsigned)((autostart_at - now + 999999) / 1000000));
+    compositor_hint_start(text, now);
 }
 
 static void menu_stick(uint64_t now)
@@ -1699,6 +1761,7 @@ static void desktop_frame(void)
     text_focus_frame(now_us());
 #ifdef PS5_TITLE_EMBEDDED
     update_offer_frame();
+    autostart_frame(now);
     title_desktop_installer_tick(now);
 #endif
     pointer_position(&x, &y);
