@@ -1770,11 +1770,47 @@ static void pw_forever_permission_stop(const char *failing_path, const char *rep
 }
 
 /* Report each attempt before callers restart the broker or show a dialog. */
+/* After an update nearly all of them may be replaced, which can take minutes. */
+static uint64_t pw_forever_sync_started;
+static void pw_forever_sync_progress(unsigned done, unsigned all)
+{
+    static uint64_t shown;
+    uint64_t now = forever_io_now();
+    if (!(done % 200))
+        io_log("forever: prefix sync at %u of %u ms=%llu", done, all,
+               (unsigned long long)(now - pw_forever_sync_started) / 1000);
+#if !PW_RUNTIME_GPU
+    if (now - shown >= 500000)
+    {
+        char text[96];
+        snprintf(text, sizeof(text), "Checking the app's Windows files: %u of %u\n"
+                 "This takes longer after an update.", done, all);
+        b1_message(text);
+        shown = now;
+    }
+#else
+    (void)shown;
+#endif
+}
+
 static int pw_forever_sync_managed(void)
 {
+    static const char *const kinds[FOREVER_IO_KINDS] = {"inspect", "check", "mkdir", "open", "read", "write",
+                                                        "close", "rename", "inplace", "verify", "publish"};
     struct forever_managed_report report;
-    int result = forever_sync_managed(
+    int result;
+    pw_forever_sync_started = forever_io_now();
+    forever_managed_progress = pw_forever_sync_progress;
+    result = forever_sync_managed(
         FOREVER_APP_ROOT, FOREVER_APP_SHARE "/prefix-files.txt", FOREVER_PREFIX, &report);
+    io_log("forever: prefix sync time all_ms=%llu",
+           (unsigned long long)(forever_io_now() - pw_forever_sync_started) / 1000);
+    for (unsigned i = 0; i < FOREVER_IO_KINDS; ++i)
+        if (report.hashed && forever_io_times[i].calls)
+            io_log("forever: prefix sync time %s_ms=%llu calls=%u over_20ms=%u longest_us=%llu bytes=%llu", kinds[i],
+                   (unsigned long long)forever_io_times[i].us / 1000, forever_io_times[i].calls,
+                   forever_io_times[i].slow, (unsigned long long)forever_io_times[i].longest,
+                   (unsigned long long)forever_io_times[i].bytes);
     io_log("forever: prefix sync checked=%u hashed=%u repaired=%u",
            report.checked, report.hashed, report.repaired);
     io_log("forever: prefix sync state read=%d loaded=%u publication=%s result=%d bytes=%zu",

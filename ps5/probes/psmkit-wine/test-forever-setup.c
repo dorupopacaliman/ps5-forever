@@ -85,8 +85,19 @@ static int setup_stat(const char *name, struct stat *status)
     return result;
 }
 
+static void (*during_read)(void); /* what the menu's thread does meanwhile */
+static size_t read_limit;
 static ssize_t setup_read(int fd, void *data, size_t size)
 {
+    if (during_read)
+    {
+        void (*other)(void) = during_read;
+        ssize_t count = read(fd, data, read_limit && size > read_limit ? read_limit : size);
+        during_read = NULL;
+        other();
+        during_read = other;
+        return count;
+    }
     if (fd == watched_fd && !watched_read_started)
     {
         ++watched_reads;
@@ -439,6 +450,7 @@ static void write_path(const char *name, const char *text)
 static void managed_fixture(const char *name)
 {
     char relative[512], directory[1024];
+    watched_open = NULL; /* of the test before */
     snprintf(relative, sizeof(relative), "sync/%s/app/lib/wine/x86_64-windows/test.dll", name);
     put(relative, "verified");
     snprintf(relative, sizeof(relative), "sync/%s/app/prefix-files.txt", name);
@@ -462,8 +474,19 @@ static void managed_fixture(const char *name)
     watched_fd = -1;
 }
 
+static unsigned progress_done, progress_all, progress_calls;
+static void managed_progress(unsigned done, unsigned all)
+{
+    assert(done > progress_done && done <= all && (!progress_calls || all == progress_all));
+    progress_done = done;
+    progress_all = all;
+    progress_calls++;
+}
+
 static int managed_sync(void)
 {
+    forever_managed_progress = managed_progress;
+    progress_done = progress_all = progress_calls = 0;
     int result = forever_sync_managed(managed_app, managed_list, managed_prefix, &managed_report);
     if (result < 0) assert(managed_report.failed_op && managed_report.failed_path[0]);
     else assert(!managed_report.failed_op && !managed_report.failed_path[0]);
@@ -1188,6 +1211,49 @@ static void test_permission_message(void)
     assert(!forever_setting_permission_message(-EIO));
 }
 
+/* A large file in short reads, while the menu copies WoW's preset each time. */
+static char preset_source[1024], preset_copy[1024];
+static void copy_preset(void)
+{
+    char text[64] = "";
+    FILE *file;
+    assert(!forever_copy_file(preset_source, preset_copy));
+    assert((file = fopen(preset_copy, "r")) && fgets(text, sizeof(text), file) && !fclose(file));
+    assert(!strcmp(text, "the menu's own file"));
+}
+static void test_managed_large_file_beside_menu(void)
+{
+    static unsigned char data[(2u << 20) + 12345];
+    struct sha256_context hash;
+    unsigned char digest[32];
+    char hex[65], manifest[256];
+    FILE *file;
+    managed_fixture("large");
+    for (size_t i = 0; i < sizeof(data); i++) data[i] = (unsigned char)(i * 31 + i / 4099);
+    sha256_init(&hash);
+    sha256_update(&hash, data, sizeof(data));
+    sha256_final(&hash, digest);
+    forever_managed_hex(digest, hex);
+    assert((file = fopen(managed_source, "wb")) && fwrite(data, sizeof(data), 1, file) == 1 && !fclose(file));
+    snprintf(manifest, sizeof(manifest), "lib/wine/x86_64-windows/test.dll\tdrive_c/windows/system32/test.dll\t%s\n", hex);
+    write_path(managed_list, manifest);
+    path(preset_source, "sync/large/preset");
+    path(preset_copy, "sync/large/Config.wtf");
+    write_path(preset_source, "the menu's own file");
+    for (size_t limit = 0; limit < 3; limit++)
+    {
+        unlink(managed_destination);
+        read_limit = limit ? 77777 * limit : 0;
+        during_read = copy_preset;
+        assert(managed_sync() == 1);
+        during_read = NULL;
+        assert(forever_io_times[FOREVER_IO_READ].bytes == sizeof(data) &&
+               forever_io_times[FOREVER_IO_WRITE].bytes == sizeof(data));
+    }
+    read_limit = 0;
+    assert(!managed_sync());
+}
+
 static void test_managed_repair_log_cap(void)
 {
     char manifest[4096];
@@ -1206,9 +1272,19 @@ static void test_managed_repair_log_cap(void)
     assert(managed_sync() == FOREVER_MANAGED_LOG_LIMIT + 2);
     assert(managed_report.checked == FOREVER_MANAGED_LOG_LIMIT + 2 &&
            managed_report.hashed == managed_report.checked);
+    assert(progress_calls == managed_report.hashed && progress_done == managed_report.checked &&
+           progress_all == managed_report.checked);
+    assert(forever_io_times[FOREVER_IO_INSPECT].calls == managed_report.checked &&
+           forever_io_times[FOREVER_IO_VERIFY].calls == managed_report.repaired &&
+           forever_io_times[FOREVER_IO_READ].bytes == forever_io_times[FOREVER_IO_WRITE].bytes &&
+           forever_io_times[FOREVER_IO_READ].bytes == forever_io_times[FOREVER_IO_VERIFY].bytes &&
+           forever_io_times[FOREVER_IO_PUBLISH].calls == 1);
+    /* One folder after another is made once, not for each file in it. */
+    assert(forever_io_times[FOREVER_IO_MKDIR].calls == 2 && !forever_io_times[FOREVER_IO_INPLACE].calls &&
+           forever_io_times[FOREVER_IO_RENAME].calls == managed_report.repaired);
     assert(!strcmp(managed_report.paths[0], "drive_c/windows/system32/test.dll"));
     assert(!strcmp(managed_report.paths[FOREVER_MANAGED_LOG_LIMIT - 1], "extra-6.dll"));
-    assert(!managed_sync() && !managed_report.hashed);
+    assert(!managed_sync() && !managed_report.hashed && !progress_calls);
 }
 
 /* Measure the real staged inventory without touching its files or a user
@@ -1244,7 +1320,7 @@ static void benchmark_managed_sync(const char *app, const char *manifest)
         assert(!forever_mkdirs(destination));
         *slash = '/';
         if (link(source, destination))
-            assert(errno == EXDEV && !forever_copy_file(source, destination, NULL));
+            assert(errno == EXDEV && !forever_copy_file(source, destination));
     }
     assert(!clock_gettime(CLOCK_MONOTONIC, &start));
     assert(!forever_sync_managed(app, manifest, prefix, &report));
@@ -1307,6 +1383,7 @@ int main(int argc, char **argv)
     test_managed_identity_drift();
     test_managed_wrong_size();
     test_managed_manifest_guards();
+    test_managed_large_file_beside_menu();
     test_managed_repair_log_cap();
     test_wow_config();
     test_wow_settings();

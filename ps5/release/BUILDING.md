@@ -351,6 +351,10 @@ here is a host build/inspection gate, **not console execution**.
   in-place validation/truncate/write/fsync, and state publication separately.
   `hashed` counts distinct destination rows whose contents were read, including
   verification of repaired copies; a drifted-and-repaired row is counted once.
+  `forever: prefix sync time all_ms=T` follows, and, when a file was read, one line
+  for each step (`inspect`, `check`, `mkdir`, `open`, `read`, `write`, `close`,
+  `rename`, `inplace`, `verify`, `publish`) with its calls, bytes and longest call.
+  `inplace` covers the whole fallback, so its reads and writes are counted twice.
   State diagnostics report `forever: prefix sync state read=B loaded=N
   publication=attempted|unchanged result=E bytes=W`, including publication failure.
   At most one first actionable mismatch is logged as `forever: prefix sync

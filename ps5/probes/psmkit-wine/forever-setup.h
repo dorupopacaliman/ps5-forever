@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include "wine/ps5_prefix_init.h"
 #include "sha256.h"
@@ -177,18 +178,51 @@ static inline ssize_t forever_read_file(const char *path, char *buffer, size_t s
 }
 
 /* Copy between already-open descriptors. Record the failed I/O operation. */
-static inline int forever_copy_data(int in, int out, const char **operation)
+/* Where the time of a managed sync goes, for its log. INPLACE is the whole
+ * fallback, so its reads and writes count twice. */
+enum forever_io { FOREVER_IO_INSPECT, FOREVER_IO_CHECK, FOREVER_IO_MKDIR, FOREVER_IO_OPEN, FOREVER_IO_READ,
+                  FOREVER_IO_WRITE, FOREVER_IO_CLOSE, FOREVER_IO_RENAME, FOREVER_IO_INPLACE, FOREVER_IO_VERIFY,
+                  FOREVER_IO_PUBLISH, FOREVER_IO_KINDS };
+struct forever_io_time { uint64_t us, longest, bytes; unsigned calls, slow; }; /* slow: 20 ms and more */
+static inline uint64_t forever_io_now(void)
 {
-    static unsigned char block[1u << 16];
+    struct timespec now = {0};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000000 + (uint64_t)now.tv_nsec / 1000;
+}
+static inline void forever_io_done(struct forever_io_time *times, enum forever_io kind, uint64_t start, ssize_t bytes)
+{
+    int error = errno;
+    uint64_t end = forever_io_now(), us = end > start ? end - start : 0;
+    if (times)
+    {
+        times[kind].us += us;
+        if (us > times[kind].longest) times[kind].longest = us;
+        if (bytes > 0) times[kind].bytes += (uint64_t)bytes;
+        times[kind].calls++;
+        times[kind].slow += us >= 20000;
+    }
+    errno = error;
+}
+
+/* Each copy brings its own block: the menu may copy a file during a sync. */
+struct forever_copy { unsigned char *block; size_t size; struct forever_io_time *times; };
+static inline int forever_copy_data(int in, int out, const struct forever_copy *copy, const char **operation)
+{
     for (;;)
     {
-        ssize_t count = read(in, block, sizeof(block)), done = 0;
+        uint64_t start = forever_io_now();
+        ssize_t count = read(in, copy->block, copy->size), done = 0;
+        forever_io_done(copy->times, FOREVER_IO_READ, start, count);
         if (count < 0 && errno == EINTR) continue;
         if (count < 0) { *operation = "read-source"; return -errno; }
         if (!count) return 0;
         while (done < count)
         {
-            ssize_t written = write(out, block + done, (size_t)(count - done));
+            ssize_t written;
+            start = forever_io_now();
+            written = write(out, copy->block + done, (size_t)(count - done));
+            forever_io_done(copy->times, FOREVER_IO_WRITE, start, written);
             if (written < 0 && errno == EINTR) continue;
             if (written <= 0)
             {
@@ -202,30 +236,40 @@ static inline int forever_copy_data(int in, int out, const char **operation)
 
 /* Copy source to destination through a temporary name. 0 or -errno.
  * Only managed sync may decide whether a rejected rename has a safe fallback. */
-static inline int forever_copy_file(const char *source, const char *destination,
-                                    const char **operation)
+static inline int forever_copy_file_with(const char *source, const char *destination,
+                                         const struct forever_copy *copy, const char **operation)
 {
     char temporary[1100];
     const char *step = "copy-path";
     int in = -1, out = -1, error = 0, created = 0;
+    uint64_t start;
     if (snprintf(temporary, sizeof(temporary), "%s.forever-tmp", destination) >= (int)sizeof(temporary))
     {
         if (operation) *operation = step;
         return -ENAMETOOLONG;
     }
     step = "open-source";
+    start = forever_io_now();
     if ((in = open(source, O_RDONLY)) < 0) { error = -errno; goto done; }
     step = "unlink-temporary";
     if (unlink(temporary) && errno != ENOENT) { error = -errno; goto done; }
     step = "open-temporary";
     if ((out = open(temporary, O_WRONLY | O_CREAT | O_EXCL, 0666)) < 0) { error = -errno; goto done; }
     created = 1;
-    error = forever_copy_data(in, out, &step);
+    forever_io_done(copy->times, FOREVER_IO_OPEN, start, 0);
+    error = forever_copy_data(in, out, copy, &step);
+    start = forever_io_now();
     close(in);
     in = -1;
     if (close(out) && !error) { step = "close-temporary"; error = -errno; }
     out = -1;
-    if (!error && rename(temporary, destination)) { step = "rename"; error = -errno; }
+    forever_io_done(copy->times, FOREVER_IO_CLOSE, start, 0);
+    if (!error)
+    {
+        start = forever_io_now();
+        if (rename(temporary, destination)) { step = "rename"; error = -errno; }
+        forever_io_done(copy->times, FOREVER_IO_RENAME, start, 0);
+    }
 done:
     if (in >= 0) close(in);
     if (out >= 0) close(out);
@@ -235,6 +279,13 @@ done:
         if (created) unlink(temporary);
     }
     return error;
+}
+
+static inline int forever_copy_file(const char *source, const char *destination)
+{
+    unsigned char block[8192];
+    const struct forever_copy copy = {block, sizeof(block), NULL};
+    return forever_copy_file_with(source, destination, &copy, NULL);
 }
 
 /* Read only regular, no-follow title files. Exact proofs include their newline
@@ -559,7 +610,8 @@ static inline int forever_managed_cache_matches(const char *recorded, const char
  * no-follow regular inode. Never truncate until identity/type/link checks pass.
  * PS5 reports st_nlink=0 for ordinary files; both 0 and 1 are safe here. */
 static inline int forever_managed_overwrite(const char *source, const char *destination,
-                                            const struct stat *identity, const char **operation)
+                                            const struct stat *identity, const struct forever_copy *copy,
+                                            const char **operation)
 {
     struct stat opened;
     const char *step = "open-source";
@@ -579,7 +631,7 @@ static inline int forever_managed_overwrite(const char *source, const char *dest
     if (identity->st_nlink > 1 || opened.st_nlink > 1) { error = -EMLINK; goto done; }
     step = "truncate-inplace";
     if (ftruncate(out, 0)) { error = -errno; goto done; }
-    error = forever_copy_data(in, out, &step);
+    error = forever_copy_data(in, out, copy, &step);
     if (!error)
     {
         step = "fsync-inplace";
@@ -684,9 +736,9 @@ static inline void forever_managed_metadata(const struct stat *status, char text
  * to the same size/mtime/identity after the read. The caller always closes fd.
  * 1 match, 0 drift, -errno failure. */
 static inline int forever_managed_matches(int fd, const char *expected,
-                                         struct stat *status, const char **operation)
+                                         struct stat *status, const struct forever_copy *copy,
+                                         const char **operation)
 {
-    static unsigned char block[1u << 16];
     struct sha256_context hash;
     struct stat after;
     unsigned char digest[32];
@@ -699,11 +751,11 @@ static inline int forever_managed_matches(int fd, const char *expected,
     step = "read-destination";
     for (;;)
     {
-        ssize_t count = read(fd, block, sizeof(block));
+        ssize_t count = read(fd, copy->block, copy->size);
         if (count < 0 && errno == EINTR) continue;
         if (count < 0) { error = -errno; goto done; }
         if (!count) break;
-        sha256_update(&hash, block, (size_t)count);
+        sha256_update(&hash, copy->block, (size_t)count);
     }
     step = "fstat-after-hash";
     if (fstat(fd, &after)) { error = -errno; goto done; }
@@ -764,21 +816,31 @@ static inline int forever_managed_load(char *state, struct forever_managed_recor
  * A matching stat record skips data I/O; any other regular destination is
  * checked against the manifest SHA-256. Only a fully successful run atomically
  * replaces the versioned, sealed stamp. Return repaired count or -errno. */
+/* Told after each file that was read or repaired how many of the list are done. */
+static void (*forever_managed_progress)(unsigned done, unsigned all);
+static struct forever_io_time forever_io_times[FOREVER_IO_KINDS];
+
 static inline int forever_sync_managed(const char *app_root, const char *list_path,
                                       const char *prefix, struct forever_managed_report *report)
 {
     static char list[1u << 19], installed[1u << 20], updated[1u << 20];
     static struct forever_managed_record previous[4096];
+    static unsigned char block[1u << 20]; /* of this function alone, which runs once at a time */
+    const struct forever_copy copy = {block, sizeof(block), forever_io_times};
     const size_t header_size = sizeof(FOREVER_MANAGED_STATE_HEADER) - 1 + 64 + 1;
     char stamp[1100], source[1100], destination[1100], metadata[160], hex[65], header[128];
     size_t used = header_size;
     struct sha256_context hash;
     unsigned char digest[32];
+    char parent[1100] = ""; /* the last one made or found */
     int error, changed = 0, loaded = 0;
     const char *operation;
+    unsigned all = 0;
+    uint64_t start;
     ssize_t length;
 
     memset(report, 0, sizeof(*report));
+    memset(forever_io_times, 0, sizeof(forever_io_times));
     if ((length = forever_read_file(list_path, list, sizeof(list))) < 0)
         return forever_managed_failure(report, "read-manifest", ".", (int)length);
     if (snprintf(stamp, sizeof(stamp), "%s/" FOREVER_MANAGED_STAMP, prefix) >= (int)sizeof(stamp))
@@ -793,11 +855,17 @@ static inline int forever_sync_managed(const char *app_root, const char *list_pa
         changed = 1;
     }
     if (loaded > 0) report->state_loaded = (unsigned)loaded - 1;
+    for (const char *line = list; *line; )
+    {
+        const char *end = strchr(line, '\n');
+        all += *line != '#' && *line != '\n';
+        line = end ? end + 1 : line + strlen(line);
+    }
     for (char *line = list, *next; *line; line = next)
     {
         char *tab1, *tab2, *end = strchr(line, '\n');
         struct stat output;
-        unsigned slot, probes = 0;
+        unsigned slot, hashed, probes = 0;
         int exists, fd, matches = 0, recorded, written;
         next = end ? end + 1 : line + strlen(line);
         if (end) *end = 0;
@@ -827,7 +895,10 @@ static inline int forever_sync_managed(const char *app_root, const char *list_pa
             forever_managed_mismatch(report, tab1, "record", "missing", 7, "present", 7, 0);
         else if (!recorded)
             forever_managed_mismatch(report, tab1, "digest", previous[slot].digest, 64, tab2, 64, 0);
+        hashed = report->hashed;
+        start = forever_io_now();
         error = forever_managed_open(destination, &output, &fd, &exists, &operation);
+        forever_io_done(forever_io_times, FOREVER_IO_INSPECT, start, 0);
         if (error) return forever_managed_failure(report, operation, tab1, error);
         if (fd >= 0)
         {
@@ -837,7 +908,9 @@ static inline int forever_sync_managed(const char *app_root, const char *list_pa
             else
             {
                 ++report->hashed;
-                matches = forever_managed_matches(fd, tab2, &output, &operation);
+                start = forever_io_now();
+                matches = forever_managed_matches(fd, tab2, &output, &copy, &operation);
+                forever_io_done(forever_io_times, FOREVER_IO_CHECK, start, output.st_size);
                 changed = 1;
             }
             if (close(fd) && matches >= 0) { operation = "close-destination"; matches = -errno; }
@@ -851,7 +924,13 @@ static inline int forever_sync_managed(const char *app_root, const char *list_pa
         {
             char *slash = strrchr(destination, '/');
             *slash = 0;
-            error = forever_mkdirs(destination);
+            if (strcmp(parent, destination))
+            {
+                start = forever_io_now();
+                error = forever_mkdirs(destination);
+                forever_io_done(forever_io_times, FOREVER_IO_MKDIR, start, 0);
+                if (!error) strcpy(parent, destination);
+            }
             *slash = '/';
             if (error) return forever_managed_failure(report, "mkdir", tab1, error);
             if (!exists || !S_ISREG(output.st_mode)) ++report->hashed;
@@ -861,16 +940,22 @@ static inline int forever_sync_managed(const char *app_root, const char *list_pa
             {
                 return forever_managed_failure(report, "rmdir", tab1, -errno);
             }
-            error = forever_copy_file(source, destination, &operation);
+            error = forever_copy_file_with(source, destination, &copy, &operation);
             if (forever_permission_error(error) && !strcmp(operation, "rename") &&
                 exists && S_ISREG(output.st_mode))
-                error = forever_managed_overwrite(source, destination, &output, &operation);
+            {
+                start = forever_io_now();
+                error = forever_managed_overwrite(source, destination, &output, &copy, &operation);
+                forever_io_done(forever_io_times, FOREVER_IO_INPLACE, start, 0);
+            }
             if (error) return forever_managed_failure(report, operation, tab1, error);
+            start = forever_io_now();
             error = forever_managed_open(destination, &output, &fd, &exists, &operation);
             if (error) return forever_managed_failure(report, operation, tab1, error);
             if (fd < 0)
                 return forever_managed_failure(report, "copy-type", tab1, -EINVAL);
-            error = forever_managed_matches(fd, tab2, &output, &operation);
+            error = forever_managed_matches(fd, tab2, &output, &copy, &operation);
+            forever_io_done(forever_io_times, FOREVER_IO_VERIFY, start, output.st_size);
             if (close(fd) && error >= 0) { operation = "close-destination"; error = -errno; }
             if (error <= 0)
                 return forever_managed_failure(report, error < 0 ? operation : "verify-copy",
@@ -880,6 +965,7 @@ static inline int forever_sync_managed(const char *app_root, const char *list_pa
             ++report->repaired;
             changed = 1;
         }
+        if (forever_managed_progress && report->hashed != hashed) forever_managed_progress(report->checked, all);
         forever_managed_metadata(&output, metadata);
         written = snprintf(updated + used, sizeof(updated) - used, "%s\t%s\t%s\n", tab1, tab2, metadata);
         if (written < 0 || (size_t)written >= sizeof(updated) - used)
@@ -896,7 +982,9 @@ static inline int forever_sync_managed(const char *app_root, const char *list_pa
         memcpy(updated, header, header_size);
         report->state_publish_attempted = 1;
         report->state_publish_bytes = used;
+        start = forever_io_now();
         report->state_publish_result = forever_write_file(stamp, updated, used);
+        forever_io_done(forever_io_times, FOREVER_IO_PUBLISH, start, (ssize_t)used);
         if (report->state_publish_result)
             return forever_managed_failure(report, "publish-state", FOREVER_MANAGED_STAMP,
                                            report->state_publish_result);
@@ -919,7 +1007,7 @@ static inline int forever_wow_config_visit(const struct wow_channel *channel, vo
     if (errno != ENOENT) return -errno;
     if ((error = wow_join(source, sizeof(source), context->share, "Config.wtf")) ||
         (error = forever_mkdirs(wtf)) ||
-        (error = forever_copy_file(source, config, NULL))) return error;
+        (error = forever_copy_file(source, config))) return error;
     ++context->installed;
     return 0;
 }
