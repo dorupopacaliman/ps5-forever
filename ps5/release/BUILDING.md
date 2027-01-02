@@ -267,6 +267,12 @@ the qualifier binds its own source hash into each qualification key, so even
 a behavior-preserving qualifier edit would change the required receipts.
 No qualification receipt or file-identity check is reused or skipped.
 
+The packaged Windows files carry no debug data: the loader reads every section of
+an image into the title's memory. To turn a crash address into a function name,
+use the same build's unstripped files in
+`ps5/build/title-psmkit-wine-b1-quarantine/wine-install`; the next build replaces
+them.
+
 The package writer compresses independent members with up to 24 threads
 (`package.py --jobs 1` selects one). It preserves the serial writer's local
 headers, compression settings, member order and central-directory metadata;

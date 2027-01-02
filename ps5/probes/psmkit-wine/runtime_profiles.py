@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 from pathlib import Path, PurePosixPath
+import struct
 
 # Payload ENV's WINEDLLOVERRIDES in ps5/deploy-wine.py (independent of title overrides).
 PAYLOAD_DLL_OVERRIDES = ('winemenubuilder.exe=d;mscoree=d;mshtml=d;winedbg.exe=d;'
@@ -111,6 +112,28 @@ def installed_paths(loader):
     root = path.parents[3]
     return {'dll_dir': str(root / 'lib/wine'), 'bin_dir': str(root / 'bin'),
             'data_dir': str(root / 'share/wine'), 'wineloader': str(path)}
+
+
+def windows_image(data):
+    """What removing debug data must keep of a PE file: everything but the debug
+    sections, the symbol table and the two sizes that count them."""
+    header = struct.unpack_from('<I', data, 60)[0]
+    machine, count, symbols, symbol_count, size, flags = struct.unpack_from('<HH4xIIHH', data, header + 4)
+    names = data[symbols + 18 * symbol_count:] if symbols else b''
+    optional = bytearray(data[header + 24:header + 24 + size])
+    optional[8:12] = optional[56:60] = bytes(4)  # SizeOfInitializedData, SizeOfImage
+    sections = []
+    for offset in range(header + 24 + size, header + 24 + size + 40 * count, 40):
+        name = data[offset:offset + 8].rstrip(b'\0')
+        if name.startswith(b'/') and names:
+            start = int(name[1:])
+            name = names[start:names.index(b'\0', start)]
+        if name.startswith(b'.debug'):
+            continue
+        virtual, address, raw_size, raw = struct.unpack_from('<4I', data, offset + 8)
+        contents = data[raw:raw + min(raw_size, virtual or raw_size)] if raw else b''
+        sections.append((name, address, virtual, data[offset + 36:offset + 40], contents))
+    return data[:header + 4], machine, flags, bytes(optional), sections
 
 
 def builtin_prefix_files(tree):

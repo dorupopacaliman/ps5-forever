@@ -17,7 +17,7 @@ from runtime_imports import (
 )
 from runtime_profiles import (
     ADDON_WORKER_MAX_BYTES, ADDON_WORKER_RELATIVE, WRITEBROKER_MAX_BYTES,
-    WRITEBROKER_RELATIVE, profile, runtime_tree_manifest, builtin_prefix_files,
+    WRITEBROKER_RELATIVE, profile, runtime_tree_manifest, builtin_prefix_files, windows_image,
 )
 
 here = Path(__file__).resolve().parent
@@ -722,7 +722,15 @@ for key, relative, payload in (
 writebroker_identity = helper_identities['writebroker']
 addon_worker_identity = helper_identities['addon_worker']
 for arch in ('i386', 'x86_64'):
-    shutil.copytree(installed / f'lib/wine/{arch}-windows', tree / f'lib/wine/{arch}-windows')
+    windows = tree / f'lib/wine/{arch}-windows'
+    shutil.copytree(installed / f'lib/wine/{arch}-windows', windows)
+    # A title reads every section of an image into its own memory, debug data
+    # too. One process for all files: under Rosetta, many at once can hang.
+    run([llvm / 'llvm-strip', '--strip-all', *sorted(windows.iterdir())])
+    for path in windows.iterdir():
+        original = installed / f'lib/wine/{arch}-windows' / path.name
+        if windows_image(path.read_bytes()) != windows_image(original.read_bytes()):
+            raise SystemExit(f'removing debug data changed more than that: {path}')
 shutil.copytree(installed / 'share/wine', tree / 'share/wine')
 loader_path = tree / 'lib/wine/x86_64-unix/wine'
 loader_path.parent.mkdir(parents=True, exist_ok=True)
