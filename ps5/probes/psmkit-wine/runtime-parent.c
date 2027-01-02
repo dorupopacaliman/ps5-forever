@@ -4,6 +4,7 @@
 #include "runtime-relaunch.h"
 #include "../localproc/probe.h"
 #include "../../title/installer-continue.h"
+#include "../../addonforge/wow-autostart.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -30,7 +31,7 @@ void title_desktop_message(const char *);
 #if !PW_RUNTIME_HEADLESS && !PW_RUNTIME_GPU
 void forever_title_menu_wait_lifetime(void);
 void forever_title_addons_yield(void);
-static uint64_t addonforge_nonce;
+static uint64_t addonforge_nonce, autostart_nonce;
 void title_desktop_installer_process(uint32_t);
 void title_desktop_installer_agent(uint32_t);
 void title_desktop_installer_foreground(uint32_t, uint64_t, int);
@@ -1748,6 +1749,27 @@ static int is_battlenet_renderer(const struct wine_ps5_title_spawn *spawn)
         if (!strcmp(*arg, "--type=renderer")) return 1;
     return 0;
 }
+
+/* The second Battle.net.exe of an automatic start (forever-maintenance.c):
+ * it tells the running one to start WoW and ends. */
+static int is_autostart_client(const struct wine_ps5_title_spawn *spawn)
+{
+    static const char option[] = "--exec=launch ";
+    if (!spawn->argv || !spawn->argv[0] || !spawn->argv[1] || strcmp(spawn->argv[1], "Battle.net.exe") ||
+        !spawn->argv[2] || strncmp(spawn->argv[2], option, sizeof(option) - 1)) return 0;
+    for (int i = 0; i < WOW_AUTOSTARTS; i++)
+        if (!strcmp(spawn->argv[2] + sizeof(option) - 1, wow_autostarts[i].command)) return 1;
+    return 0;
+}
+
+/* Caller holds lock. */
+static int autostart_client_runs(void)
+{
+    for (unsigned i = 0; autostart_nonce && i < PW_CHILDREN; i++)
+        if (slots[i].occupied && slots[i].nonce == autostart_nonce)
+            return !slots[i].failed && !slots[i].kill_requested;
+    return 0;
+}
 #endif
 
 /* Caller holds lock. Only the reaper releases a live child's slot after EOF;
@@ -1755,7 +1777,7 @@ static int is_battlenet_renderer(const struct wine_ps5_title_spawn *spawn)
 static int reserve_spawn_slot(const struct wine_ps5_title_spawn *spawn, uint64_t nonce)
 {
     static unsigned waiting; /* renderers, for the helper's slot: it may not come back before them */
-    int chromium = is_chromium_subprocess(spawn), helper = 0, closed, index;
+    int chromium = is_chromium_subprocess(spawn), helper = 0, extra = 0, closed, index;
 #if !PW_RUNTIME_HEADLESS && !PW_RUNTIME_GPU
     helper = is_addonforge_core(spawn);
     if (!stopping && is_battlenet_renderer(spawn) && occupied_slots() >= PW_CHILDREN - 1)
@@ -1786,13 +1808,16 @@ static int reserve_spawn_slot(const struct wine_ps5_title_spawn *spawn, uint64_t
             break;
         }
     }
+    /* The automatic start's own client must not cost Battle.net a renderer: it
+     * crashed then (2027-01-02). One may have the last slot while it runs. */
+    extra = occupied_slots() == PW_CHILDREN - 1 && is_battlenet_renderer(spawn) && autostart_client_runs();
 #endif
     closed = stopping;
 #if PW_RUNTIME_GPU
     closed |= game_ended;
 #endif
     if (closed || (helper && waiting) ||
-        ((chromium || helper) && occupied_slots() >= PW_CHILDREN - 1))
+        ((chromium || helper) && occupied_slots() >= PW_CHILDREN - 1 && !extra))
     {
         char command[160];
         io_log("p1c supervisor refuse reason=reserve occupied=%u windows_pid=%u command=%s",
@@ -1811,6 +1836,10 @@ static int reserve_spawn_slot(const struct wine_ps5_title_spawn *spawn, uint64_t
     }
 #if !PW_RUNTIME_HEADLESS && !PW_RUNTIME_GPU
     if (index >= 0 && helper) addonforge_nonce = nonce;
+    if (index >= 0 && is_autostart_client(spawn)) autostart_nonce = nonce;
+    if (index >= 0 && extra)
+        io_log("p1c supervisor last slot=%d for a renderer windows_pid=%u beside the automatic start",
+               index, spawn->windows_pid);
 #endif
     return index;
 }

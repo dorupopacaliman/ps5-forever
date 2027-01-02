@@ -11,13 +11,14 @@
 #include <unistd.h>
 #include "protocol.h"
 #include "../../title/forever-menu.h"
+#include "../../addonforge/wow-autostart.h"
 
 #define PW_RUNTIME_HEADLESS 0
 #define PW_RUNTIME_GPU 0
 struct wine_ps5_title_spawn { char *const *argv; unsigned windows_pid; };
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static struct pw_slot slots[PW_CHILDREN];
-static uint64_t generation = 7, addonforge_nonce;
+static uint64_t generation = 7, addonforge_nonce, autostart_nonce;
 static int stopping, stop_calls, kill_calls, reap_after_kill, stop_during_wait;
 static int64_t clock_ms, graceful_eof, forced_eof;
 static int addon_open;
@@ -97,6 +98,7 @@ static void fixture(unsigned occupied, int helper)
     for (unsigned i = 0; i < occupied; i++)
         assert(pw_slot_reserve(slots, generation, i + 10, i + 100) == (int)i);
     addonforge_nonce = helper ? slots[5].nonce : 0;
+    autostart_nonce = 0;
     stopping = stop_calls = kill_calls = reap_after_kill = stop_during_wait = 0;
     clock_ms = graceful_eof = forced_eof = 0;
     pending_addon_list = 0;
@@ -111,6 +113,66 @@ static int admit(char *const argv[])
     int index = reserve_spawn_slot(&spawn, 1000);
     pthread_mutex_unlock(&lock);
     return index;
+}
+
+/* Battle.net opens a page while the second Battle.net.exe of an automatic
+ * start is there for a moment. */
+static void automatic_start(void)
+{
+    char *client[] = {"wine", "Battle.net.exe", "--exec=launch WoWF", "--in-process-gpu", NULL};
+    char *client_retail[] = {"wine", "Battle.net.exe", "--exec=launch WoW", NULL};
+    char *client_classic[] = {"wine", "Battle.net.exe", "--exec=launch WoWC", NULL};
+    char *page[] = {"wine", "Battle.net.exe", "--exec=launch_uid wowf", NULL};
+    char *other_game[] = {"wine", "Battle.net.exe", "--exec=launch WoWFX", NULL};
+    char *other_program[] = {"wine", "Other.exe", "--exec=launch WoWF", NULL};
+    char *no_argument[] = {"wine", "Battle.net.exe", NULL};
+    char *renderer[] = {"wine", "C:\\Program Files (x86)\\Battle.net\\Battle.net.exe", "--type=renderer", NULL};
+    char *utility[] = {"wine", "Battle.net.exe", "--type=utility", NULL};
+    char *core[] = {"wine", "C:\\Forever\\Addons\\addonforge-core.exe", "serve", NULL};
+    char *updater[] = {"wine", "Battle.net.exe", "--updatepid=42", NULL};
+    char *const *clients[] = {client, client_retail, client_classic};
+    char *const *others[] = {page, other_game, other_program, no_argument};
+
+    for (unsigned i = 0; i < 3; i++)
+    {
+        fixture(5, 0);
+        assert(admit(clients[i]) == 5 && autostart_nonce == 1000);
+        assert(admit(utility) == -1 && errno == EAGAIN);
+        assert(admit(core) == -1 && errno == EAGAIN);
+        assert(admit(renderer) == 6 && occupied_slots() == 7 && !clock_ms);
+        assert(admit(renderer) == -1 && errno == EAGAIN && !clock_ms);
+    }
+    for (unsigned i = 0; i < 4; i++)
+    {
+        fixture(5, 0);
+        assert(admit(others[i]) == 5 && !autostart_nonce);
+        assert(admit(renderer) == -1 && errno == EAGAIN);
+    }
+    /* The renderer comes first. */
+    fixture(5, 0);
+    assert(admit(renderer) == 5 && admit(client) == 6);
+    assert(admit(renderer) == -1 && errno == EAGAIN);
+    /* The updater still finds the last slot. */
+    fixture(5, 0);
+    assert(admit(client) == 5 && admit(updater) == 6);
+    /* It has ended: its slot is free, or is another process's. */
+    fixture(5, 0);
+    assert(admit(client) == 5 && !pw_slot_release(&slots[5], generation, 1000));
+    assert(pw_slot_reserve(slots, generation, 3000, 300) == 5);
+    assert(admit(renderer) == -1 && errno == EAGAIN);
+    /* It did not start, is being ended, or everything closes. */
+    for (unsigned i = 0; i < 3; i++)
+    {
+        fixture(5, 0);
+        assert(admit(client) == 5);
+        if (i == 0) slots[5].failed = 1;
+        if (i == 1) slots[5].kill_requested = 1;
+        if (i == 2) stopping = 1;
+        assert(admit(renderer) == -1 && errno == EAGAIN);
+    }
+    /* No slot for it: nothing to remember. */
+    fixture(7, 0);
+    assert(admit(client) == -1 && !autostart_nonce);
 }
 
 static void pause_notice_consumer(void)
@@ -217,6 +279,8 @@ int main(void)
     fixture(6, 1);
     stop_during_wait = 1;
     assert(admit(renderer) == -1 && errno == EAGAIN && !kill_calls);
+
+    automatic_start();
 
     /* Windows PIDs of the fixture are 100..105; only the last child is up. */
     fixture(6, 1);

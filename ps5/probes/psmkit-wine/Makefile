@@ -245,7 +245,7 @@ test-supervisor-admission: $(HOST_OUT)/test-supervisor-admission
 	$(HOST_OUT)/test-supervisor-admission
 
 $(HOST_OUT)/test-supervisor-admission: test-supervisor-admission.c build-supervisor-admission-test.py \
-		build-desktop-surface-test.py runtime-parent.c native-entry.c protocol.c protocol.h \
+		build-desktop-surface-test.py runtime-parent.c native-entry.c protocol.c protocol.h ../../addonforge/wow-autostart.h \
 		../../title/main.c ../../title/forever-menu.c ../../title/forever-menu.h \
 		$(IO) ../localproc/psmkit-io.h
 	python3 build-supervisor-admission-test.py --output "$@" --cc "$(HOST_CC)"
