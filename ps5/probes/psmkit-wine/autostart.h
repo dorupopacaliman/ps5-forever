@@ -1,6 +1,7 @@
-/* Starting WoW Forever by itself: what Battle.net's own log says. WoW can be
- * started once the user is signed in and Battle.net has checked the installed
- * game and found it up to date. Plain C, so the host tests cover it. */
+/* Starting WoW by itself: what Battle.net's own log says. WoW can be started
+ * once the user is signed in, Battle.net has checked the installed game and found
+ * it up to date, and has the page of that very version open. Plain C, so the
+ * host tests cover it. */
 #ifndef FOREVER_AUTOSTART_H
 #define FOREVER_AUTOSTART_H
 
@@ -12,13 +13,53 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include "wow-channels.h"
+#include "../../addonforge/wow-autostart.h"
+
+/* The installed versions that can be started, as bits of 1 << setting, and where
+ * they are. Whatever is unclear about a folder leaves its version out. */
+struct autostart_installed
+{
+    unsigned versions, twice;
+    struct wow_channel channel[WOW_AUTOSTARTS];
+};
+
+static inline int autostart_installed_visit(const struct wow_channel *channel, void *opaque)
+{
+    struct autostart_installed *installed = opaque;
+    for (int i = 0; i < WOW_AUTOSTARTS; i++)
+    {
+        const struct wow_autostart *game = &wow_autostarts[i];
+        if (strcasecmp(channel->folder, game->folder)) continue;
+        if (installed->versions & 2u << i) installed->twice |= 2u << i;
+        if (channel->executable[0] && channel->unix_loader[0] &&
+            (!strcmp(channel->product, game->product) || !strcmp(channel->product, game->uid)))
+        {
+            installed->versions |= 2u << i;
+            installed->channel[i] = *channel;
+        }
+        else installed->twice |= 2u << i;
+    }
+    return 0;
+}
+
+static inline int autostart_installed_read(const char *prefix, struct autostart_installed *installed)
+{
+    int error;
+    installed->versions = installed->twice = 0;
+    error = wow_channels_scan(prefix, autostart_installed_visit, installed);
+    installed->versions = error ? 0 : installed->versions & ~installed->twice;
+    return error;
+}
 
 struct autostart_log
 {
+    const struct wow_autostart *game;
     char name[64];  /* the log followed, or at first the newest one of earlier starts */
     char line[256]; /* the beginning of the line being read */
     size_t length;
     int signed_in, checked, up_to_date, launched;
+    int active, left; /* its page is open; it was, and the user has opened another */
     int file, client; /* for autostart_log_poll: -1 at first, and which Battle.net since then */
 };
 
@@ -53,18 +94,41 @@ static inline void autostart_log_follow(struct autostart_log *log, const char *n
 {
     snprintf(log->name, sizeof(log->name), "%s", name);
     log->length = 0;
-    log->signed_in = log->checked = log->up_to_date = log->launched = 0;
+    log->signed_in = log->checked = log->up_to_date = log->launched = log->active = log->left = 0;
+}
+
+/* A whole name: "wow" is also the beginning of most others. What was cut off a
+ * long line is not the end of a name. */
+static inline int autostart_log_name(const struct autostart_log *log, const char *at, const char *name, char end)
+{
+    size_t length = strlen(name);
+    if (strncmp(at, name, length)) return 0;
+    at += length;
+    if (end) return *at == end;
+    return *at ? *at == ' ' || *at == '\r' : log->length < sizeof(log->line) - 1;
 }
 
 static inline void autostart_log_line(struct autostart_log *log)
 {
-    static const char state[] = "InstallState (wowf): currentOperation=";
-    static const char checked[] = "Game finished versioning wowf";
-    const char *at = strstr(log->line, state);
-    if (at)
-        log->up_to_date = !strncmp(at + sizeof(state) - 1, "UpToDate ", 9) && strstr(at, " installed=1 ");
+    static const char state[] = "InstallState (", operation[] = "): currentOperation=";
+    static const char checked[] = "Game finished versioning ", active[] = "Active product set to: ";
+    const char *at, *uid = log->game->uid;
+    if ((at = strstr(log->line, state)))
+    {
+        at += sizeof(state) - 1;
+        if (!autostart_log_name(log, at, uid, ')')) return;
+        at += strlen(uid);
+        if (strncmp(at, operation, sizeof(operation) - 1)) return;
+        log->up_to_date = !strncmp(at + sizeof(operation) - 1, "UpToDate ", 9) && strstr(at, " installed=1 ");
+    }
     else if ((at = strstr(log->line, checked)))
-        log->checked |= (unsigned char)at[sizeof(checked) - 1] <= ' '; /* the end of the line */
+        log->checked |= autostart_log_name(log, at + sizeof(checked) - 1, uid, 0);
+    else if ((at = strstr(log->line, active)))
+    {
+        int now = autostart_log_name(log, at + sizeof(active) - 1, log->game->active, 0);
+        log->left |= log->active && !now;
+        log->active = now;
+    }
     else if (strstr(log->line, "Logged into Battle.net successfully")) log->signed_in = 1;
     else if (strstr(log->line, "LaunchBinary: uid=")) log->launched = 1; /* Play was pressed */
 }
@@ -76,15 +140,15 @@ static inline void autostart_log_read(struct autostart_log *log, const char *dat
         if (data[i] == '\n')
         {
             log->line[log->length] = 0;
-            log->length = 0;
             autostart_log_line(log);
+            log->length = 0;
         }
         else if (data[i] && log->length < sizeof(log->line) - 1) log->line[log->length++] = data[i];
 }
 
 static inline int autostart_log_ready(const struct autostart_log *log)
 {
-    return log->signed_in && log->checked && log->up_to_date && !log->launched;
+    return log->signed_in && log->checked && log->up_to_date && log->active && !log->left && !log->launched;
 }
 
 /* Reads on. Which Battle.net WoW can be started in, counted from 1, or 0. That

@@ -49,7 +49,7 @@ all: runtime-b1-dual
 runtime-b1: $(HOST_OUT)/test-staged-runtime build-runtime.py runtime_profiles.py \
 		runtime_imports.py runtime-import-policy-b1.json native-entry.c runtime-parent.c \
 		runtime-parent.h runtime-relaunch.h wow-channels.h writebroker-autostart.h writebroker-menu.h \
-		forever-menu-settings.h forever-setup.h $(PREFIX_INIT_HEADER) sha256.h addon-worker-elf.h runtime-vulkan.c runtime-profile.h runtime-input.c \
+		forever-menu-settings.h autostart.h ../../addonforge/wow-autostart.h forever-setup.h $(PREFIX_INIT_HEADER) sha256.h addon-worker-elf.h runtime-vulkan.c runtime-profile.h runtime-input.c \
 		pad-report.h protocol.c protocol.h title-log.c title-log.h $(TITLE_DESKTOP) $(TITLE_VOICE) \
 		../../title/installer-continue.h ../../title/text-focus.h \
 		../../title/forever-menu.h ../../title/addonforge-client.h \
@@ -125,7 +125,7 @@ test: $(HOST_OUT)/test-protocol $(HOST_OUT)/test-supervisor-admission $(HOST_OUT
 		$(HOST_OUT)/test-title-mic $(HOST_OUT)/test-fd-parking \
 		$(HOST_OUT)/test-writebroker-autostart $(HOST_OUT)/test-writebroker-space $(HOST_OUT)/test-title-log \
 		$(HOST_OUT)/test-forever-setup $(HOST_OUT)/test-forever-menu $(HOST_OUT)/test-forever-exit \
-		$(HOST_OUT)/test-addonforge-client $(HOST_OUT)/test-addonforge-session $(HOST_OUT)/test-addonforge-security $(HOST_OUT)/test-autostart $(HOST_OUT)/test-addon-trash-native \
+		$(HOST_OUT)/test-addonforge-client $(HOST_OUT)/test-addonforge-session $(HOST_OUT)/test-addonforge-security $(HOST_OUT)/test-autostart $(HOST_OUT)/test-autostart-launch $(HOST_OUT)/test-addon-trash-native \
 		$(HOST_OUT)/test-addon-native-worker $(HOST_OUT)/test-addon-update $(HOST_OUT)/test-update-run $(HOST_OUT)/addon-worker-host $(HOST_OUT)/test-addon-worker-elf \
 		$(HOST_OUT)/test-addon-worker-request $(HOST_OUT)/test-registry-save \
 		$(HOST_OUT)/test-forever-menu-diag $(HOST_OUT)/test-update-offer \
@@ -176,6 +176,7 @@ test: $(HOST_OUT)/test-protocol $(HOST_OUT)/test-supervisor-admission $(HOST_OUT
 	$(HOST_OUT)/test-addonforge-session
 	$(HOST_OUT)/test-addonforge-security
 	$(HOST_OUT)/test-autostart
+	$(HOST_OUT)/test-autostart-launch
 	$(HOST_OUT)/test-addon-trash-native
 	$(HOST_OUT)/test-addon-native-worker
 	$(HOST_OUT)/test-addon-update
@@ -333,11 +334,11 @@ $(HOST_OUT)/test-forever-setup: test-forever-setup.c forever-setup.h $(PREFIX_IN
 		-DFOREVER_WOW_PRESET='"$(abspath ../../release/defaults/Config.wtf)"' $< -o $@
 
 $(HOST_OUT)/test-forever-exit: test-forever-exit.c build-forever-exit-test.py \
-		build-desktop-surface-test.py native-entry.c ../../title/forever-menu.h
+		build-desktop-surface-test.py native-entry.c ../../title/forever-menu.h ../../addonforge/wow-autostart.h
 	python3 build-forever-exit-test.py --output "$@" --cc "$(HOST_CC)"
 
 $(HOST_OUT)/test-forever-menu: test-forever-menu.c forever-menu-settings.h forever-download.h forever-update.h ../../title/voice-model.h writebroker-menu.h \
-		forever-setup.h $(PREFIX_INIT_HEADER) wow-channels.h sha256.h ../../addon-worker/protocol.h ../../title/forever-menu.c ../../title/forever-menu.h
+		forever-setup.h $(PREFIX_INIT_HEADER) wow-channels.h sha256.h ../../addon-worker/protocol.h ../../title/forever-menu.c ../../title/forever-menu.h ../../addonforge/wow-autostart.h
 	mkdir -p $(HOST_OUT)
 	$(HOST_CC) -std=gnu11 -O2 -g -Wall -Wextra -Werror $(PREFIX_INIT_INCLUDES) \
 		-DFOREVER_VERSION='"12.34.56"' test-forever-menu.c \
@@ -391,12 +392,17 @@ $(HOST_OUT)/test-forever-menu-diag: test-forever-menu-diag.c ../../title/menu-di
 	$(HOST_CC) -std=gnu11 -O2 -g -Wall -Wextra -Werror $< -o $@
 
 
-$(HOST_OUT)/test-autostart: test-autostart.c autostart.h
+$(HOST_OUT)/test-autostart-launch: test-autostart-launch.c build-autostart-launch-test.py \
+		build-desktop-surface-test.py native-entry.c runtime-relaunch.h wow-channels.h \
+		forever-setup.h $(PREFIX_INIT_HEADER) ../../addonforge/wow-autostart.h
+	python3 build-autostart-launch-test.py --output "$@" --cc '$(HOST_CC) $(PREFIX_INIT_INCLUDES)'
+
+$(HOST_OUT)/test-autostart: test-autostart.c autostart.h wow-channels.h ../../addonforge/wow-autostart.h
 	mkdir -p $(HOST_OUT)
 	$(HOST_CC) -std=gnu11 -O2 -g -Wall -Wextra -Werror $< -o $@
 
 $(HOST_OUT)/test-addonforge-security: test-addonforge-security.c \
-		../../addonforge/addonforge-control.h ../../title/addonforge-security.h
+		../../addonforge/addonforge-control.h ../../addonforge/wow-autostart.h ../../title/addonforge-security.h
 	mkdir -p $(HOST_OUT)
 	$(HOST_CC) -std=gnu11 -O2 -g -Wall -Wextra -Werror $< -o $@
 

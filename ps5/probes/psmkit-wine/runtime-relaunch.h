@@ -280,6 +280,36 @@ static inline int pw_game_read_record(const char *path, struct pw_game_wire *wir
     return 0;
 }
 
+/* The game that this wire starts is this installation's, and nothing else. */
+static inline int pw_game_is_install(const struct pw_game_wire *wire, const struct wow_channel *channel)
+{
+    struct wow_channel parsed;
+    return !wow_channel_parse(wire->argv[7], &parsed) && !strcasecmp(parsed.folder, channel->folder) &&
+           !strcasecmp(parsed.executable, channel->executable) &&
+           pw_game_same_windows_path(parsed.windows_cwd, channel->windows_cwd) &&
+           pw_game_same_windows_path(parsed.windows_cwd, wire->argv[5]) &&
+           pw_game_same_unix_cwd(wire->argv[3], channel->unix_cwd);
+}
+
+/* Also every -uid of Play's, which names the version. Without one it is unclear. */
+static inline int pw_game_is_version(const struct pw_game_wire *wire, const struct wow_channel *channel,
+                                     const char *uid)
+{
+    int named = 0;
+    if (wire->argc < 8 || !pw_game_is_install(wire, channel)) return 0;
+    for (unsigned i = 8; i < wire->argc; ++i)
+    {
+        const char *at = wire->argv[i];
+        if (*at != '-' && *at != '/') continue;
+        while (*at == '-' || *at == '/') ++at;
+        if (strncasecmp(at, "uid", 3) || (at[3] && at[3] != '=' && at[3] != ':')) continue;
+        at = at[3] ? at + 4 : i + 1 < wire->argc ? wire->argv[++i] : "";
+        if (strcasecmp(at, uid)) return 0;
+        named = 1;
+    }
+    return named;
+}
+
 /* Missing records retain first-start behavior. A malformed or foreign record
  * is refused rather than silently dropping the recorded game configuration.
  * The caller still applies normal wire/prefix/loader admission before launch. */
@@ -287,7 +317,6 @@ static inline int pw_game_direct_launch(struct pw_game_wire *wire, const char *s
                                         const struct wow_channel *channel, int *recorded)
 {
     char path[WOW_PATH_BYTES], image[WOW_PATH_BYTES], *saved[PW_GAME_ARGC_MAX + 1];
-    struct wow_channel parsed;
     unsigned count;
     int error;
     if (recorded) *recorded = 0;
@@ -305,11 +334,7 @@ static inline int pw_game_direct_launch(struct pw_game_wire *wire, const char *s
     if (wire->argc < 8 || strcmp(wire->argv[0], "game.bin") ||
         strcmp(wire->argv[1], "--ps5-game-v1") || strcmp(wire->argv[2], "--unix-cwd") ||
         strcmp(wire->argv[4], "--windows-cwd") || strcmp(wire->argv[6], "--") ||
-        wow_channel_parse(wire->argv[7], &parsed) || strcasecmp(parsed.folder, channel->folder) ||
-        strcasecmp(parsed.executable, channel->executable) ||
-        !pw_game_same_windows_path(parsed.windows_cwd, channel->windows_cwd) ||
-        !pw_game_same_windows_path(parsed.windows_cwd, wire->argv[5]) ||
-        !pw_game_same_unix_cwd(wire->argv[3], channel->unix_cwd)) return EINVAL;
+        !pw_game_is_install(wire, channel)) return EINVAL;
     if ((error = pw_game_record_arguments((char **)wire->argv + 7, saved, &count))) return error;
     if (count != wire->argc - 7) return EINVAL;
     for (unsigned i = 0; i < count; ++i)

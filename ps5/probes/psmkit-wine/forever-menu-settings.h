@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include "forever-setup.h"
 #include "../../title/forever-menu.h"
+#include "../../addonforge/wow-autostart.h"
 
 #include "writebroker-menu.h"
 #define FOREVER_MENU_FILE_BYTES 16384
@@ -137,6 +138,24 @@ static inline int forever_menu_read_voice_language(const char *path, int *englis
     if (found && end - begin == 2 && !memcmp(text + begin, "en", 2)) *english = 1;
     else if (found && !(end - begin == 4 && !memcmp(text + begin, "auto", 4))) return -EINVAL;
     return 0;
+}
+
+/* wow=<Battle.net's name of a version> or off; absent is Off, and so is the `on`
+ * of test builds. Any other value is Off too and returns -EINVAL. */
+static inline int forever_menu_read_autostart(const char *path, int *version)
+{
+    char text[FOREVER_MENU_FILE_BYTES];
+    size_t begin = 0, end = 0;
+    ssize_t size = forever_read_file(path, text, sizeof(text));
+    int found;
+    *version = 0;
+    if (size == -ENOENT) return 0;
+    if (size < 0) return (int)size;
+    found = forever_menu_switch_span(text, (size_t)size, "wow", &begin, &end);
+    if (found < 0) return found;
+    if (!found || (*version = wow_autostart_find(text + begin, end - begin))) return 0;
+    return (end - begin == 3 && !memcmp(text + begin, "off", 3)) ||
+           (end - begin == 2 && !memcmp(text + begin, "on", 2)) ? 0 : -EINVAL;
 }
 
 /* Replace or append one key=value token, preserving every other byte. */

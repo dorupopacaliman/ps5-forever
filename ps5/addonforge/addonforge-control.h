@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <stdint.h>
+#include "wow-autostart.h"
 
 #define ADDONFORGE_CONTROL_SECRET_HEX 64
 #define ADDONFORGE_CORE_TOKEN_MAX 128
@@ -15,12 +16,13 @@ enum addonforge_control_action
 {
     ADDONFORGE_CONTROL_START,
     ADDONFORGE_CONTROL_STOP,
-    ADDONFORGE_CONTROL_PLAY, /* start WoW Forever */
+    ADDONFORGE_CONTROL_PLAY, /* start one of wow_autostarts */
 };
 
 struct addonforge_control_request
 {
     enum addonforge_control_action action;
+    const struct wow_autostart *game;
     char core_token[ADDONFORGE_CORE_TOKEN_MAX + 1];
     char worker_token[ADDONFORGE_WORKER_TOKEN_HEX + 1];
 };
@@ -82,10 +84,19 @@ static inline int addonforge_control_parse(
     action = space + 1;
     if ((space = strchr(action, ' '))) { *space = 0; argument = space + 1; }
     if (!addonforge_secret_equal(secret, expected_secret)) return -EACCES;
-    if ((!strcmp(action, "STOP") || !strcmp(action, "PLAY")) && !argument)
+    if (!strcmp(action, "STOP") && !argument)
     {
         memset(request, 0, sizeof(*request));
-        request->action = *action == 'S' ? ADDONFORGE_CONTROL_STOP : ADDONFORGE_CONTROL_PLAY;
+        request->action = ADDONFORGE_CONTROL_STOP;
+        return 0;
+    }
+    if (!strcmp(action, "PLAY") && argument)
+    {
+        int version = wow_autostart_find(argument, strlen(argument));
+        if (!version) return -EINVAL;
+        memset(request, 0, sizeof(*request));
+        request->action = ADDONFORGE_CONTROL_PLAY;
+        request->game = &wow_autostarts[version - 1];
         return 0;
     }
     if (!strcmp(action, "START") && argument &&

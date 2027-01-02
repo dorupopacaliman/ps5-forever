@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../../title/forever-menu.h"
+#include "../../addonforge/wow-autostart.h"
 
 #define FOREVER_DRIVE_C "/test/drive_c"
 #define FOREVER_AUTOSTART_FILE FOREVER_DRIVE_C "/wineps5-autostart.txt"
@@ -44,7 +45,8 @@ static int test_pthread_join(pthread_t thread, void **result)
     joins++;
     return 0;
 }
-static int autostart_cancels, autostart_writes, autostart_value;
+static int autostart_cancels, autostart_writes;
+static const char *autostart_value;
 static void forever_title_autostart_cancel(const char *why)
 {
     assert(!strcmp(why, "menu"));
@@ -52,13 +54,6 @@ static void forever_title_autostart_cancel(const char *why)
 }
 static int forever_menu_rewrite_switch(const char *path, const char *key, int enabled)
 {
-    if (!strcmp(path, FOREVER_AUTOSTART_FILE))
-    {
-        assert(!strcmp(key, "wow"));
-        autostart_writes++;
-        autostart_value = enabled;
-        return 0;
-    }
     assert(!strcmp(path, FOREVER_DRIVE_C "/wineps5-voice.txt"));
     assert(!strcmp(key, "voice") && !enabled);
     setting_writes++;
@@ -68,6 +63,13 @@ static int language_writes;
 static const char *language_value;
 static int forever_menu_rewrite_value(const char *path, const char *key, const char *value)
 {
+    if (!strcmp(path, FOREVER_AUTOSTART_FILE))
+    {
+        assert(!strcmp(key, "wow"));
+        autostart_writes++;
+        autostart_value = value;
+        return 0;
+    }
     assert(!strcmp(path, FOREVER_DRIVE_C "/wineps5-voice.txt") && !strcmp(key, "voice_language"));
     language_writes++;
     language_value = value;
@@ -279,9 +281,12 @@ int main(void)
     /* The automatic start counts from the next session, whatever is chosen in this one. */
     fixture();
     assert(!forever_title_menu_action(FOREVER_MENU_COMMAND_SET_AUTOSTART, 1));
-    assert(autostart_writes == 1 && autostart_value == 1 && autostart_cancels == 1);
+    assert(autostart_writes == 1 && !strcmp(autostart_value, "wowf") && autostart_cancels == 1);
     assert(!forever_title_menu_action(FOREVER_MENU_COMMAND_SET_AUTOSTART, 0));
-    assert(autostart_writes == 2 && !autostart_value && autostart_cancels == 2);
+    assert(autostart_writes == 2 && !strcmp(autostart_value, "off") && autostart_cancels == 2);
+    assert(!forever_title_menu_action(FOREVER_MENU_COMMAND_SET_AUTOSTART, 5) &&
+           !strcmp(autostart_value, "wow_classic_anniversary"));
+    assert(forever_title_menu_action(FOREVER_MENU_COMMAND_SET_AUTOSTART, 6) == -EINVAL && autostart_writes == 3);
     assert(!creates && !setting_writes && forever_menu_operation == FOREVER_MENU_IDLE);
     test_racing_admission();
     puts("forever exit: graceful/forced child shutdown, lifetime/voice exclusion and admission races PASS");

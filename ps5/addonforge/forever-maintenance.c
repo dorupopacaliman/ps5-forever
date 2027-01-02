@@ -153,14 +153,21 @@ static DWORD start_core(const char *token, const char *worker_token)
     return ERROR_SUCCESS;
 }
 
+/* What the launcher may ask to start later; NULL when nothing. */
+static const struct wow_autostart *autostart;
+
 /* Battle.net ignores this command while it starts; it acts on it when a second
  * Battle.net.exe hands it to the running, signed-in one. The case matters. */
-static DWORD play_wow_forever(void)
+static DWORD play(const struct wow_autostart *game)
 {
     static const char battlenet[] = "C:\\Program Files (x86)\\Battle.net\\Battle.net.exe";
     STARTUPINFOA startup = {.cb = sizeof(startup)};
     PROCESS_INFORMATION process;
-    char command[] = "Battle.net.exe \"--exec=launch WoWF\"";
+    char command[64];
+    /* Only the version whose page was opened: the command alone does not say
+     * which Classic it is for. */
+    if (!game || game != autostart) return ERROR_INVALID_PARAMETER;
+    snprintf(command, sizeof(command), "Battle.net.exe \"--exec=launch %s\"", game->command);
     if (!CreateProcessA(battlenet, command, NULL, NULL, FALSE, 0, NULL,
                         "C:\\Program Files (x86)\\Battle.net", &startup, &process))
         return GetLastError();
@@ -205,7 +212,7 @@ static void serve(SOCKET client)
     if (request.action == ADDONFORGE_CONTROL_STOP)
         error = (int)stop_core();
     else if (request.action == ADDONFORGE_CONTROL_PLAY)
-        error = (int)play_wow_forever();
+        error = (int)play(request.game);
     else
         error = (int)start_core(request.core_token, request.worker_token);
     if (!error) answer(client, "OK\n");
@@ -224,9 +231,14 @@ static HANDLE start_battlenet(void)
     /* launch_uid selects a product page without starting the game; wowf is
      * WoW Forever (the retired wow_classic_beta made Battle.net fall back to
      * another game's page) */
-    char command[] =
-        "explorer.exe /desktop \"C:\\Program Files (x86)\\Battle.net\\Battle.net Launcher.exe\" "
-        "\"--exec=launch_uid wowf\"";
+    char command[192], uid[64];
+    DWORD length = GetEnvironmentVariableA("FOREVER_AUTOSTART_UID", uid, sizeof(uid));
+    int version = length < sizeof(uid) ? wow_autostart_find(uid, length) : 0;
+    SetEnvironmentVariableA("FOREVER_AUTOSTART_UID", NULL);
+    autostart = version ? &wow_autostarts[version - 1] : NULL;
+    snprintf(command, sizeof(command),
+             "explorer.exe /desktop \"C:\\Program Files (x86)\\Battle.net\\Battle.net Launcher.exe\" "
+             "\"--exec=launch_uid %s\"", autostart ? autostart->uid : "wowf");
     memset(&process, 0, sizeof(process));
     if (!CreateProcessA(explorer, command, NULL, NULL, FALSE, 0, NULL,
                         "C:\\Program Files (x86)\\Battle.net", &startup, &process))

@@ -46,6 +46,7 @@ static int user = -1;
 static pthread_mutex_t message_mutex = PTHREAD_MUTEX_INITIALIZER;
 static char pending_message[640];
 static int message_pending;
+static char pending_notice[64];
 static int message_starting; /* the message goes away with the first real window */
 static uint64_t message_starting_since;
 #define MESSAGE_STARTING_MAX_US 60000000 /* the program may never open a window */
@@ -73,7 +74,8 @@ static struct forever_installer_continue installer_continue;
 int forever_title_menu_load(struct forever_menu_values *);
 int forever_title_autostart_ready(void);
 void forever_title_autostart_cancel(const char *why);
-int forever_title_autostart_launch(void);
+int forever_title_autostart_launch(int client);
+const char *forever_title_autostart_name(void);
 int forever_title_addons_action(enum forever_menu_command, unsigned,
                                 enum forever_addon_tab, const char *);
 unsigned forever_title_addons_epoch(void);
@@ -103,6 +105,14 @@ void title_desktop_message(const char *text)
     snprintf(pending_message, sizeof(pending_message), "%s", text ? text : "");
     message_pending = 1;
     message_starting = 0;
+    pthread_mutex_unlock(&message_mutex);
+}
+
+/* A line at the edge that goes away by itself. */
+void title_desktop_notice(const char *text)
+{
+    pthread_mutex_lock(&message_mutex);
+    snprintf(pending_notice, sizeof(pending_notice), "%s", text);
     pthread_mutex_unlock(&message_mutex);
 }
 
@@ -1171,7 +1181,7 @@ static void close_menu(void)
 
 static void open_menu(void)
 {
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, 0, ""};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, 0, "", 0};
     int error;
     autostart_stop();
     compositor_hint_stop();
@@ -1529,7 +1539,7 @@ static int desktop_open(void)
     fprintf(stderr, "input user=%d status=%#x %s\n", user, result, input_describe());
     pointer_init(DISPLAY_WIDTH, DISPLAY_HEIGHT);
 #ifdef PS5_TITLE_EMBEDDED
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, 0, ""};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, 0, "", 0};
     forever_title_menu_load(&values);
     pointer_set_invert_scroll(values.invert_scroll);
     forever_menu_init(&menu);
@@ -1600,10 +1610,11 @@ static void autostart_frame(uint64_t now)
     if (now >= autostart_at)
     {
         autostart_stop();
-        if (!forever_title_autostart_launch()) compositor_hint_start("Starting WoW Forever...", now);
+        snprintf(text, sizeof(text), "Starting %s...", forever_title_autostart_name());
+        if (!forever_title_autostart_launch(client)) compositor_hint_start(text, now);
         return;
     }
-    snprintf(text, sizeof(text), "WoW Forever starts in %u    L1  Cancel",
+    snprintf(text, sizeof(text), "%s starts in %u    L1  Cancel", forever_title_autostart_name(),
              (unsigned)((autostart_at - now + 999999) / 1000000));
     compositor_hint_start(text, now);
 }
@@ -1658,6 +1669,11 @@ static void desktop_frame(void)
     uint64_t now = now_us();
 
     pthread_mutex_lock(&message_mutex);
+    if (pending_notice[0])
+    {
+        compositor_hint_start(pending_notice, now);
+        pending_notice[0] = 0;
+    }
     if (message_pending)
     {
         compositor_message(pending_message);

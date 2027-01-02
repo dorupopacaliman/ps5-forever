@@ -227,8 +227,9 @@ struct forever_menu_values
     int voice;
     int voice_english; /* 0: Auto (detect per hold), 1: English */
     int touchpad_mouse; /* 1: the touchpad moves and clicks the mouse in WoW */
-    int autostart; /* 1: WoW Forever starts by itself after the sign-in */
+    int autostart; /* the WoW that starts by itself after the sign-in: wow_autostarts from 1, or 0 */
     char latest[FOREVER_VERSION_BYTES]; /* the newest release on GitHub, as last seen */
+    unsigned autostart_installed; /* 1 << each of them that is installed */
 };
 
 struct forever_menu_result

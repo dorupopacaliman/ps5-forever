@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "forever-menu.h"
+#include "../addonforge/wow-autostart.h"
 
 #define ADDON_VISIBLE_ROWS (FOREVER_MENU_LINE_ADDON_LAST - FOREVER_MENU_LINE_ADDON_FIRST + 1)
 
@@ -609,6 +610,14 @@ static struct forever_menu_result ask_for_key(struct forever_menu_state *menu)
     return none();
 }
 
+/* Off, each installed version, and Off again. */
+static int next_autostart(const struct forever_menu_values *values)
+{
+    for (int i = values->autostart + 1; i <= WOW_AUTOSTARTS; i++)
+        if (values->autostart_installed & 1u << i) return i;
+    return 0;
+}
+
 struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
 {
     const struct confirmation *question = confirmation_page(menu);
@@ -725,8 +734,13 @@ struct forever_menu_result forever_menu_select(struct forever_menu_state *menu)
         return (struct forever_menu_result){
             .command = FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE, .enabled = !menu->values.touchpad_mouse};
     case FOREVER_MENU_AUTOSTART:
+        if (!menu->values.autostart && !next_autostart(&menu->values))
+        {
+            copy_status(menu, "No WoW version that can start automatically is installed.");
+            return none();
+        }
         return (struct forever_menu_result){
-            .command = FOREVER_MENU_COMMAND_SET_AUTOSTART, .enabled = !menu->values.autostart};
+            .command = FOREVER_MENU_COMMAND_SET_AUTOSTART, .enabled = next_autostart(&menu->values)};
     case FOREVER_MENU_VOICE:
         if (menu->voice_downloading) return none();
         return (struct forever_menu_result){
@@ -1334,7 +1348,7 @@ void forever_menu_commit(struct forever_menu_state *menu, enum forever_menu_comm
     case FOREVER_MENU_COMMAND_SET_HUD: menu->values.hud = !!enabled; break;
     case FOREVER_MENU_COMMAND_SET_INVERT_SCROLL: menu->values.invert_scroll = !!enabled; break;
     case FOREVER_MENU_COMMAND_SET_TOUCHPAD_MOUSE: menu->values.touchpad_mouse = !!enabled; break;
-    case FOREVER_MENU_COMMAND_SET_AUTOSTART: menu->values.autostart = !!enabled; break;
+    case FOREVER_MENU_COMMAND_SET_AUTOSTART: menu->values.autostart = enabled; break;
     case FOREVER_MENU_COMMAND_SET_VOICE: menu->values.voice = !!enabled; break;
     case FOREVER_MENU_COMMAND_SET_VOICE_LANGUAGE: menu->values.voice_english = !!enabled; break;
     default: return;
@@ -1387,6 +1401,13 @@ int forever_menu_newer(const char *version)
 static const char *mark(int selected)
 {
     return selected ? ">" : " ";
+}
+
+static const char *autostart_name(const struct forever_menu_values *values)
+{
+    if (values->autostart < 1 || values->autostart > WOW_AUTOSTARTS) return "Off";
+    return values->autostart_installed & 1u << values->autostart ?
+        wow_autostarts[values->autostart - 1].name : "Not installed";
 }
 
 static const char *frame_generation_name(enum forever_frame_generation value)
@@ -1614,7 +1635,7 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
                  "%s Touchpad mouse in WoW\t%s\n"
                  "%s Voice-to-Text\t%s\n"
                  "%s Voice language\t%s\n"
-                 "%s Start WoW Forever automatically\t%s\n"
+                 "%s Start WoW automatically\t%s\n"
                  " ---------------------------------------------\n"
                  "%s Reset all settings\n"
                  "%s Reinstall Battle.net\n"
@@ -1635,7 +1656,7 @@ void forever_menu_render(const struct forever_menu_state *menu, char *text, size
                  mark(menu->selected == FOREVER_MENU_VOICE), menu->values.voice ? "On" : "Off",
                  mark(menu->selected == FOREVER_MENU_VOICE_LANGUAGE),
                  menu->values.voice_english ? "English" : "Auto",
-                 mark(menu->selected == FOREVER_MENU_AUTOSTART), menu->values.autostart ? "On" : "Off",
+                 mark(menu->selected == FOREVER_MENU_AUTOSTART), autostart_name(&menu->values),
                  mark(menu->selected == FOREVER_MENU_RESET_SETTINGS),
                  mark(menu->selected == FOREVER_MENU_REINSTALL),
                  mark(menu->selected == FOREVER_MENU_UNINSTALL),

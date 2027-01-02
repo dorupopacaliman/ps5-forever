@@ -732,7 +732,7 @@ static void test_download_parts(void)
 static void test_mouse_scroll_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 0, 0, 1, 0, ""};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 0, 0, 1, 0, "", 0};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
     forever_menu_init(&menu);
@@ -772,36 +772,63 @@ static void test_mouse_scroll_menu(void)
 static void test_autostart_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, 0, ""};
-    char text[FOREVER_MENU_TEXT_BYTES], path[1024];
-    int line = 0, on = 1;
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, 0, "", 0};
+    static const struct { unsigned installed; int from, to; const char *shown; } steps[] = {
+        {2, 0, 1, "WoW Forever"}, {2, 1, 0, "Off"}, {62, 1, 2, "WoW Retail"}, {62, 2, 3, "WoW Classic"},
+        {62, 3, 4, "WoW Classic Era"}, {62, 4, 5, "WoW Anniversary"}, {62, 5, 0, "Off"},
+        {18, 1, 4, "WoW Classic Era"}, {16, 0, 4, "WoW Classic Era"}, /* another, without Forever */
+        {2, 4, 0, "Off"}, {16, 1, 4, "WoW Classic Era"}, {0, 1, 0, "Off"}, /* the chosen one was removed */
+    };
+    static const char label[] = "Start WoW automatically\t";
+    char text[FOREVER_MENU_TEXT_BYTES], path[1024], shown[96];
+    int line = 0, version = 1;
     forever_menu_init(&menu);
     forever_menu_open(&menu, &values);
     forever_menu_render(&menu, text, sizeof(text));
-    const char *row = strstr(text, "Start WoW Forever automatically\tOff");
-    assert(row);
+    const char *row = strstr(text, label);
+    assert(row && !strncmp(row + sizeof(label) - 1, "Off\n", 4));
     for (const char *at = text; at < row; at++) line += *at == '\n';
     assert(line == FOREVER_MENU_LINE_AUTOSTART);
-    struct forever_menu_result result = forever_menu_click_line(&menu, line, -1);
-    assert(result.command == FOREVER_MENU_COMMAND_SET_AUTOSTART && result.enabled && !menu.values.autostart);
-    forever_menu_commit(&menu, result.command, result.enabled);
-    forever_menu_render(&menu, text, sizeof(text));
-    assert(menu.values.autostart && strstr(text, "Start WoW Forever automatically\tOn"));
-    result = forever_menu_select(&menu);
-    assert(result.command == FOREVER_MENU_COMMAND_SET_AUTOSTART && !result.enabled);
-    /* Off without a file, and after one that is damaged. */
+    /* Nothing that it could start: says so, and there is nothing to save. */
+    assert(forever_menu_click_line(&menu, line, -1).command == FOREVER_MENU_COMMAND_NONE);
+    assert(strstr(menu.status, "installed"));
+    for (unsigned i = 0; i < sizeof(steps) / sizeof(steps[0]); i++)
+    {
+        values.autostart = steps[i].from;
+        values.autostart_installed = steps[i].installed;
+        forever_menu_open(&menu, &values);
+        forever_menu_render(&menu, text, sizeof(text));
+        assert(!strstr(text, "Not installed") == (!steps[i].from || steps[i].installed & 1u << steps[i].from));
+        struct forever_menu_result result = forever_menu_click_line(&menu, line, -1);
+        assert(result.command == FOREVER_MENU_COMMAND_SET_AUTOSTART && result.enabled == steps[i].to);
+        assert(menu.values.autostart == steps[i].from); /* commit only after a successful save */
+        forever_menu_commit(&menu, result.command, result.enabled);
+        forever_menu_render(&menu, text, sizeof(text));
+        snprintf(shown, sizeof(shown), "%s%s\n", label, steps[i].shown);
+        assert(strstr(text, shown));
+    }
+    /* Off without a file, and after one that is damaged or not known. */
     make_path(path, sizeof(path), "switches/drive_c/wineps5-autostart.txt");
-    assert(!forever_menu_read_switch(path, "wow", 0, &on) && !on);
-    assert(!forever_menu_rewrite_switch(path, "wow", 1));
-    assert(!forever_menu_read_switch(path, "wow", 0, &on) && on);
-    put("switches/drive_c/wineps5-autostart.txt", "wow=on wow=off\n");
-    assert(forever_menu_read_switch(path, "wow", 0, &on) == -EINVAL && !on);
+    assert(!forever_menu_read_autostart(path, &version) && !version);
+    for (int i = 0; i < WOW_AUTOSTARTS; i++)
+    {
+        assert(!forever_menu_rewrite_value(path, "wow", wow_autostarts[i].uid));
+        assert(!forever_menu_read_autostart(path, &version) && version == i + 1);
+    }
+    assert(!forever_menu_rewrite_value(path, "wow", "off"));
+    assert(!forever_menu_read_autostart(path, &version) && !version);
+    put("switches/drive_c/wineps5-autostart.txt", "wow=on\n");
+    assert(!forever_menu_read_autostart(path, &version) && !version);
+    put("switches/drive_c/wineps5-autostart.txt", "wow=wow_ptr\n");
+    assert(forever_menu_read_autostart(path, &version) == -EINVAL && !version);
+    put("switches/drive_c/wineps5-autostart.txt", "wow=wowf wow=wow\n");
+    assert(forever_menu_read_autostart(path, &version) == -EINVAL && !version);
 }
 
 static void test_touchpad_mouse_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, 0, ""};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, 0, "", 0};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
     forever_menu_init(&menu);
@@ -838,7 +865,7 @@ static void test_touchpad_mouse_menu(void)
 static void test_voice_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 0, 0, 1, 0, ""};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 0, 0, 1, 0, "", 0};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
     forever_menu_init(&menu);
@@ -882,7 +909,7 @@ static void test_voice_menu(void)
 static void test_voice_language_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 1, 0, 1, 0, ""};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 0, 1, 0, 1, 0, "", 0};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];
     forever_menu_init(&menu);
@@ -1116,7 +1143,7 @@ static void test_reset_settings(void)
     put("reset/prefix/drive_c/wineps5-hud.txt", "hud=on pos=br scale=4\n");
     put("reset/prefix/drive_c/wineps5-mouse.txt", "invert_scroll=off\ndualsense=off\ntouchpad_mouse=off\n");
     put("reset/prefix/drive_c/wineps5-voice.txt", "voice=on\nvoice_language=en\n");
-    put("reset/prefix/drive_c/wineps5-autostart.txt", "wow=on\n");
+    put("reset/prefix/drive_c/wineps5-autostart.txt", "wow=wowf\n");
     put("reset/prefix/drive_c/wineps5-tune.txt", "log=on\n");
     for (unsigned pass = 0; pass < 2; pass++) /* again changes nothing */
     {
@@ -1126,7 +1153,7 @@ static void test_reset_settings(void)
         assert(!forever_menu_read_voice_language(paths[4], &english));
         assert(text_is("reset/prefix/drive_c/wineps5-mouse.txt", "invert_scroll=on\ntouchpad_mouse=on\n"));
         assert(!forever_menu_read_switch(paths[3], "touchpad_mouse", 0, &touchpad));
-        assert(!forever_menu_read_switch(paths[5], "wow", 1, &autostart) && !autostart);
+        assert(!forever_menu_read_autostart(paths[5], &autostart) && !autostart);
         assert(values.frame_generation == FOREVER_FG_ON && values.hdr && !values.hud && values.invert_scroll &&
                !values.voice && !english && touchpad);
         assert(text_is("reset/prefix/drive_c/wineps5-fg.txt", FOREVER_FG_DEFAULT));
@@ -1148,7 +1175,7 @@ static void test_reset_settings(void)
 static void test_reset_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 1, 0, 1, 0, ""};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 1, 0, 1, 0, "", 0};
     char text[FOREVER_MENU_TEXT_BYTES];
     unsigned line = 0;
     forever_menu_init(&menu);
@@ -1236,7 +1263,7 @@ static struct forever_addon_row *add_row(struct forever_addon_snapshot *snapshot
 
 static void open_find(struct forever_menu_state *menu, struct forever_addon_snapshot *snapshot)
 {
-    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1, 0, ""};
+    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1, 0, "", 0};
     forever_menu_init(menu);
     forever_menu_open(menu, &values);
     menu->page = FOREVER_MENU_ADDON_PAGE;
@@ -1419,7 +1446,7 @@ static void test_find_search_and_github(void)
 static void test_exit_menu(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, 0, ""};
+    struct forever_menu_values values = {FOREVER_FG_ON, 1, 0, 1, 0, 0, 1, 0, "", 0};
     char text[FOREVER_MENU_TEXT_BYTES];
     const char *close_row, *exit_row;
 
@@ -1480,7 +1507,7 @@ static void test_exit_menu(void)
 static void test_state_machine(void)
 {
     static struct forever_menu_state menu;
-    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1, 0, ""};
+    struct forever_menu_values values = {FOREVER_FG_AUTO, 1, 0, 0, 0, 0, 1, 0, "", 0};
     static struct forever_addon_snapshot snapshot = {.tab = FOREVER_ADDON_FIND};
     struct forever_menu_result result;
     char text[FOREVER_MENU_TEXT_BYTES];

@@ -220,15 +220,16 @@ static inline int wow_channels_scan(const char *prefix, wow_channel_fn visit, vo
     int error;
     if ((error = wow_join(root, sizeof(root), prefix, "drive_c/Program Files (x86)/World of Warcraft"))) return error;
     if (!(directory = opendir(root))) return errno == ENOENT ? 0 : -errno;
-    while ((entry = readdir(directory)))
+    while (errno = 0, (entry = readdir(directory)))
     {
         if (!wow_folder_name(entry->d_name)) continue;
         error = wow_channel_read(root, windows_root, entry->d_name, &channel);
         if (error == -ENOENT || error == -ENOTDIR) continue;
         if (error || (error = visit(&channel, context))) { closedir(directory); return error; }
     }
+    error = -errno; /* a part of the list is not the list */
     closedir(directory);
-    return 0;
+    return error;
 }
 struct wow_selection { const char *name; struct wow_channel *channel; int rank; };
 static inline int wow_select_visit(const struct wow_channel *channel, void *context)

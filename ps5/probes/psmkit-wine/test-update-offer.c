@@ -28,8 +28,10 @@ static void compositor_hint_start(const char *text, uint64_t now) { (void)now; s
 static void compositor_hint_stop(void) { hint[0] = 0; }
 int forever_title_autostart_ready(void) { return wow_started || wow_canceled ? 0 : wow_ready; }
 static void forever_title_autostart_cancel(const char *why) { assert(!strcmp(why, "L1")); wow_canceled++; }
-static int forever_title_autostart_launch(void)
+static const char *forever_title_autostart_name(void) { return "WoW Classic Era"; }
+static int forever_title_autostart_launch(int client)
 {
+    assert(client == wow_ready);
     if (wow_refused) return wow_canceled = 1;
     wow_started++;
     return 0;
@@ -131,11 +133,11 @@ static void test_autostart(void)
     /* Five whole seconds on the screen, once. */
     autostart_again();
     frame(0);
-    assert(!strcmp(hint, "WoW Forever starts in 5    L1  Cancel"));
+    assert(!strcmp(hint, "WoW Classic Era starts in 5    L1  Cancel"));
     frames(290, 0);
-    assert(!wow_started && !strcmp(hint, "WoW Forever starts in 1    L1  Cancel"));
+    assert(!wow_started && !strcmp(hint, "WoW Classic Era starts in 1    L1  Cancel"));
     frames(20, 0);
-    assert(wow_started == 1 && !strcmp(hint, "Starting WoW Forever..."));
+    assert(wow_started == 1 && !strcmp(hint, "Starting WoW Classic Era..."));
     frames(1000, 0);
     assert(wow_started == 1);
 

@@ -25,6 +25,39 @@ static int missing_loader(const char *cwd, const char *requested, char *exe, cha
 {
     (void)cwd; (void)requested; (void)exe; (void)loader; (void)context; return -ENOENT;
 }
+/* The start that the launcher asked for, and everything else that could come. */
+static void test_expected_version(void)
+{
+#define WOW_FOLDER(name) "C:\\Program Files (x86)\\World of Warcraft\\" name
+#define WOW_UNIX(name) FOREVER_DRIVE_C "/Program Files (x86)/World of Warcraft/" name
+    static const struct wow_channel era = {.folder = "_classic_era_", .executable = "WowClassic.exe",
+        .windows_cwd = WOW_FOLDER("_classic_era_"), .unix_cwd = WOW_UNIX("_classic_era_")};
+    static const struct { int same; const char *windows_cwd, *unix_cwd, *argv[6]; } starts[] = {
+        {1, WOW_FOLDER("_classic_era_\\"), WOW_UNIX("_classic_era_/"), /* as Battle.net writes it */
+         {WOW_FOLDER("_classic_era_\\WowClassic.exe"), "-launcherlogin", "-uid", "wow_classic_era"}},
+        {1, WOW_FOLDER("_classic_era_"), WOW_UNIX("_classic_era_"),
+         {WOW_FOLDER("_classic_era_\\WowClassic.exe"), "--uid=WOW_CLASSIC_ERA"}},
+        {0, WOW_FOLDER("_classic_era_"), WOW_UNIX("_classic_era_"), {WOW_FOLDER("_classic_era_\\WowClassic.exe")}}, /* not named */
+        {0, WOW_FOLDER("_anniversary_"), WOW_UNIX("_anniversary_"),
+         {WOW_FOLDER("_anniversary_\\WowClassic.exe"), "-uid", "wow_classic_era"}},
+        {0, WOW_FOLDER("_classic_era_"), WOW_UNIX("_classic_era_"),
+         {WOW_FOLDER("_classic_era_\\WowClassic.exe"), "-uid", "wow_classic"}},
+        {0, WOW_FOLDER("_classic_era_"), WOW_UNIX("_classic_era_"),
+         {WOW_FOLDER("_classic_era_\\WowClassic.exe"), "-uid", "wow_classic_era", "-uid=wow_classic"}},
+        {0, WOW_FOLDER("_classic_era_"), WOW_UNIX("_classic_era_"), {WOW_FOLDER("_classic_era_\\WowClassic.exe"), "-uid"}},
+        {0, WOW_FOLDER("_classic_era_"), WOW_UNIX("_classic_era_"), {WOW_FOLDER("_classic_era_\\WowB.exe")}},
+        {0, WOW_FOLDER("_classic_era_"), WOW_UNIX("_classic_"), {WOW_FOLDER("_classic_era_\\WowClassic.exe")}},
+        {0, WOW_FOLDER("_classic_"), WOW_UNIX("_classic_era_"), {WOW_FOLDER("_classic_era_\\WowClassic.exe")}},
+        {0, "C:\\Games\\World of Warcraft\\_classic_era_", WOW_UNIX("_classic_era_"),
+         {"C:\\Games\\World of Warcraft\\_classic_era_\\WowClassic.exe"}},
+    };
+    for (unsigned i = 0; i < sizeof(starts) / sizeof(starts[0]); i++)
+    {
+        struct pw_game_wire wire;
+        assert(!pw_game_wire_encode(&wire, (char *const *)starts[i].argv, starts[i].windows_cwd, starts[i].unix_cwd));
+        assert(pw_game_is_version(&wire, &era, "wow_classic_era") == starts[i].same);
+    }
+}
 static void test_recorded_launch(void)
 {
     char state[] = "/tmp/forever-launch-XXXXXX", path[1100], other[1100], cleanup[1200];
@@ -312,6 +345,7 @@ int main(void)
     char invalid[] = "../_retail_";
     assert(pw_game_direct_selector(invalid) == -EINVAL);
     test_dynamic_channels();
+    test_expected_version();
     test_recorded_launch();
     test_actual_case_paths();
     assert(!pw_game_direct_flag_consumed(0, 0));
