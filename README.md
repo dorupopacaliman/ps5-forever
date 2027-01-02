@@ -8,8 +8,6 @@ Choose your WoW version in Battle.net. Other Battle.net games are not supported.
 > Forever Launcher is an unofficial community project, not affiliated with
 > Blizzard, Sony or Valve. Use it with an online game at your own risk.
 
-[![Watch Forever Launcher running on PS5](https://img.youtube.com/vi/hlHsBxf-G6Y/maxresdefault.jpg)](https://www.youtube.com/watch?v=hlHsBxf-G6Y)
-
 ## What you need
 
 - A jailbroken PS5 on firmware **5.50 to 14.42**, with an ELF loader on port 9021.
@@ -18,6 +16,8 @@ Choose your WoW version in Battle.net. Other Battle.net games are not supported.
 - A Battle.net account with an authenticator enabled.
 - A DualSense. A USB keyboard and mouse also work.
 - Enough free space for WoW. Classic needs about 50–55 GB, Retail much more.
+
+[![Watch the one-minute Forever Launcher installation guide for PS5 on YouTube](https://img.youtube.com/vi/Okp3tBCMHLY/maxresdefault.jpg)](https://www.youtube.com/watch?v=Okp3tBCMHLY)
 
 ## Install
 
